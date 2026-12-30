@@ -62,12 +62,9 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.ToNumberPolicy;
 import com.google.gson.reflect.TypeToken;
 
-import prerna.io.connector.ConnectorGuards;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
 import prerna.io.connector.ms.MicrosoftTokenFiller;
 import prerna.security.HttpHelperUtility;
-import prerna.security.SecretRedactor;
-import prerna.util.Utility;
 import prerna.util.ValueUtils;
 
 /**
@@ -147,13 +144,14 @@ public class MicrosoftOneDriveHelper {
 	private static final String CONFLICT_FAIL = "fail";
 	private static final String CONFLICT_RENAME = "rename";
 	private static final String CONFLICT_REPLACE = "replace";
-	static final List<String> CONFLICT_BEHAVIORS = Arrays.asList(CONFLICT_FAIL, CONFLICT_RENAME, CONFLICT_REPLACE);
+	private static final List<String> CONFLICT_BEHAVIORS = Arrays.asList(CONFLICT_FAIL, CONFLICT_RENAME,
+			CONFLICT_REPLACE);
 
 	/** What a sharing link lets whoever holds it do. */
-	static final List<String> LINK_TYPES = Arrays.asList("view", "edit", "embed");
+	private static final List<String> LINK_TYPES = Arrays.asList("view", "edit", "embed");
 
 	/** Who a sharing link works for. */
-	static final List<String> LINK_SCOPES = Arrays.asList("anonymous", "organization", "users");
+	private static final List<String> LINK_SCOPES = Arrays.asList("anonymous", "organization", "users");
 
 	/**
 	 * Graph recommends a resumable upload session for anything larger than 4MB.
@@ -460,8 +458,8 @@ public class MicrosoftOneDriveHelper {
 			}
 
 			List<Map<String, Object>> recent = new ArrayList<>(files.values());
-			recent.sort(
-					Comparator.comparing((Map<String, Object> file) -> instantOf(file.get(LAST_MODIFIED))).reversed());
+			recent.sort(Comparator.comparing((Map<String, Object> file) -> instantOf(file.get(LAST_MODIFIED)))
+					.reversed());
 			if (limit > 0 && recent.size() > limit) {
 				return new ArrayList<>(recent.subList(0, limit));
 			}
@@ -643,8 +641,8 @@ public class MicrosoftOneDriveHelper {
 	 *
 	 * <p>
 	 * Where the copy came from is recorded beside it (see
-	 * {@link MicrosoftOneDriveSources}). A copy of the same file that is already in
-	 * the destination, and that nobody changed there, is the one brought up to
+	 * {@link MicrosoftOneDriveSources}). A copy of the same file that is already
+	 * in the destination, and that nobody changed there, is the one brought up to
 	 * date: it is fetched again only when OneDrive holds a newer version, and no
 	 * second copy is written under another name. A copy that was changed there is
 	 * never written over unless the caller names it: a download that names no file
@@ -703,8 +701,8 @@ public class MicrosoftOneDriveHelper {
 			// really lives
 			if (item.get(DOWNLOAD_URL) == null && !ValueUtils.isBlank(resolvedDriveId)
 					&& !ValueUtils.isBlank(resolvedItemId)) {
-				Map<String, Object> remote = readItem(accessToken, GRAPH_BASE + "/drives/"
-						+ ConnectorGuards.segment(resolvedDriveId) + ITEMS + ConnectorGuards.segment(resolvedItemId));
+				Map<String, Object> remote = readItem(accessToken,
+						GRAPH_BASE + "/drives/" + resolvedDriveId + ITEMS + resolvedItemId);
 				if (remote != null) {
 					item = remote;
 				}
@@ -762,12 +760,12 @@ public class MicrosoftOneDriveHelper {
 	 * </p>
 	 *
 	 * <p>
-	 * An upload that replaces is the one that can lose somebody's work, so when the
-	 * local file is a copy a download recorded, and the upload is aimed at the file
-	 * it was copied from, it goes through {@link #saveBack} instead, as a save the
-	 * owner asked for. Aimed nowhere in particular (no drive, folder or other name)
-	 * it goes back to that file too, wherever it lives, rather than to the drive
-	 * root.
+	 * An upload that replaces is the one that can lose somebody's work, so when
+	 * the local file is a copy a download recorded, and the upload is aimed at the
+	 * file it was copied from, it goes through {@link #saveBack} instead, as a save
+	 * the owner asked for. Aimed nowhere in particular (no drive, folder or other
+	 * name) it goes back to that file too, wherever it lives, rather than to the
+	 * drive root.
 	 * </p>
 	 *
 	 * @param accessToken      Microsoft Graph access token for the user
@@ -868,9 +866,9 @@ public class MicrosoftOneDriveHelper {
 	 * {@link MicrosoftOneDriveSources}), and the original has to still hold the
 	 * version the copy was taken from. When somebody changed the original in the
 	 * meantime nothing is uploaded, since writing the copy over it would discard
-	 * their change without anybody having seen it. That refusal is recorded, and an
-	 * owner who was told of the change and asks again gets their way: the second
-	 * informed save writes the copy over it.
+	 * their change without anybody having seen it. That refusal is recorded, and
+	 * an owner who was told of the change and asks again gets their way: the
+	 * second informed save writes the copy over it.
 	 * </p>
 	 *
 	 * <p>
@@ -880,9 +878,9 @@ public class MicrosoftOneDriveHelper {
 	 *
 	 * @param accessToken Microsoft Graph access token for the user
 	 * @param copy        the local copy to upload
-	 * @param informed    whether the owner asked for this save themselves, which is
-	 *                    what lets it write over a change they were already told
-	 *                    about; a save nobody asked for never does
+	 * @param informed    whether the owner asked for this save themselves, which
+	 *                    is what lets it write over a change they were already
+	 *                    told about; a save nobody asked for never does
 	 * @return the file as OneDrive now holds it
 	 * @throws SaveBackRefused if the file is not a recorded copy, or its original
 	 *                         is gone or has changed
@@ -1218,8 +1216,7 @@ public class MicrosoftOneDriveHelper {
 			size = download(preAuthUrl.toString(), null, file, name);
 		}
 		if (size == 0 && !ValueUtils.isBlank(driveId) && !ValueUtils.isBlank(itemId)) {
-			String contentUrl = GRAPH_BASE + "/drives/" + ConnectorGuards.segment(driveId) + ITEMS
-					+ ConnectorGuards.segment(itemId) + "/content";
+			String contentUrl = GRAPH_BASE + "/drives/" + driveId + ITEMS + itemId + "/content";
 			size = download(contentUrl, headers(accessToken), file, name);
 		}
 		if (size == 0) {
@@ -1238,8 +1235,8 @@ public class MicrosoftOneDriveHelper {
 	 * </p>
 	 *
 	 * @param url     what to fetch
-	 * @param headers the request headers, or null for a url that is
-	 *                pre-authenticated, which a failure then does not quote
+	 * @param headers the request headers, or null for a url that is pre-authenticated,
+	 *                which a failure then does not quote
 	 * @param file    where the bytes go, in a folder that exists
 	 * @param name    what a refusal calls the file
 	 * @return how many bytes were written; the file is left as it was when there
@@ -1253,16 +1250,7 @@ public class MicrosoftOneDriveHelper {
 		// named up front, so a download that breaks part way is deleted too
 		File temp = new File(folder, ".download-" + UUID.randomUUID());
 		try {
-			// with the token the link has to be Graph's own; without it, a plain https link
-			url = headers == null ? ConnectorGuards.requirePreAuthenticated(url)
-					: ConnectorGuards.requireUnder(url, MicrosoftTokenFiller.MS_GRAPH_BASE_API);
-			File saved = HttpHelperUtility.getRequestFileDownload(url, headers, null, null, null, folder,
-					temp.getName());
-			// only the temp file named above is moved or
-			// deleted, never a path the helper hands back
-			if (saved == null || !temp.getCanonicalFile().equals(saved.getCanonicalFile())) {
-				throw new IllegalStateException("The download was not saved as " + temp.getName());
-			}
+			temp = HttpHelperUtility.getRequestFileDownload(url, headers, null, null, null, folder, temp.getName());
 			long size = temp.length();
 			checkDownloadSize(size, name);
 			if (size > 0) {
@@ -1296,9 +1284,10 @@ public class MicrosoftOneDriveHelper {
 	 * Teams attachment's that its sender chose, may carry "../" and would otherwise
 	 * write outside the destination.
 	 */
-	public static String baseName(String name) {
-		String base = Utility.baseName(name);
-		if (base == null) {
+	static String baseName(String name) {
+		String base = name.replace('\\', '/');
+		base = base.substring(base.lastIndexOf('/') + 1).trim();
+		if (base.isEmpty() || base.equals(".") || base.equals("..")) {
 			throw new IllegalArgumentException("Not a file name: " + name);
 		}
 		return base;
@@ -1367,11 +1356,11 @@ public class MicrosoftOneDriveHelper {
 
 	/**
 	 * Sends a file to an upload session in pieces, for whichever helper opened the
-	 * session. A session whose upload fails is cancelled: while one is open
-	 * OneDrive answers every other upload of the same file with a 409, "currently
-	 * being uploaded", for a quarter of an hour or so, which is how one refusal of
-	 * a file open in Office became many. The failure does not quote the session's
-	 * url, which is what signs its requests.
+	 * session. A session whose upload fails is cancelled: while one is open OneDrive
+	 * answers every other upload of the same file with a 409, "currently being
+	 * uploaded", for a quarter of an hour or so, which is how one refusal of a file
+	 * open in Office became many. The failure does not quote the session's url,
+	 * which is what signs its requests.
 	 *
 	 * @param uploadUrl the url the session answered with
 	 * @param file      the file to send
@@ -1383,7 +1372,6 @@ public class MicrosoftOneDriveHelper {
 		final String CONTENT_RANGE = "Content-Range";
 
 		// the upload session url is pre-authenticated, so the bearer header is omitted
-		uploadUrl = ConnectorGuards.requirePreAuthenticated(uploadUrl);
 		long totalSize = file.length();
 		long offset = 0;
 		String lastResponse = null;
@@ -1410,8 +1398,7 @@ public class MicrosoftOneDriveHelper {
 			try {
 				HttpHelperUtility.deleteRequestStringBody(uploadUrl, null, null, null, null);
 			} catch (Exception notCancelled) {
-				// the url is what signs the request, so the
-				// failure, which quotes it, is not logged
+				// the url is what signs the request, so the failure, which quotes it, is not logged
 				classLogger.warn("Could not cancel the upload session of {}; Graph refuses another upload of that "
 						+ "file until the session expires", fileName);
 			}
@@ -1430,20 +1417,15 @@ public class MicrosoftOneDriveHelper {
 	 * @return the failure itself when it does not quote the url, or one that says
 	 *         the same without it
 	 */
+	// shortcut: HttpHelperUtility logs the url itself when the connection drops, before it throws;
+	// have it leave query strings out of its own lines once that has to be closed too
 	private static Exception withoutUrl(Exception e, String url, String what) {
 		String why = e.getMessage();
-		if (why == null) {
-			return e;
-		}
-		// HttpHelperUtility quotes the url with its secrets
-		// already redacted, so that form is what its message
-		// holds; the url as it is covers a message from elsewhere
-		String redacted = SecretRedactor.redactError(url);
-		if (!why.contains(url) && !why.contains(redacted)) {
+		if (why == null || !why.contains(url)) {
 			return e;
 		}
 		// without the failure as its cause, which says the same and is printed with it
-		return new IllegalArgumentException(why.replace(url, what).replace(redacted, what));
+		return new IllegalArgumentException(why.replace(url, what));
 	}
 
 	/**
@@ -1513,11 +1495,11 @@ public class MicrosoftOneDriveHelper {
 	 * @param itemId     the folder the upload names, or null
 	 * @param folderPath the folder path the upload names, or null
 	 * @param fileName   the name the upload gives the file
-	 * @return true when the local file is a recorded copy and the upload names its
-	 *         original, or names nowhere else to go
+	 * @return true when the local file is a recorded copy and the upload names
+	 *         its original, or names nowhere else to go
 	 */
-	private static boolean isOriginal(String accessToken, File copy, String driveId, String itemId, String folderPath,
-			String fileName) throws Exception {
+	private static boolean isOriginal(String accessToken, File copy, String driveId, String itemId,
+			String folderPath, String fileName) throws Exception {
 		MicrosoftOneDriveSources.Source source = MicrosoftOneDriveSources.read(copy);
 		if (source == null) {
 			return false;
@@ -1585,10 +1567,7 @@ public class MicrosoftOneDriveHelper {
 		List<Map<String, Object>> collected = new ArrayList<>();
 		String nextUrl = url;
 		while (nextUrl != null) {
-			// a nextLink comes back in the response, and the request carries the token
-			String response = HttpHelperUtility.getRequest(
-					ConnectorGuards.requireUnder(nextUrl, MicrosoftTokenFiller.MS_GRAPH_BASE_API), headers(accessToken),
-					null, null, null);
+			String response = HttpHelperUtility.getRequest(nextUrl, headers(accessToken), null, null, null);
 			Map<String, Object> json = readMap(response);
 			if (json == null) {
 				break;
@@ -1615,7 +1594,7 @@ public class MicrosoftOneDriveHelper {
 		if (ValueUtils.isBlank(driveId)) {
 			return GRAPH_BASE + "/me/drive";
 		}
-		return GRAPH_BASE + "/drives/" + ConnectorGuards.segment(driveId);
+		return GRAPH_BASE + "/drives/" + driveId.trim();
 	}
 
 	/**
@@ -1637,7 +1616,7 @@ public class MicrosoftOneDriveHelper {
 		String base = drivePath(driveId);
 		String relativePath = encodeRelativePath(path);
 		if (!ValueUtils.isBlank(itemId)) {
-			String itemBase = base + ITEMS + ConnectorGuards.segment(itemId);
+			String itemBase = base + ITEMS + itemId.trim();
 			return relativePath.isEmpty() ? itemBase : itemBase + ":/" + relativePath + ":";
 		}
 		return relativePath.isEmpty() ? base + "/root" : base + "/root:/" + relativePath + ":";

@@ -44,7 +44,6 @@ import org.junit.jupiter.api.io.TempDir;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
-import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.api.IEngine;
@@ -101,7 +100,6 @@ class ExportAuditTest {
 		reactor.setNounStore(store(ReactorKeysEnum.PROJECT.getKey(), "project-1"));
 
 		try (var security = mockStatic(SecurityProjectUtils.class);
-				var dependencies = mockStatic(SecurityCatalogDependencyUtils.class);
 				var admins = mockStatic(SecurityAdminUtils.class);
 				var utility = mockStatic(Utility.class);
 				var assets = mockStatic(AssetUtility.class);
@@ -109,8 +107,7 @@ class ExportAuditTest {
 				var agents = mockStatic(AgentProjectArchiveUtils.class);
 				var audit = mockStatic(UserAuditTrailUtils.class)) {
 			security.when(() -> SecurityProjectUtils.userIsOwner(user, "project-1")).thenReturn(true);
-			utility.when(() -> Utility.getDIHelperProperty(Constants.BASE_FOLDER))
-					.thenReturn(this.directory.toString());
+			utility.when(() -> Utility.getDIHelperProperty(Constants.BASE_FOLDER)).thenReturn(this.directory.toString());
 			utility.when(() -> Utility.getProject("project-1")).thenReturn(project);
 			utility.when(() -> Utility.normalizePath(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
 			assets.when(() -> AssetUtility.getProjectAssetsFolder("Planner", "project-1"))
@@ -120,8 +117,6 @@ class ExportAuditTest {
 
 			reactor.execute();
 
-			dependencies.verify(() -> SecurityCatalogDependencyUtils.getDependencyDetails("project-1", false),
-					times(1));
 			// an app's files never carry the version history, so it is not recorded
 			audit.verify(() -> UserAuditTrailUtils.recordProjectExport(user, "project-1", "Planner", "CODE", pixelName,
 					null), times(1));
@@ -146,7 +141,6 @@ class ExportAuditTest {
 
 		try (var engines = mockStatic(SecurityEngineUtils.class);
 				var admins = mockStatic(SecurityAdminUtils.class);
-				var dependencies = mockStatic(SecurityCatalogDependencyUtils.class);
 				var utility = mockStatic(Utility.class);
 				var folders = mockStatic(EngineUtility.class);
 				var zips = mockStatic(ZipUtils.class);

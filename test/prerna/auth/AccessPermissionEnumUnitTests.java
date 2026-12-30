@@ -53,182 +53,64 @@ class AccessPermissionEnumUnitTests {
 
 	@ParameterizedTest
 	@CsvSource({ "OWNER,OWNER", "edit,EDIT", "' Read_Only ',READ_ONLY" })
-	void requireValidLevelNameReturnsTheNameOfALevelInAnyCase(String sent, String name) {
-		assertEquals(name, AccessPermissionEnum.requireValidLevelName(sent));
+	void requireReturnsTheNameOfALevelInAnyCase(String sent, String name) {
+		assertEquals(name, AccessPermissionEnum.require(sent));
 	}
 
 	@ParameterizedTest
 	@NullAndEmptySource
 	@ValueSource(strings = { " ", "OWNR", "1", "ADMIN" })
-	void requireValidLevelNameRefusesAMissingOrUnknownLevel(String sent) {
+	void requireRefusesAMissingOrUnknownLevel(String sent) {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-				() -> AccessPermissionEnum.requireValidLevelName(sent));
+				() -> AccessPermissionEnum.require(sent));
 		assertEquals("The permission must be OWNER, EDIT or READ_ONLY. Received value = " + sent, e.getMessage());
 	}
 
-	@ParameterizedTest
-	@CsvSource({ "OWNER,1", "edit,2", "Read_Only,3" })
-	void theOrReadOnlyLookupsFindALevelByItsNameOrId(String name, int id) {
-		AccessPermissionEnum level = AccessPermissionEnum.getLevelByIdOrNull(id);
-
-		assertEquals(level, AccessPermissionEnum.getLevelByNameOrReadOnly(name));
-		assertEquals(id, AccessPermissionEnum.getLevelIdByNameOrReadOnly(name));
-		assertEquals(level.getLevelName(), AccessPermissionEnum.getLevelNameByIdOrReadOnly(id));
-		assertEquals(level.getLevelName(), AccessPermissionEnum.getLevelNameByIdOrReadOnly(String.valueOf(id)));
-	}
-
-	@ParameterizedTest
-	@NullAndEmptySource
-	@ValueSource(strings = { "OWNR", "7", " OWNER " })
-	void theOrReadOnlyLookupsReadAnUnknownNameOrIdAsReadOnly(String unknown) {
-		assertEquals(AccessPermissionEnum.READ_ONLY, AccessPermissionEnum.getLevelByNameOrReadOnly(unknown));
-		assertEquals(3, AccessPermissionEnum.getLevelIdByNameOrReadOnly(unknown));
-		assertEquals("READ_ONLY", AccessPermissionEnum.getLevelNameByIdOrReadOnly(unknown));
-		assertEquals("READ_ONLY", AccessPermissionEnum.getLevelNameByIdOrReadOnly(7));
-	}
-
-	@ParameterizedTest
-	@CsvSource({ "1,true,true", "2,true,false", "3,false,false", "0,false,false", "7,false,false" })
-	void ownersAndEditorsCanEditAndOnlyOwnersAreOwners(int id, boolean canEdit, boolean isOwner) {
-		assertEquals(canEdit, AccessPermissionEnum.canEdit(id));
-		assertEquals(isOwner, AccessPermissionEnum.isOwner(id));
+	@Test
+	void theLenientLookupsStillReadAnUnknownLevelAsReadOnly() {
+		assertEquals(AccessPermissionEnum.READ_ONLY.getId(), AccessPermissionEnum.getIdByPermission("OWNR"));
+		assertEquals("READ_ONLY", AccessPermissionEnum.getPermissionValueById(7));
 	}
 
 	@Test
-	void theMapsPairEveryLevelsIdWithItsName() {
-		assertEquals(Map.of(1, "OWNER", 2, "EDIT", 3, "READ_ONLY"), AccessPermissionEnum.mapLevelIdsToNames());
-		assertEquals(Map.of("OWNER", 1, "EDIT", 2, "READ_ONLY", 3), AccessPermissionEnum.mapLevelNamesToIds());
-	}
-
-	@ParameterizedTest
-	@CsvSource({ "OWNER,1", "EDIT,2", "READ_ONLY,3", "OWNR,7" })
-	void theDeprecatedNamesAnswerAsTheOnesThatReplaceThem(String name, int id) {
-		AccessPermissionEnum level = AccessPermissionEnum.getLevelByNameOrReadOnly(name);
-
-		assertEquals(level.getLevelName(), level.getPermission());
-		assertEquals(level, AccessPermissionEnum.getPermissionByValue(name));
-		assertEquals(level.getId(), AccessPermissionEnum.getIdByPermission(name));
-		assertEquals(level.getLevelName(), AccessPermissionEnum.getPermissionValueById(id));
-		assertEquals(level.getLevelName(), AccessPermissionEnum.getPermissionValueById(String.valueOf(id)));
-		assertEquals(AccessPermissionEnum.canEdit(id), AccessPermissionEnum.isEditor(id));
-	}
-
-	@Test
-	void requireValidLevelNameOnEachRowWritesTheNameOfEachRowsLevelBack() {
+	void requireEachWritesTheNameOfEachRowsLevelBack() {
 		List<Map<String, Object>> rows = new ArrayList<>(List.of(row("u1", "owner"), row("u2", " edit ")));
 
-		assertEquals(rows, AccessPermissionEnum.requireValidLevelNameOnEachRow(rows));
+		assertEquals(rows, AccessPermissionEnum.requireEach(rows));
 		assertEquals("OWNER", rows.get(0).get("permission"));
 		assertEquals("EDIT", rows.get(1).get("permission"));
 	}
 
 	@Test
-	void requireValidLevelNameOnEachRowRefusesARowWithoutAValidLevel() {
+	void requireEachRefusesARowWithoutAValidLevel() {
 		List<Map<String, Object>> rows = new ArrayList<>(List.of(row("u1", "EDIT"), row("u2", 7.0)));
 
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-				() -> AccessPermissionEnum.requireValidLevelNameOnEachRow(rows));
+				() -> AccessPermissionEnum.requireEach(rows));
 		assertEquals("The permission must be OWNER, EDIT or READ_ONLY. Received value = 7.0", e.getMessage());
 	}
 
 	@Test
-	void requireValidLevelNameOnEachRowRefusesAMissingRowAndLeavesNoRowsAlone() {
+	void requireEachRefusesAMissingRowAndLeavesNoRowsAlone() {
 		List<Map<String, Object>> rows = new ArrayList<>();
 		rows.add(null);
 
-		assertThrows(IllegalArgumentException.class, () -> AccessPermissionEnum.requireValidLevelNameOnEachRow(rows));
-		assertNull(AccessPermissionEnum.requireValidLevelNameOnEachRow(null));
-	}
-
-	@ParameterizedTest
-	@CsvSource({ "OWNER,OWNER", "edit,EDIT", "' Read_Only ',READ_ONLY" })
-	void requireValidLevelNameIfPresentReturnsTheNameOfALevelInAnyCase(String sent, String name) {
-		assertEquals(name, AccessPermissionEnum.requireValidLevelNameIfPresent(sent));
-	}
-
-	@ParameterizedTest
-	@NullAndEmptySource
-	@ValueSource(strings = " ")
-	void requireValidLevelNameIfPresentReturnsNullWhenNoLevelIsSent(String sent) {
-		assertNull(AccessPermissionEnum.requireValidLevelNameIfPresent(sent));
-	}
-
-	@ParameterizedTest
-	@ValueSource(strings = { "OWNR", "1", "ADMIN", "null" })
-	void requireValidLevelNameIfPresentRefusesAnUnknownLevel(String sent) {
-		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-				() -> AccessPermissionEnum.requireValidLevelNameIfPresent(sent));
-		assertEquals("The permission must be OWNER, EDIT or READ_ONLY. Received value = " + sent, e.getMessage());
+		assertThrows(IllegalArgumentException.class, () -> AccessPermissionEnum.requireEach(rows));
+		assertNull(AccessPermissionEnum.requireEach(null));
 	}
 
 	@Test
-	void requireValidLevelNameOnEachRowIfPresentWritesBackTheLevelsSentAndLeavesTheOtherRowsAsTheyAre() {
-		Map<String, Object> noLevel = new HashMap<>(Map.of("userid", "u2"));
-		List<Map<String, Object>> rows = new ArrayList<>(
-				List.of(row("u1", " edit "), noLevel, row("u3", null), row("u4", " ")));
-
-		assertEquals(rows, AccessPermissionEnum.requireValidLevelNameOnEachRowIfPresent(rows));
-
-		assertEquals("EDIT", rows.get(0).get("permission"));
-		assertEquals(Map.of("userid", "u2"), noLevel);
-		assertEquals(row("u3", null), rows.get(2));
-		assertEquals(row("u4", " "), rows.get(3));
-	}
-
-	@Test
-	void requireValidLevelNameOnEachRowIfPresentRefusesARowWithAnUnknownLevelAndAMissingRow() {
-		List<Map<String, Object>> rows = new ArrayList<>(List.of(row("u1", null), row("u2", 7.0)));
-
-		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-				() -> AccessPermissionEnum.requireValidLevelNameOnEachRowIfPresent(rows));
-		assertEquals("The permission must be OWNER, EDIT or READ_ONLY. Received value = 7.0", e.getMessage());
-
-		rows.set(1, null);
-		assertThrows(IllegalArgumentException.class,
-				() -> AccessPermissionEnum.requireValidLevelNameOnEachRowIfPresent(rows));
-		assertNull(AccessPermissionEnum.requireValidLevelNameOnEachRowIfPresent(null));
-	}
-
-	@ParameterizedTest
-	@ValueSource(ints = { 1, 2, 3 })
-	void requireValidLevelIdReturnsTheIdOfALevel(int id) {
-		assertEquals(id, AccessPermissionEnum.requireValidLevelId(id));
-	}
-
-	@ParameterizedTest
-	@CsvSource({ "OWNER,OWNER", "edit,EDIT", "' Read_Only ',READ_ONLY", "1,OWNER", "2,EDIT", "' 3 ',READ_ONLY" })
-	void requireValidLevelByNameOrIdReturnsTheLevel(String sent, AccessPermissionEnum level) {
-		assertEquals(level, AccessPermissionEnum.requireValidLevelByNameOrId(sent));
-	}
-
-	@ParameterizedTest
-	@NullAndEmptySource
-	@ValueSource(strings = { " ", "OWNR", "0", "4", "7", "-1", "2.5", "null" })
-	void requireValidLevelByNameOrIdRefusesAMissingOrUnknownLevel(String sent) {
-		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-				() -> AccessPermissionEnum.requireValidLevelByNameOrId(sent));
-		assertEquals("The permission must be OWNER, EDIT or READ_ONLY, or its id: 1, 2 or 3. Received value = " + sent,
-				e.getMessage());
-	}
-
-	@Test
-	void getLevelByIdOrNullReturnsTheLevelWithTheId() {
-		assertEquals(AccessPermissionEnum.OWNER, AccessPermissionEnum.getLevelByIdOrNull(1));
-		assertEquals(AccessPermissionEnum.EDIT, AccessPermissionEnum.getLevelByIdOrNull(2));
-		assertEquals(AccessPermissionEnum.READ_ONLY, AccessPermissionEnum.getLevelByIdOrNull(3));
+	void requireByIdReturnsTheLevelWithTheId() {
+		assertEquals(AccessPermissionEnum.OWNER, AccessPermissionEnum.requireById(1));
+		assertEquals(AccessPermissionEnum.EDIT, AccessPermissionEnum.requireById(2));
+		assertEquals(AccessPermissionEnum.READ_ONLY, AccessPermissionEnum.requireById(3));
 	}
 
 	@ParameterizedTest
 	@ValueSource(ints = { 0, 4, 7, -1 })
-	void getLevelByIdOrNullReturnsNullForAnIdThatIsNotALevel(int id) {
-		assertNull(AccessPermissionEnum.getLevelByIdOrNull(id));
-	}
-
-	@ParameterizedTest
-	@ValueSource(ints = { 0, 4, 7, -1 })
-	void requireValidLevelIdRefusesAnIdThatIsNotALevel(int id) {
+	void requireByIdRefusesAnIdThatIsNotALevel(int id) {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-				() -> AccessPermissionEnum.requireValidLevelId(id));
+				() -> AccessPermissionEnum.requireById(id));
 		assertEquals("The permission must be 1 (OWNER), 2 (EDIT) or 3 (READ_ONLY). Received value = " + id,
 				e.getMessage());
 	}

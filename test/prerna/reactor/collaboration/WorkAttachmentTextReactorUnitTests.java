@@ -81,7 +81,7 @@ class WorkAttachmentTextReactorUnitTests {
 		};
 		reactor.setInsight(insight);
 		NounStore store = new NounStore("all");
-		store.makeGenRowStruct("filePath").addLiteral(filePath);
+		store.makeNoun("filePath").addLiteral(filePath);
 		reactor.setNounStore(store);
 		return (Map<?, ?>) reactor.execute().getValue();
 	}
@@ -98,8 +98,7 @@ class WorkAttachmentTextReactorUnitTests {
 
 	@Test
 	void anUploadedWordFileGetsATextCopyNamingItBesideIt() throws Exception {
-		try (XWPFDocument doc = new XWPFDocument();
-				OutputStream out = Files.newOutputStream(folder.resolve("plan.docx"))) {
+		try (XWPFDocument doc = new XWPFDocument(); OutputStream out = Files.newOutputStream(folder.resolve("plan.docx"))) {
 			write(doc, out, "Deliver the pilot by Friday");
 		}
 		assertEquals(Map.of("textPath", "/plan.docx.txt"), text("/plan.docx"));

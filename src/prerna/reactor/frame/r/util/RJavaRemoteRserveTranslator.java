@@ -33,7 +33,6 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
@@ -53,6 +52,8 @@ import prerna.util.Utility;
 public class RJavaRemoteRserveTranslator extends RJavaRserveTranslator {
 
 	private static final Logger classLogger = LogManager.getLogger(RJavaRemoteRserveTranslator.class);
+
+	protected static final String DIR_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
 
 	private RJavaRemoteRserveTranslator() {
 
@@ -99,6 +100,12 @@ public class RJavaRemoteRserveTranslator extends RJavaRserveTranslator {
 					this.retCon = rTemp.getConnection();
 				}
 				classLogger.info("Successfully created R Connection... ");
+
+				// port = Utility.findOpenPort();
+				// logger.info("Starting it on port.. " + port);
+				// // need to find a way to get a common name
+				// masterCon.eval("library(Rserve); Rserve(port = " + port + ")");
+				// retCon = new RConnection("127.0.0.1", Integer.parseInt(port));
 
 				if (retCon == null) {
 					throw new NullPointerException(
@@ -229,14 +236,16 @@ public class RJavaRemoteRserveTranslator extends RJavaRserveTranslator {
 
 	@Override
 	public void runR(String script) {
-		// the local copy of the script goes into the insight folder
-		String baseDir = Utility.normalizePath(this.insight.getInsightFolder()) + "/";
+		String insightCacheLoc = Utility.getInsightCacheDir();
+		String csvInsightCacheFolder = Utility.getCsvInsightCacheDir();
+		String baseDir = insightCacheLoc + "\\" + csvInsightCacheFolder + "\\";
 		String tempFileLocation = baseDir + Utility.getRandomString(15) + ".R";
+		tempFileLocation = tempFileLocation.replace("\\", "/");
 
 		// write file out on local FS
 		File f = new File(tempFileLocation);
 		try {
-			FileUtils.writeStringToFile(f, script, StandardCharsets.UTF_8);
+			FileUtils.writeStringToFile(f, script);
 		} catch (IOException e1) {
 			classLogger.error("Failed to write temporary R script for execution at path '{}'.", tempFileLocation, e1);
 		}
@@ -250,7 +259,7 @@ public class RJavaRemoteRserveTranslator extends RJavaRserveTranslator {
 		try {
 			this.executeEmptyR("source(\"" + newServerFileLoc + "\", local=TRUE)");
 		} finally {
-			// only the local copy; the R server keeps its own under /tmp
+			// delete local and server file
 			f.delete();
 		}
 	}
@@ -263,15 +272,18 @@ public class RJavaRemoteRserveTranslator extends RJavaRserveTranslator {
 			r = getRcon();
 			remoteR = true;
 		}
-		// the local copies of the script and its output go into the insight folder
-		String baseDir = Utility.normalizePath(this.insight.getInsightFolder()) + "/";
+		String insightCacheLoc = Utility.getInsightCacheDir();
+		String csvInsightCacheFolder = Utility.getCsvInsightCacheDir();
+		String baseDir = insightCacheLoc + DIR_SEPARATOR + csvInsightCacheFolder + DIR_SEPARATOR;
 		String tempFileLocation = baseDir + Utility.getRandomString(15) + ".R";
+		tempFileLocation = tempFileLocation.replace("\\", "/");
 
 		String outputLoc = baseDir + Utility.getRandomString(15) + ".txt";
 		File outputF = null;
 		if (remoteR) {
 			outputLoc = "/tmp/" + Utility.getRandomString(15) + ".txt";
 		}
+		outputLoc = outputLoc.replace("\\", "/");
 
 		if (remoteR) {
 			try {
@@ -300,7 +312,7 @@ public class RJavaRemoteRserveTranslator extends RJavaRserveTranslator {
 			script = randomVariable + "<- file(\"" + outputLoc + "\"); sink(" + randomVariable
 					+ ", append=TRUE, type=\"output\"); " + "sink(" + randomVariable
 					+ ", append=TRUE, type=\"message\"); " + script + " sink();";
-			FileUtils.writeStringToFile(f, script, StandardCharsets.UTF_8);
+			FileUtils.writeStringToFile(f, script);
 		} catch (IOException e1) {
 			classLogger.error("Failed to write temporary R script with output redirection at path '{}'.",
 					tempFileLocation, e1);
@@ -321,7 +333,7 @@ public class RJavaRemoteRserveTranslator extends RJavaRserveTranslator {
 
 					transferToClient(outputLocLocal, outputLoc);
 					outputF = new File(outputLocLocal);
-					scriptOutput = FileUtils.readFileToString(outputF, StandardCharsets.UTF_8);
+					scriptOutput = FileUtils.readFileToString(outputF);
 				} catch (IOException e) {
 					classLogger.error(
 							"Failed to copy/read remote R script output from server path '{}' to local output file.",
@@ -332,6 +344,9 @@ public class RJavaRemoteRserveTranslator extends RJavaRserveTranslator {
 				if (outputF != null) {
 					outputF.delete();
 				}
+				// executeEmptyR("file.remove(" + tempFileLocation + ");");
+				// executeEmptyR("file.remove(" + outputLoc + ");");
+
 			}
 		}
 
@@ -340,7 +355,7 @@ public class RJavaRemoteRserveTranslator extends RJavaRserveTranslator {
 				String finalScript = "print(source(\"" + tempFileLocation + "\", print.eval=TRUE, local=TRUE)); ";
 				this.executeR(finalScript);
 				try {
-					scriptOutput = FileUtils.readFileToString(outputF, StandardCharsets.UTF_8);
+					scriptOutput = FileUtils.readFileToString(outputF);
 				} catch (IOException e) {
 					classLogger.error("Failed to read local R script output file '{}'.", outputLoc, e);
 				}
@@ -357,7 +372,8 @@ public class RJavaRemoteRserveTranslator extends RJavaRserveTranslator {
 		this.executeEmptyR("gc()");
 
 		if (scriptOutput == null) {
-			// the output could not be read, which was logged above
+			// throw new NullPointerException("Neccesity to trim, scriptOutput cannot be
+			// null here.");
 			return "";
 		}
 
@@ -368,7 +384,7 @@ public class RJavaRemoteRserveTranslator extends RJavaRserveTranslator {
 	@Override
 	public Object executeR(String rScript) {
 		try {
-			classLogger.info("Running in R: {}", Utility.cleanLogString(rScript));
+			classLogger.info("executeR: " + rScript);
 			return retCon.eval(rScript);
 		} catch (Exception e) {
 			classLogger.error("Failed to execute R script via eval. Script='{}'.", Utility.cleanLogString(rScript), e);
@@ -379,7 +395,7 @@ public class RJavaRemoteRserveTranslator extends RJavaRserveTranslator {
 	@Override
 	public void executeEmptyR(String rScript) {
 		try {
-			classLogger.info("Running in R: {}", Utility.cleanLogString(rScript));
+			classLogger.info("executeR: " + Utility.cleanLogString(rScript));
 			retCon.voidEval(rScript);
 		} catch (RserveException e) {
 			classLogger.error("Failed to execute R script via voidEval. Script='{}'.", Utility.cleanLogString(rScript),

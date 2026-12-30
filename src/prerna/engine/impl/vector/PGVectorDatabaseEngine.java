@@ -63,7 +63,6 @@ import prerna.cluster.util.CopyFilesToEngineRunner;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
 import prerna.ds.py.PyTranslator;
 import prerna.ds.py.PyUtils;
-import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.ICustomEmbeddingsFunctionEngine;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
@@ -71,7 +70,6 @@ import prerna.engine.api.IModelEngine;
 import prerna.engine.api.ModelTypeEnum;
 import prerna.engine.api.IVectorDatabaseEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
 import prerna.engine.impl.model.workers.ModelEngineInferenceLogsWorker;
@@ -112,7 +110,6 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 	private int contentOverlap = 0;
 
 	private String defaultChunkUnit;
-	private String defaultChunkingStrategy;
 //	protected String defaultExtractionMethod;
 
 	protected boolean customDocumentProcessor = false;
@@ -149,8 +146,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 	protected boolean inferenceLogsEnbaled = Utility.isModelInferenceLogsEnabled();
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		this.distanceMethod = smssProp.getProperty(Constants.DISTANCE_METHOD);
 		this.vectorTableName = smssProp.getProperty(PGVECTOR_TABLE_NAME);
@@ -192,9 +189,6 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 				throw new IllegalArgumentException("DEFAULT_CHUNK_UNIT should be either 'tokens' or 'characters'");
 			}
 		}
-
-		this.defaultChunkingStrategy = VectorDatabaseUtils
-				.readChunkingStrategy(this.smssProp.getProperty(Constants.CHUNKING_STRATEGY), this.engineId);
 
 //		this.defaultExtractionMethod = this.smssProp.getProperty(Constants.EXTRACTION_METHOD, "None");
 		this.distanceMethod = this.smssProp.getProperty(Constants.DISTANCE_METHOD, "Cosine Similarity");
@@ -268,6 +262,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 					SmssUtilities.getUniqueName(this.engineName, this.engineId), createQuery);
 			stmt.execute(createQuery);
 		} catch (SQLException e) {
+			classLogger.warn("Unable to create the table {}", createQuery);
 			classLogger.error("Failed to execute create-table statement: {}", createQuery, e);
 		} finally {
 			if (this.dataSource != null) {
@@ -575,7 +570,10 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 	@Override
 	public void removeDocument(List<String> fileNames, Map<String, Object> parameters) throws IOException {
 
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		List<String> sourceNames = new ArrayList<>();
 		for (String document : fileNames) {
@@ -605,9 +603,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			for (String document : sourceNames) {
 				String documentName = Paths.get(document).getFileName().toString();
 				// remove the physical documents
-				File documentFile = AbstractVectorDatabaseEngine.storedDocumentToRemove(new File(DOCUMENT_FOLDER),
-						documentName);
-				if (documentFile != null) {
+				File documentFile = new File(DOCUMENT_FOLDER, documentName);
+				if (documentFile.exists()) {
 					FileUtils.forceDelete(documentFile);
 					filesToRemoveFromCloud.add(documentFile.getAbsolutePath());
 				}
@@ -745,12 +742,12 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		List<IQueryFilter> filters = null;
 		List<IQueryFilter> metaFilters = null;
 		if (parameters.containsKey(AbstractVectorDatabaseEngine.FILTERS_KEY)) {
-			filters = PGVectorQueryFilterTranslationHelper.convertFilters(
+			filters = PGVectorQueryFitlerTranslationHelper.convertFilters(
 					(List<IQueryFilter>) parameters.get(AbstractVectorDatabaseEngine.FILTERS_KEY),
 					this.vectorTableName);
 		}
 		if (parameters.containsKey(AbstractVectorDatabaseEngine.METADATA_FILTERS_KEY)) {
-			metaFilters = PGVectorQueryMetaFilterTranslationHelper.convertFilters(
+			metaFilters = PGVectorQueryMetaFitlerTranslationHelper.convertFilters(
 					(List<IQueryFilter>) parameters.get(AbstractVectorDatabaseEngine.METADATA_FILTERS_KEY),
 					this.vectorTableMetadataName);
 		}
@@ -762,8 +759,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		}
 
 		IModelEngine engine = Utility.getModel(this.embedderEngineId);
-		EmbeddingsModelEngineResponse embeddingsResponse = engine.embeddings(
-				Arrays.asList(new String[] { searchStatement }), insight, EmbeddingPurposeEnum.QUERY.toParameters());
+		EmbeddingsModelEngineResponse embeddingsResponse = engine
+				.embeddings(Arrays.asList(new String[] { searchStatement }), insight, null);
 
 		final String tablePrefix = this.vectorTableName + "__";
 //		final String metaTablePrefix = this.vectorTableMetadataName+"__";
@@ -829,7 +826,10 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		qs.addSelector(new QueryColumnSelector(tablePrefix + VectorDatabaseCSVTable.SOURCE, "fileName"));
 		List<Map<String, Object>> sourcesInPostgresDb = QueryExecutionUtility.flushRsToMap(this, qs);
 
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		File documentsDir = new File(this.schemaFolder.getAbsolutePath() + "/" + indexClass + "/"
 				+ AbstractVectorDatabaseEngine.DOCUMENTS_FOLDER_NAME);
@@ -837,8 +837,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			for (Map<String, Object> fileInPostgresDb : sourcesInPostgresDb) {
 				String fileName = (String) fileInPostgresDb.get("fileName");
 
-				File thisF = AbstractVectorDatabaseEngine.storedDocument(documentsDir, fileName);
-				if (thisF != null && thisF.isFile()) {
+				File thisF = new File(documentsDir, fileName);
+				if (thisF.exists() && thisF.isFile()) {
 					long fileSizeInBytes = thisF.length();
 					double fileSizeInMB = (double) fileSizeInBytes / (1024);
 					SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
@@ -1008,8 +1008,10 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			// set the model props to false
 			// incase those values were incorrect
 			modelPropsLoaded = false;
-			classLogger.error("Started the python process for PGVector database {} but the start script failed",
+			classLogger.error("Failed to initialize python start commands for PGVector database: {}",
 					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
+			classLogger.warn("Able to start the python process for the vector database {} but the start script failed.",
+					SmssUtilities.getUniqueName(this.engineName, this.engineId));
 			this.cpw.shutdown(false);
 			throw e;
 		}
@@ -1038,7 +1040,10 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			}
 		}
 
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		int chunkMaxTokenLength = this.contentLength;
 		if (parameters.containsKey(VectorDatabaseParamOptionsEnum.CONTENT_LENGTH.getKey())) {
@@ -1092,8 +1097,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			// create a list to store all the net new files so we
 			// can push them to the cloud
 			List<String> filesToCopyToCloud = new ArrayList<>();
-			String chunkingStrategy = PyUtils.determineStringType(parameters.getOrDefault(
-					VectorDatabaseParamOptionsEnum.CHUNKING_STRATEGY.getKey(), this.defaultChunkingStrategy));
+			String chunkingStrategy = PyUtils.determineStringType(parameters.getOrDefault("chunkingStrategy", "ALL"));
 
 			// move the documents from insight into documents folder
 			for (String fileName : filePaths) {
@@ -1186,10 +1190,9 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 						classLogger.info("Creating chunks from extracted text for {}", documentName);
 
 						StringBuilder splitTextCommand = new StringBuilder();
-						splitTextCommand.append("vector_database.split_text(csv_file_location = ")
-								.append(PyUtils.pyQuote(extractedFileName)).append(", chunk_unit = ")
-								.append(PyUtils.pyQuote(chunkUnit)).append(", chunk_size = ")
-								.append(chunkMaxTokenLength).append(", chunk_overlap = ")
+						splitTextCommand.append("vector_database.split_text(csv_file_location = '")
+								.append(extractedFileName).append("', chunk_unit = '").append(chunkUnit)
+								.append("', chunk_size = ").append(chunkMaxTokenLength).append(", chunk_overlap = ")
 								.append(tokenOverlapBetweenChunks).append(", chunking_strategy = ")
 								.append(chunkingStrategy).append(", cfg_tokenizer = cfg_tokenizer)");
 

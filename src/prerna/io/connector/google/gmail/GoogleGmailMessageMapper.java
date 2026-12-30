@@ -146,17 +146,13 @@ public final class GoogleGmailMessageMapper {
 	 * label it sits under.
 	 * </p>
 	 *
-	 * @param label            the label as Gmail returned it
-	 * @param parentId         the id of the label it sits under, or null at the top
-	 * @param parentPath       the name of the label it sits under, or null at the
-	 *                         top
-	 * @param depth            how many labels it sits under
-	 * @param childFolderCount how many labels sit directly under it, or null when
-	 *                         not known
+	 * @param label      the label as Gmail returned it
+	 * @param parentId   the id of the label it sits under, or null at the top
+	 * @param parentPath the name of the label it sits under, or null at the top
+	 * @param depth      how many labels it sits under
 	 * @return the folder
 	 */
-	public static MailFolder toMailFolder(Map<String, Object> label, String parentId, String parentPath, int depth,
-			Long childFolderCount) {
+	public static MailFolder toMailFolder(Map<String, Object> label, String parentId, String parentPath, int depth) {
 		boolean system = "system".equalsIgnoreCase(String.valueOf(label.get("type")));
 		Object total = label.get("messagesTotal");
 		Object unread = label.get("messagesUnread");
@@ -168,7 +164,7 @@ public final class GoogleGmailMessageMapper {
 		return new MailFolder(id, name, system ? MailFolder.SYSTEM : MailFolder.LABEL,
 				system && GoogleGmailFolders.INBOX.equals(id) ? MailFolder.INBOX : null, parentId, path, depth,
 				total instanceof Number ? ((Number) total).longValue() : null,
-				unread instanceof Number ? ((Number) unread).longValue() : null, childFolderCount);
+				unread instanceof Number ? ((Number) unread).longValue() : null);
 	}
 
 	/**

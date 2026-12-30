@@ -32,8 +32,6 @@ import java.net.URISyntaxException;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Objects;
-import java.util.function.Supplier;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -69,8 +67,6 @@ import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.agent.mcp.MCPUtility.MCPExecution;
 import prerna.util.Constants;
 import prerna.util.Utility;
-import reactor.core.publisher.Mono;
-import reactor.core.scheduler.Schedulers;
 
 public class RemoteMCP implements IMCP {
 
@@ -82,9 +78,8 @@ public class RemoteMCP implements IMCP {
 	public static final int DEFAULT_TRANSPORT_CONNECT_TIMEOUT_SECONDS = 10;
 	public static final int DEFAULT_TRANSPORT_MAX_RESPONSE_SIZE_MB = 16;
 
-	private final String endpoint;
-	private final String authorization;
-	private final Supplier<String> bearerTokenProvider;
+	private String endpoint = null;
+	private String authorization = null;
 
 	/**
 	 * Per-instance config overrides supplied by the caller (typically read from the
@@ -188,24 +183,9 @@ public class RemoteMCP implements IMCP {
 	 *                   when no smss values are set
 	 */
 	public RemoteMCP(IEngine engine, String endpoint, String authScheme, String authToken, RemoteMCPConfig config) {
-		this(engine, endpoint, authScheme, authToken, config, null);
-	}
-
-	/**
-	 * Obtains the bearer for each HTTP request, including MCP initialization and tool discovery.
-	 * The caller owns the provider and its credentials. The request must target the configured endpoint.
-	 */
-	public static RemoteMCP withBearerTokenProvider(IEngine engine, String endpoint, RemoteMCPConfig config,
-			Supplier<String> bearerTokenProvider) {
-		return new RemoteMCP(engine, endpoint, null, null, config, Objects.requireNonNull(bearerTokenProvider));
-	}
-
-	private RemoteMCP(IEngine engine, String endpoint, String authScheme, String authToken, RemoteMCPConfig config,
-			Supplier<String> bearerTokenProvider) {
 		this.engine = engine;
 		this.endpoint = endpoint;
 		this.authorization = buildAuthorizationHeader(authScheme, authToken);
-		this.bearerTokenProvider = bearerTokenProvider;
 		this.smssConfig = config != null ? config : RemoteMCPConfig.empty();
 		if (engine != null) {
 			this.engineId = engine.getEngineId();
@@ -250,7 +230,7 @@ public class RemoteMCP implements IMCP {
 		return builtInDefault;
 	}
 
-	private synchronized void connect() {
+	private void connect() {
 		if (client == null) {
 			// the sdk keeps the origin and the path separately. Handing the whole url to
 			// builder() only sets the origin and silently leaves the path at its /mcp
@@ -262,22 +242,7 @@ public class RemoteMCP implements IMCP {
 			if (path != null) {
 				transportBuilder.endpoint(path);
 			}
-			if (bearerTokenProvider != null) {
-				transportBuilder.asyncHttpRequestCustomizer((request, method, requestUri, body, context) -> {
-					if (!uri.equals(requestUri)) {
-						return Mono.error(new IllegalStateException(
-								"MCP bearer token destination does not match its configured endpoint"));
-					}
-					// The provider may need to read a mounted key and contact the identity service.
-					return Mono.fromCallable(() -> {
-						String token = bearerTokenProvider.get();
-						if (token == null || token.isBlank()) {
-							throw new IllegalStateException("The MCP bearer token provider returned an empty token.");
-						}
-						return request.setHeader("Authorization", "Bearer " + token);
-					}).subscribeOn(Schedulers.boundedElastic());
-				});
-			} else if (authorization != null) {
+			if (authorization != null) {
 				McpSyncHttpClientRequestCustomizer authCustomizer = (requestBuilder, method, requestUri, body,
 						context) -> requestBuilder.header("Authorization", authorization);
 				transportBuilder.httpRequestCustomizer(authCustomizer);

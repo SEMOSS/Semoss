@@ -101,10 +101,8 @@ public class ExportAuditLogsReportReactor extends AbstractReactor {
 		// validate access to the project/engine/room and resolve which user's logs
 		// the caller is allowed to see (non-owners are restricted to their own)
 		AuditLogReportSecurityUtils.AuditLogAccess access = AuditLogReportSecurityUtils.authorize(this.insight,
-				projectId, engineId, realRoomId, getString(map, SemossLogUtils.FILTER_USER_ID),
-				getString(map, SemossLogUtils.FILTER_USER_TYPE));
+				projectId, engineId, realRoomId, getString(map, SemossLogUtils.FILTER_USER_ID));
 		String filterUserId = access.getFilterUserId();
-		String filterUserType = access.getFilterUserType();
 
 		String limitStr = this.keyValue.get(ReactorKeysEnum.LIMIT.getKey());
 		String offsetStr = this.keyValue.get(ReactorKeysEnum.OFFSET.getKey());
@@ -140,9 +138,8 @@ public class ExportAuditLogsReportReactor extends AbstractReactor {
 
 		List<LogActivityRecord> result = Collections.emptyList();
 		try {
-			result = AuditLogsDbUtils.getAuditLogsTimeLineData(filterUserId, filterUserType, projectId, engineId,
-					startDate, endDate, roomId, sessionId, limit, offset, methodNames, engineTypes, accessReasons,
-					searchTerm);
+			result = AuditLogsDbUtils.getAuditLogsTimeLineData(filterUserId, projectId, engineId, startDate, endDate,
+					roomId, sessionId, limit, offset, methodNames, engineTypes, accessReasons, searchTerm);
 		} catch (SQLException e) {
 			classLogger.error("Error executing audit log fetch: {}", e.getMessage(), e);
 			throw new IllegalArgumentException("Error executing audit log fetch: " + e.getMessage());

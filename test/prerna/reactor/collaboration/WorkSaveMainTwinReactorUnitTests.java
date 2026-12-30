@@ -46,8 +46,7 @@ import prerna.om.Insight;
 import prerna.sablecc2.om.NounStore;
 
 /**
- * Checks what the save of a person's own Digital Twin hands on: a key left out
- * stays, one passed empty is cleared.
+ * Checks what the save of a person's own Digital Twin hands on: a key left out stays, one passed empty is cleared.
  */
 class WorkSaveMainTwinReactorUnitTests {
 
@@ -75,10 +74,10 @@ class WorkSaveMainTwinReactorUnitTests {
 		reactor.setInsight(mock(Insight.class));
 		NounStore store = new NounStore("save-main-twin");
 		if (name != null) {
-			store.makeGenRowStruct("name").addLiteral(name);
+			store.makeNoun("name").addLiteral(name);
 		}
 		if (image != null) {
-			store.makeGenRowStruct("image").addLiteral(image);
+			store.makeNoun("image").addLiteral(image);
 		}
 		reactor.setNounStore(store);
 		return reactor;

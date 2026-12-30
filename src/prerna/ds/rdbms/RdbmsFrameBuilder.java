@@ -271,8 +271,7 @@ public class RdbmsFrameBuilder {
 								ps.setNull(colIndex + 1, java.sql.Types.TIMESTAMP);
 							}
 						} else {
-							SemossDate value = SemossDate.genDateOrTimeStampObj(nextRow[colIndex] + "",
-									Utility.getApplicationZoneIdObj());
+							SemossDate value = SemossDate.genTimeStampDateObj(nextRow[colIndex] + "");
 							if (value != null) {
 								ps.setTimestamp(colIndex + 1, new java.sql.Timestamp(value.getDate().getTime()));
 							} else {

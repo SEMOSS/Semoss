@@ -61,7 +61,7 @@ public class ClaudeCodeManager {
 	private static final Logger classLogger = LogManager.getLogger(ClaudeCodeManager.class);
 
 	/** DIHelper key for an explicit override of the claude CLI path. */
-	public static final String CLAUDE_CODE_CLI_PATH = "CLAUDE_CODE_CLI_PATH";
+	public static final String CFG_CLAUDE_CLI_PATH = "CLAUDE_CODE_CLI_PATH";
 
 	protected String prefix = null;
 	protected String workingDirectory;
@@ -82,7 +82,7 @@ public class ClaudeCodeManager {
 		String localProtocol = ThreadStore.getLocalProtocol();
 		String baseUrl = localProtocol + "://" + "localhost" + ":" + localPort + "/Monolith/api/model/anthropic";
 		String mcpBaseUrl = localProtocol + "://" + "localhost" + ":" + localPort + "/Monolith/api/ext/mcp/";
-		String roomFolderPath = Room.roomFolderPath(roomId);
+		String roomFolderPath = Utility.getBaseFolder() + File.separator + "room" + File.separator + roomId;
 		boolean agentHistoryExists = agentHistoryExists(roomFolderPath, roomId);
 
 		String allowedToolsLiteral;
@@ -175,7 +175,7 @@ public class ClaudeCodeManager {
 	/**
 	 * Resolves the Claude CLI binary path. Resolution order:
 	 * <ol>
-	 * <li>DIHelper override via {@link #CLAUDE_CODE_CLI_PATH}</li>
+	 * <li>DIHelper override via {@link #CFG_CLAUDE_CLI_PATH}</li>
 	 * <li>Binary bundled inside the installed {@code claude-agent-sdk} Python
 	 * package ({@code <site-packages>/claude_agent_sdk/_bundled/claude}) - the same
 	 * binary the SDK uses when no {@code cli_path} is set</li>
@@ -184,7 +184,7 @@ public class ClaudeCodeManager {
 	 * </ol>
 	 */
 	public static String resolveClaudeBinary() {
-		String configured = Utility.getDIHelperProperty(CLAUDE_CODE_CLI_PATH);
+		String configured = Utility.getDIHelperProperty(CFG_CLAUDE_CLI_PATH);
 		if (configured != null && !configured.trim().isEmpty()) {
 			return configured.trim();
 		}
@@ -219,7 +219,7 @@ public class ClaudeCodeManager {
 		classLogger.debug("InsightID for this query is {} and the roomId is {}", insightId, roomId);
 
 		String finalFilePath = (filePath != null && !filePath.trim().isEmpty()) ? filePath
-				: Room.roomFolderPath(roomId);
+				: Utility.getBaseFolder() + File.separator + "room" + File.separator + roomId;
 
 		String[] keyPair = user.createCachedTemporalAccessSecretKey();
 		String accessKey = keyPair[0];

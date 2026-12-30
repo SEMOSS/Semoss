@@ -62,9 +62,8 @@ public class ThemeOwlCreator extends AbstractOwlCreator {
 				Pair.with("IS_ACTIVE", BOOLEAN_DATATYPE_NAME)));
 
 		// a block in the blocks library: its NAME, the SECTION of the library that lists it (upper
-		// case), its HOVER_TEXT and BLOCK_JSON, the block's definition, with when it was added and
-		// the login that added it (CREATED_BY and CREATED_BY_TYPE, its user id and login type).
-		// Admins add blocks (AdminAddBlockReactor) and delete them
+		// case), its HOVER_TEXT and BLOCK_JSON, the block's definition, with when and by whom it
+		// was added. Admins add blocks (AdminAddBlockReactor) and delete them
 		// (AdminDeleteBlockReactor), which keeps the row and sets IS_LATEST false unless asked for
 		// a hard delete, and GetClientBlocksReactor lists them
 		addTable("BLOCKS_TABLE", Arrays.asList(
@@ -75,16 +74,7 @@ public class ThemeOwlCreator extends AbstractOwlCreator {
 				Pair.with("BLOCK_JSON", CLOB_DATATYPE_NAME),
 				Pair.with("DATE_ADDED", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("IS_LATEST", BOOLEAN_DATATYPE_NAME),
-				Pair.with("CREATED_BY", VARCHAR_255),
-				Pair.with("CREATED_BY_TYPE", VARCHAR_255)));
-
-		// ADMIN_THEME.ID is how ThemeSeeder and every theme call find a theme, so no two rows share one
-		addIndex(OwlIndex.unique("ADMIN_THEME_ID_UNIQUE", "ADMIN_THEME", "ID"));
-
-		// the one row that remembers which seed set (the top-level "id" of default-themes.json) was
-		// last applied, so ThemeSeeder seeds again only when that id changes
-		addTable("THEME_SEED", Arrays.asList(
-				Pair.with("SEED_ID", VARCHAR_255)));
+				Pair.with("CREATED_BY", VARCHAR_255)));
 		// @formatter:on
 	}
 }

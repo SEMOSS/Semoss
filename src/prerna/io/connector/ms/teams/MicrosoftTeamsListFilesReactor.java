@@ -41,7 +41,6 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.ValueUtils;
 
 /**
  * Lists the files stored in a channel.
@@ -86,7 +85,7 @@ public class MicrosoftTeamsListFilesReactor extends AbstractMicrosoftReactor {
 		int limit = 0;
 		if (limitStr != null && !limitStr.trim().isEmpty()) {
 			try {
-				limit = ValueUtils.parseWholeNumber(limitStr);
+				limit = Integer.parseInt(limitStr);
 			} catch (NumberFormatException e) {
 				classLogger.error("Invalid Microsoft Teams file list limit '{}'", limitStr, e);
 				throw new SemossPixelException("Limit must be a positive integer.");
@@ -119,7 +118,7 @@ public class MicrosoftTeamsListFilesReactor extends AbstractMicrosoftReactor {
 				.key(CHANNEL_ID, "Microsoft Teams channel ID whose files should be listed.")
 				.key(FOLDER_PATH,
 						"Optional folder path relative to the channel root folder. The channel root folder is listed when omitted.")
-				.key(ReactorKeysEnum.LIMIT, key -> key.minimum(1).description(
-						"Optional maximum number of files to return. All files are returned when omitted."));
+				.key(ReactorKeysEnum.LIMIT,
+						"Optional maximum number of files to return. All files are returned when omitted.");
 	}
 }

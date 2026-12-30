@@ -29,14 +29,13 @@ package prerna.reactor.utils;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.ArrayList;
+import java.util.Vector;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
-import prerna.auth.utils.CatalogAdminSettings;
-import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.UserAssetUtils;
 import prerna.cluster.util.ClusterUtil;
@@ -74,10 +73,7 @@ public class DeleteDatabaseReactor extends AbstractReactor {
 		// first validate all the inputs
 		User user = this.insight.getUser();
 		for (String databaseId : databaseIds) {
-			// When deletes of this engine type are kept for admins, this reactor
-			// refuses every caller, admins included; admins delete through
-			// AdminDeleteDatabaseReactor
-			if (CatalogAdminSettings.adminOnlyForEngine(databaseId, Operation.DELETE)) {
+			if (AbstractSecurityUtils.adminOnlyEngineDelete(databaseId)) {
 				throwFunctionalityOnlyExposedForAdminsError();
 			}
 			if (UserAssetUtils.isAssetProject(databaseId)) {
@@ -140,7 +136,7 @@ public class DeleteDatabaseReactor extends AbstractReactor {
 	 */
 	@Deprecated
 	public List<String> getDatabaseIds() {
-		List<String> databaseIds = new ArrayList<>();
+		List<String> databaseIds = new Vector<String>();
 
 		// see if added as key
 		GenRowStruct grs = this.store.getGenRowStruct(this.keysToGet[0]);
