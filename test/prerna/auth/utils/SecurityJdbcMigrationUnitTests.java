@@ -30,6 +30,7 @@ package prerna.auth.utils;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -63,17 +64,12 @@ import prerna.auth.AuthProvider;
 import prerna.engine.api.IHeadersDataRow;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
-import prerna.engine.impl.pipeline.PlatformOperation;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
-/**
- * Transactions of the security methods that run several statements: a failure
- * leaves the rows as they were, and a success is committed.
- */
 class SecurityJdbcMigrationUnitTests {
 
 	private Connection connection;
@@ -103,10 +99,7 @@ class SecurityJdbcMigrationUnitTests {
 					+ "METAVALUE VARCHAR CHECK (METAVALUE <> 'reject'), METAORDER INT)");
 			statement.execute("INSERT INTO INSIGHTMETA VALUES ('project','insight','tag','original',0)");
 		}
-		try (PlatformOperation operation = PlatformOperation.begin("test migration")) {
-			assertDoesNotThrow(
-					() -> SecurityInsightUtils.updateInsightTags(null, "project", "insight", List.of("ok", "reject")));
-		}
+		assertDoesNotThrow(() -> SecurityInsightUtils.updateInsightTags("project", "insight", List.of("ok", "reject")));
 		try (var statement = connection.prepareStatement("SELECT METAVALUE FROM INSIGHTMETA");
 				var rs = statement.executeQuery()) {
 			assertTrue(rs.next());
@@ -126,9 +119,7 @@ class SecurityJdbcMigrationUnitTests {
 					+ "METAVALUE VARCHAR, METAORDER INT)");
 		}
 		connection.setAutoCommit(false);
-		try (PlatformOperation operation = PlatformOperation.begin("test migration")) {
-			SecurityInsightUtils.updateInsightTags(null, "project", "insight", List.of("  spaced  ", ""));
-		}
+		SecurityInsightUtils.updateInsightTags("project", "insight", List.of("  spaced  ", ""));
 		connection.rollback();
 		try (var statement = connection.prepareStatement("SELECT METAVALUE FROM INSIGHTMETA ORDER BY METAORDER");
 				var rs = statement.executeQuery()) {
@@ -140,6 +131,19 @@ class SecurityJdbcMigrationUnitTests {
 		}
 		verify(connection).commit();
 		assertFalse(connection.getAutoCommit());
+	}
+
+	@Test
+	void tokenFailureKeepsExistingReturnContractAfterRollback() throws Exception {
+		// No TOKEN table: execution fails in manual transaction mode.
+		connection.setAutoCommit(false);
+		clearInvocations(connection);
+		Object[] token = SecurityTokenUtils.generateToken("127.0.0.1", "client");
+		assertNotNull(token[0]);
+		assertEquals("127.0.0.1", token[1]);
+		assertEquals("client", token[2]);
+		verify(connection).rollback();
+		verify(connection, never()).commit();
 	}
 
 	@Test
@@ -261,6 +265,25 @@ class SecurityJdbcMigrationUnitTests {
 	}
 
 	@Test
+	void expiredTokenCleanupCommitsWhileRetainingFreshTokens() throws Exception {
+		try (var statement = connection.createStatement()) {
+			statement.execute("CREATE TABLE TOKEN (VALUE VARCHAR, DATEADDED TIMESTAMP)");
+			statement.execute(
+					"INSERT INTO TOKEN VALUES ('old', TIMESTAMP '2000-01-01 00:00:00'), ('fresh', TIMESTAMP '2999-01-01 00:00:00')");
+		}
+		connection.setAutoCommit(false);
+		clearInvocations(connection);
+		SecurityTokenUtils.clearExpiredTokens(60);
+		connection.rollback();
+		try (var ps = connection.prepareStatement("SELECT VALUE FROM TOKEN"); var rs = ps.executeQuery()) {
+			assertTrue(rs.next());
+			assertEquals("fresh", rs.getString(1));
+			assertFalse(rs.next());
+		}
+		verify(connection).commit();
+	}
+
+	@Test
 	void userMetadataReplacementIsAtomicAndPreservesLiteralNullAndEmptyValues() throws Exception {
 		try (var statement = connection.createStatement()) {
 			statement.execute(
@@ -297,9 +320,9 @@ class SecurityJdbcMigrationUnitTests {
 		var token = new AccessToken();
 		token.setId("u");
 		token.setProvider(AuthProvider.NATIVE);
-		String[] inputs = { null, "", " \t ", "  named  ", "\u4e16\u754c" };
-		String[] returned = { null, "", "", "named", "\u4e16\u754c" };
-		String[] stored = { null, null, null, "named", "\u4e16\u754c" };
+		String[] inputs = { null, "", " \t ", "  named  ", "世界" };
+		String[] returned = { null, "", "", "named", "世界" };
+		String[] stored = { null, null, null, "named", "世界" };
 		for (int i = 0; i < inputs.length; i++) {
 			var result = SecurityUserAccessKeyUtils.createUserAccessToken(token, inputs[i], inputs[i]);
 			assertEquals(returned[i], result.get("TOKENNAME"));

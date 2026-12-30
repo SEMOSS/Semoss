@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.engine.impl.model.inferencetracking.reactors;
 
-import prerna.auth.User;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.PixelDataType;
@@ -47,7 +46,7 @@ public class PinRoomReactor extends AbstractReactor {
 		String roomId = this.keyValue.get(ReactorKeysEnum.ROOM_ID.getKey());
 		boolean pinned = Boolean.parseBoolean(this.keyValue.get(ReactorKeysEnum.PINNED.getKey()));
 
-		boolean result = ModelInferenceLogsUtils.doSetRoomToPinned(User.getPrimaryUserIdAndTypePair(insight.getUser()),
+		boolean result = ModelInferenceLogsUtils.doSetRoomToPinned(insight.getUser().getPrimaryLoginToken().getId(),
 				roomId, pinned);
 
 		return new NounMetadata(result, PixelDataType.BOOLEAN);

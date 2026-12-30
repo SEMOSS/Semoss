@@ -31,11 +31,10 @@ import java.io.File;
 import java.io.FileFilter;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -46,9 +45,6 @@ import com.google.common.cache.CacheBuilder;
 import prerna.cluster.sync.IClusterSynchronizer;
 import prerna.cluster.sync.impl.ClusterSynchronizerFactory;
 import prerna.cluster.util.clients.CentralCloudStorage;
-import prerna.cluster.util.clients.ClusterSyncCloudClient;
-import prerna.cluster.util.clients.ICloudClient;
-import prerna.cluster.util.clients.UserAssetPushBlockedException;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.owl.WriteOWLEngine;
 import prerna.project.api.IProject;
@@ -59,7 +55,6 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
 import prerna.util.DefaultImageGeneratorUtil;
 import prerna.util.EngineUtility;
-import prerna.util.ProjectSyncUtility;
 import prerna.util.Utility;
 
 public class ClusterUtil {
@@ -98,11 +93,12 @@ public class ClusterUtil {
 
 	private static final String DIR_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
 
-	// A successful folder refresh covers every resource in that catalog.
-	// Keep only a short, bounded in-memory record so stock-only cards do not
-	// each pull it again.
+	public static String IMAGES_FOLDER_PATH = Utility.getBaseFolder() + DIR_SEPARATOR + "images";
+	// A successful folder refresh covers every resource in that catalog. Keep only
+	// a short, bounded in-memory record so stock-only cards do not each pull it
+	// again.
 	private static final Cache<String, Boolean> IMAGE_FOLDER_REFRESHES = CacheBuilder.newBuilder().maximumSize(64)
-			.expireAfterWrite(Duration.ofSeconds(30)).build();
+			.expireAfterWrite(30, TimeUnit.SECONDS).build();
 	private static final String SCHEDULER_EXECUTOR_KEY = "SCHEDULER_EXECUTOR";
 
 	private static final String IS_CLUSTERED_SCHEDULER_KEY = "SEMOSS_SCHEDULER_IS_CLUSTER";
@@ -115,15 +111,21 @@ public class ClusterUtil {
 							? Boolean.parseBoolean(System.getenv(IS_CLUSTERED_SCHEDULER_KEY))
 							: IS_CLUSTER);
 
-	/**
-	 * Returns the folder under the base folder that holds the engine and project
-	 * images. The base folder is read on each call.
-	 *
-	 * @return the images folder
+	/*
+	 * private static final String MULTIPLE_STORAGE_ACCOUNTS_KEY =
+	 * "MULTIPLE_STORAGE_ACCOUNTS"; public static final boolean
+	 * MULTIPLE_STORAGE_ACCOUNTS =
+	 * System.getenv().containsKey(MULTIPLE_STORAGE_ACCOUNTS_KEY) ?
+	 * Boolean.parseBoolean(System.getenv(MULTIPLE_STORAGE_ACCOUNTS_KEY)) : false;
+	 * 
+	 * private static final String MAIN_STORAGE_ACCOUNT_KEY =
+	 * "MAIN_STORAGE_ACCOUNT"; public static final String MAIN_STORAGE_ACOUNT =
+	 * System.getenv(MAIN_STORAGE_ACCOUNT_KEY);
+	 * 
+	 * 
+	 * //redis table info public static final String REDIS_STORAGE_ACCOUNT =
+	 * "storageAccount"; public static final String REDIS_TIMESTAMP = "timestamp";
 	 */
-	public static String getImagesFolderPath() {
-		return Utility.getBaseFolder() + DIR_SEPARATOR + "images";
-	}
 
 	/**
 	 * Determines whether this node runs the scheduled jobs. Outside a cluster every
@@ -182,15 +184,12 @@ public class ClusterUtil {
 	/**
 	 * Returns the client for the cluster's central cloud storage, which holds the
 	 * engines, projects, insights, rooms, user assets and images every node pulls.
-	 * Each call the client makes runs as a platform operation
-	 * ({@link ClusterSyncCloudClient}), since a sync is the platform's own work,
-	 * whoever's request set it off.
 	 *
 	 * @return the central cloud storage client
 	 * @throws Exception if the client cannot be created from the storage settings
 	 */
-	static ICloudClient getCentralStorageClient() throws Exception {
-		return ClusterSyncCloudClient.of(CentralCloudStorage.getInstance());
+	public static CentralCloudStorage getCentralStorageClient() throws Exception {
+		return CentralCloudStorage.getInstance();
 	}
 
 	/**
@@ -200,7 +199,7 @@ public class ClusterUtil {
 	 * @return the active {@link IClusterSynchronizer} for the configured backend
 	 * @throws Exception if no backend is configured or it fails to initialize
 	 */
-	static IClusterSynchronizer getClusterSynchronizer() throws Exception {
+	public static IClusterSynchronizer getClusterSynchronizer() throws Exception {
 		return ClusterSynchronizerFactory.getClusterSynchronizer();
 	}
 
@@ -1375,7 +1374,7 @@ public class ClusterUtil {
 		if (ClusterUtil.IS_CLUSTER) {
 			classLogger.info("ClusterUtil.pushRoom - pushing room '{}' to cloud storage", roomId);
 			try {
-				CentralCloudStorage.getInstance().pushRoomFolderToCloud(roomId);
+				getCentralStorageClient().pushRoomFolderToCloud(roomId);
 			} catch (Exception e) {
 				classLogger.error("Failed to push room '{}' to cloud storage", roomId, e);
 				SemossPixelException err = new SemossPixelException("Failed to push room to cloud storage");
@@ -1397,34 +1396,12 @@ public class ClusterUtil {
 			Thread.ofVirtual().start(() -> {
 				classLogger.info("ClusterUtil.pushRoom - pushing room '{}' to cloud storage", roomId);
 				try {
-					CentralCloudStorage.getInstance().pushRoomFolderToCloud(roomId);
+					getCentralStorageClient().pushRoomFolderToCloud(roomId);
 				} catch (Exception e) {
 					classLogger.error("Failed to push room '{}' to cloud storage", roomId, e);
 					SemossPixelException err = new SemossPixelException("Failed to push room to cloud storage");
 					err.setContinueThreadOfExecution(false);
 					throw err;
-				}
-			});
-		}
-	}
-
-	/**
-	 * Uploads one folder inside a chat room's folder to cloud storage on a virtual
-	 * thread, without waiting for it. The rest of the room's files in storage are
-	 * left as they are. A failure is only logged. Does nothing outside a cluster.
-	 *
-	 * @param roomId         the room
-	 * @param relativeFolder the folder's path inside the room's folder
-	 */
-	public static void pushRoomSubfolderAsync(String roomId, String relativeFolder) {
-		if (ClusterUtil.IS_CLUSTER) {
-			Thread.ofVirtual().start(() -> {
-				classLogger.info("ClusterUtil.pushRoomSubfolderAsync - pushing '{}' of room '{}' to cloud storage",
-						relativeFolder, roomId);
-				try {
-					CentralCloudStorage.getInstance().pushRoomSubfolderToCloud(roomId, relativeFolder);
-				} catch (Exception e) {
-					classLogger.error("Failed to push '{}' of room '{}' to cloud storage", relativeFolder, roomId, e);
 				}
 			});
 		}
@@ -1440,7 +1417,7 @@ public class ClusterUtil {
 	public static void pullRoom(String roomId) {
 		if (ClusterUtil.IS_CLUSTER) {
 			try {
-				CentralCloudStorage.getInstance().pullRoomFolderFromCloud(roomId);
+				getCentralStorageClient().pullRoomFolderFromCloud(roomId);
 			} catch (Exception e) {
 				classLogger.error("Failed to pull room '{}' from cloud storage", roomId, e);
 				SemossPixelException err = new SemossPixelException("Failed to pull room to cloud storage");
@@ -1460,28 +1437,17 @@ public class ClusterUtil {
 	 * Uploads a user's asset project, which holds the user's own files, to cloud
 	 * storage, then tells the other nodes to pull it
 	 * ({@link ClusterSyncMethod#PULL_USER_ASSET}). The upload runs only in a
-	 * cluster, and the notice only when a cluster synchronizer is set up. A project
-	 * whose last download to this node failed is not uploaded, and the other nodes
-	 * are not told, until a download succeeds.
+	 * cluster, and the notice only when a cluster synchronizer is set up.
 	 *
 	 * @param projectId the user's asset project
-	 * @throws SemossPixelException if the upload fails or is blocked, which stops
-	 *                              the pixel, or if the other nodes cannot be told,
-	 *                              which lets the pixel continue
+	 * @throws SemossPixelException if the upload fails, which stops the pixel, or
+	 *                              if the other nodes cannot be told, which lets
+	 *                              the pixel continue
 	 */
 	public static void pushUserAsset(String projectId) {
 		if (ClusterUtil.IS_CLUSTER) {
 			try {
 				getCentralStorageClient().pushUserAsset(projectId);
-			} catch (UserAssetPushBlockedException e) {
-				// the download that failed is in the log with its own cause
-				classLogger.warn("Blocked the push of user asset project '{}': {}", projectId, e.getMessage());
-				SemossPixelException err = new SemossPixelException(
-						"Your latest file changes are on this server only. They were not uploaded to cloud storage, "
-								+ "because an earlier download of your files failed. "
-								+ "Keep a copy of the changes and try again later.");
-				err.setContinueThreadOfExecution(false);
-				throw err;
 			} catch (Exception e) {
 				classLogger.error("Failed to push user asset project '{}' to cloud storage", projectId, e);
 				SemossPixelException err = new SemossPixelException("Failed to push user asset project");
@@ -1517,93 +1483,6 @@ public class ClusterUtil {
 			} catch (Exception e) {
 				classLogger.error("Failed to pull user asset project '{}' from cloud storage", projectId, e);
 				SemossPixelException err = new SemossPixelException("Failed to pull user asset project");
-				err.setContinueThreadOfExecution(false);
-				throw err;
-			}
-		}
-	}
-
-	/**
-	 * Downloads a user's asset project again when its last download to this node
-	 * failed, so what is read and saved next is on top of every stored file. Does
-	 * nothing when the last download succeeded, and outside a cluster.
-	 *
-	 * @param projectId the user's asset project
-	 * @throws SemossPixelException if the download fails again, which stops the
-	 *                              pixel
-	 */
-	public static void retryFailedUserAssetPull(String projectId) {
-		if (!ClusterUtil.IS_CLUSTER || !CentralCloudStorage.didLastUserAssetPullFail(projectId)) {
-			return;
-		}
-		ReentrantLock lock = ProjectSyncUtility.getProjectLock(projectId);
-		lock.lock();
-		try {
-			// a request that held the lock before this one may have downloaded it, and
-			// one more download would replace what that request saves next
-			if (CentralCloudStorage.didLastUserAssetPullFail(projectId)) {
-				pullUserAsset(projectId, false);
-			}
-		} finally {
-			lock.unlock();
-		}
-	}
-
-	/**
-	 * Downloads one folder of a user's asset project from cloud storage into a
-	 * local folder of the caller's, without loading or writing the asset project on
-	 * this node. Use it to read another user's files:
-	 * {@link #pullUserAsset(String)} mirrors the whole project and deletes what its
-	 * owner has saved here and not pushed yet. Does nothing outside a cluster.
-	 *
-	 * @param projectId           the user's asset project
-	 * @param storageRelativePath the folder inside it, such as
-	 *                            app_root/version/assets/reports
-	 * @param localFolderPath     the local folder its files are copied into
-	 * @throws SemossPixelException if the download fails, which stops the pixel
-	 */
-	public static void pullUserAssetFolder(String projectId, String storageRelativePath, String localFolderPath) {
-		if (ClusterUtil.IS_CLUSTER) {
-			try {
-				CentralCloudStorage.getInstance().pullUserAssetFolder(projectId, storageRelativePath, localFolderPath);
-			} catch (Exception e) {
-				classLogger.error("Failed to pull folder '{}' of user asset project '{}' from cloud storage",
-						storageRelativePath, projectId, e);
-				SemossPixelException err = new SemossPixelException("Failed to pull user asset folder");
-				err.setContinueThreadOfExecution(false);
-				throw err;
-			}
-		}
-	}
-
-	/**
-	 * Uploads the smss file of a user's asset project to cloud storage, and nothing
-	 * else of the project. Use it for an smss file written again on this node, so
-	 * the stored copy is the readable one too: {@link #pushUserAsset(String)}
-	 * closes the project and uploads its whole folder. Does nothing outside a
-	 * cluster.
-	 *
-	 * @param projectId the user's asset project
-	 * @throws SemossPixelException if the upload fails, which stops the pixel
-	 * @deprecated 2026-12-22. Only
-	 *             {@link prerna.util.InternalUtility#readOrRepairUserAssetSmss(String, String)}
-	 *             uses it, to upload a user asset smss file it repaired. Remove it
-	 *             together with that method, whose javadoc says when that is
-	 *             possible, and with
-	 *             {@link CentralCloudStorage#pushUserAssetSmss(String)} and
-	 *             {@link prerna.util.InternalUtility#readSmssThatNamesAProject(java.io.File)}.
-	 *             {@link #pushUserAsset(String)} uploads the smss file with the
-	 *             rest of the project
-	 */
-	@Deprecated
-	public static void pushUserAssetSmss(String projectId) {
-		if (ClusterUtil.IS_CLUSTER) {
-			try {
-				CentralCloudStorage.getInstance().pushUserAssetSmss(projectId);
-			} catch (Exception e) {
-				classLogger.error("Failed to push the smss file of user asset project '{}' to cloud storage", projectId,
-						e);
-				SemossPixelException err = new SemossPixelException("Failed to push user asset smss file");
 				err.setContinueThreadOfExecution(false);
 				throw err;
 			}

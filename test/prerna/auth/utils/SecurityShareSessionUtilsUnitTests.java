@@ -32,20 +32,14 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 import java.sql.SQLException;
 import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.MockedStatic;
 
 import prerna.auth.AccessToken;
-import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
@@ -53,13 +47,10 @@ import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
+import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
-/**
- * The tokens that share a session or a sign in with another window: making,
- * checking and using them once.
- */
-class SecurityShareSessionUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+public class SecurityShareSessionUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	// table and column values (taken from SecurityShareSessionUtils)
 	private static final String SESSION_SHARE_TABLE_NAME = "SESSION_SHARE";
 	private static final String SHARE_VAL = "SHARE_VAL";
@@ -79,17 +70,22 @@ class SecurityShareSessionUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	private static String routeId = "routeId";
 
 	@BeforeEach
-	void signInTheUser() {
+	void setUp() throws Exception {
 		user = new User();
-		user.setPrimaryLogin(AuthProvider.GOOGLE);
+		user.setPrimaryLogin(prerna.auth.AuthProvider.GOOGLE);
 		AccessToken accessToken = new AccessToken();
-		accessToken.setProvider(AuthProvider.GOOGLE);
+		accessToken.setProvider(prerna.auth.AuthProvider.GOOGLE);
 		accessToken.setId(id);
 		user.setGlobalAccessToken(accessToken);
+
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		// clear the session share table before each test
+		securityDb.removeData("DELETE FROM " + SESSION_SHARE_TABLE_NAME);
+
 	}
 
 	@Test
-	void createToken_refusesAUserWhoIsNotLoggedIn() {
+	void testCreateTokenForInvalidUser() {
 		Exception e = assertThrows(IllegalArgumentException.class,
 				() -> SecurityShareSessionUtils.createToken(null, null, null, false, false));
 		assertEquals("Cannot share a session for a user who is not logged in", e.getMessage());
@@ -100,7 +96,7 @@ class SecurityShareSessionUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
-	void createShareToken_savesATokenThatSharesTheSession() throws Exception {
+	void testCreateShareToken() throws Exception {
 		String token = SecurityShareSessionUtils.createShareToken(user, sessionId, routeId);
 		// validate entry in table
 		try (IRawSelectWrapper wrapper = getSessionSharedTableWrapper(null)) {
@@ -111,7 +107,7 @@ class SecurityShareSessionUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 				assertEquals(sessionId, data.get(SESSION_VAL));
 				assertEquals(routeId, data.get(ROUTE_VAL));
 				assertEquals(id, data.get(USERID));
-				assertEquals(AuthProvider.GOOGLE.getLabel(), data.get(TYPE));
+				assertEquals(prerna.auth.AuthProvider.GOOGLE.getLabel(), data.get(TYPE));
 				assertEquals(true, data.get(SESSION_SHARE));
 				assertEquals(false, data.get(AUTH_SHARE));
 
@@ -122,18 +118,18 @@ class SecurityShareSessionUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
-	void createAuthToken_savesATokenThatSharesTheSignInAndNoSession() throws Exception {
-		String token = SecurityShareSessionUtils.createAuthToken(user, routeId);
+	void testCreateAuthToken() throws Exception {
+		String token = SecurityShareSessionUtils.createAuthToken(user, sessionId, routeId);
 		// validate entry in table
 		try (IRawSelectWrapper wrapper = getSessionSharedTableWrapper(null)) {
 			int rowCount = 0;
 			while (wrapper.hasNext()) {
 				Map<String, Object> data = wrapper.next().flushRowToMap();
 				assertEquals(token, data.get(SHARE_VAL));
-				assertNull(data.get(SESSION_VAL));
+				assertEquals(sessionId, data.get(SESSION_VAL));
 				assertEquals(routeId, data.get(ROUTE_VAL));
 				assertEquals(id, data.get(USERID));
-				assertEquals(AuthProvider.GOOGLE.getLabel(), data.get(TYPE));
+				assertEquals(prerna.auth.AuthProvider.GOOGLE.getLabel(), data.get(TYPE));
 				assertEquals(false, data.get(SESSION_SHARE));
 				assertEquals(true, data.get(AUTH_SHARE));
 
@@ -144,7 +140,7 @@ class SecurityShareSessionUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
-	void validateShareSessionDetails_acceptsANewToken() throws SQLException {
+	void testGetAndValidateShareSessionDetails() throws SQLException {
 		// create the token entry
 		String token = SecurityShareSessionUtils.createShareToken(user, sessionId, routeId);
 
@@ -158,14 +154,14 @@ class SecurityShareSessionUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 		assertEquals(true, sessionDetails[6]); // SESSION_SHARE
 		assertEquals(false, sessionDetails[7]); // AUTH_SHARE
 		assertEquals(id, sessionDetails[8]); // USERID
-		assertEquals(AuthProvider.GOOGLE.getLabel(), sessionDetails[9]); // TYPE
+		assertEquals(prerna.auth.AuthProvider.GOOGLE.getLabel(), sessionDetails[9]); // TYPE
 		// since the session has not been used and is less thn 5 minutes old, it is
 		// successful
 		assertTrue(SecurityShareSessionUtils.validateShareSessionDetails(sessionDetails));
 	}
 
 	@Test
-	void validateShareSessionDetails_refusesATokenAlreadyUsed() throws SQLException {
+	void testGetAndValidateShareSessionDetailsFail() throws SQLException {
 		// create the token entry
 		String token = SecurityShareSessionUtils.createShareToken(user, sessionId, routeId);
 
@@ -179,7 +175,7 @@ class SecurityShareSessionUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 		assertEquals(true, sessionDetails[6]); // SESSION_SHARE
 		assertEquals(false, sessionDetails[7]); // AUTH_SHARE
 		assertEquals(id, sessionDetails[8]); // USERID
-		assertEquals(AuthProvider.GOOGLE.getLabel(), sessionDetails[9]); // TYPE
+		assertEquals(prerna.auth.AuthProvider.GOOGLE.getLabel(), sessionDetails[9]); // TYPE
 		// set useValid boolean value to true
 		sessionDetails[5] = true;
 		// fails to validate due to boolean indicating session was already used
@@ -189,7 +185,7 @@ class SecurityShareSessionUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
-	void logSessionUsed_marksTheTokenAsUsed() throws Exception {
+	void testLogSessionUsed() throws Exception {
 		// create the token entry
 		String token = SecurityShareSessionUtils.createShareToken(user, sessionId, routeId);
 		// verify session is not logged as "used"
@@ -219,10 +215,10 @@ class SecurityShareSessionUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
-	void generateAccessTokenForShareAuth_hasTheDetailsOfTheUsersAccount() throws Exception {
+	void testGenerateAccessTokenForShareAuth() throws Exception {
 		// add user to security DB
 		String email = "test123@test.com";
-		String type = AuthProvider.GOOGLE.getLabel();
+		String type = prerna.auth.AuthProvider.GOOGLE.getLabel();
 		String name = "Test User";
 		String password = "password123";
 		String phone = "5551234567";
@@ -232,122 +228,26 @@ class SecurityShareSessionUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 		boolean publisher = false;
 		boolean exporter = false;
 
-		boolean success = SecurityUpdateUtils.registerUser(null, id, name, email, password, type, phone, phoneextension,
+		boolean success = SecurityUpdateUtils.registerUser(id, name, email, password, type, phone, phoneextension,
 				countrycode, admin, publisher, exporter, null);
 
 		assertTrue(success, "Insertion of new user was not successful");
 		// create share token
-		String token = SecurityShareSessionUtils.createAuthToken(user, routeId);
+		String token = SecurityShareSessionUtils.createAuthToken(user, sessionId, routeId);
 		// retrieve details
 		Object[] sessionDetails = SecurityShareSessionUtils.getShareSessionDetails(token);
 		AccessToken accessToken = SecurityShareSessionUtils.generateAccessTokenForShareAuth(sessionDetails);
 		assertNotNull(accessToken);
-		assertEquals(id, accessToken.getId());
-		assertEquals(AuthProvider.GOOGLE, accessToken.getProvider());
+		assertEquals(prerna.auth.AuthProvider.GOOGLE, accessToken.getProvider());
 		assertEquals(name, accessToken.getName());
-		// a provider login gets its username from its first sign in
-		assertNull(accessToken.getUsername());
+		assertEquals("ADMIN_ADDED_USER", accessToken.getUsername());
 		assertEquals(email, accessToken.getEmail());
-	}
-
-	@Test
-	void generateAccessTokenForShareAuth_restoresAnApiUserWithNoEmail() throws Exception {
-		String name = "Share Auth API User";
-		String clientId = SecurityAPIUserUtils.createAPIUser(null, name).get("clientId");
-		AccessToken originalToken = new AccessToken();
-		originalToken.setId(clientId);
-		originalToken.setProvider(AuthProvider.API_USER);
-		User apiUser = new User();
-		apiUser.setAccessToken(originalToken);
-
-		String shareToken = SecurityShareSessionUtils.createAuthToken(apiUser, routeId);
-		Object[] shareDetails = SecurityShareSessionUtils.getShareSessionDetails(shareToken);
-		assertTrue(SecurityShareSessionUtils.validateShareSessionDetails(shareDetails));
-		AccessToken restoredToken = SecurityShareSessionUtils.generateAccessTokenForShareAuth(shareDetails);
-
-		assertEquals(clientId, restoredToken.getId());
-		assertEquals(AuthProvider.API_USER, restoredToken.getProvider());
-		assertEquals(name, restoredToken.getName());
-		assertNull(restoredToken.getUsername());
-		assertNull(restoredToken.getEmail());
-
-		User browserUser = new User();
-		browserUser.setAccessToken(restoredToken);
-		assertEquals(clientId, browserUser.getPrimaryLoginToken().getId());
-		assertEquals(AuthProvider.API_USER.getLabel(), User.getPrimaryUserIdAndTypePair(browserUser).getValue1());
-	}
-
-	@Test
-	void generateAccessTokenForShareAuth_refusesATokenWithNoUserIdOrLoginType() throws Exception {
-		String shareToken = SecurityShareSessionUtils.createAuthToken(user, routeId);
-		Object[] shareDetails = SecurityShareSessionUtils.getShareSessionDetails(shareToken);
-		for (String missingValue : new String[] { null, "", " " }) {
-			shareDetails[8] = missingValue;
-			assertThrows(IllegalAccessException.class,
-					() -> SecurityShareSessionUtils.generateAccessTokenForShareAuth(shareDetails));
-		}
-		shareDetails[8] = id;
-		for (String missingValue : new String[] { null, "", " " }) {
-			shareDetails[9] = missingValue;
-			assertThrows(IllegalAccessException.class,
-					() -> SecurityShareSessionUtils.generateAccessTokenForShareAuth(shareDetails));
-		}
-	}
-
-	@Test
-	void generateAccessTokenForShareAuth_refusesAUserIdWithNoAccount() throws Exception {
-		String shareToken = SecurityShareSessionUtils.createAuthToken(user, routeId);
-		Object[] shareDetails = SecurityShareSessionUtils.getShareSessionDetails(shareToken);
-		shareDetails[8] = "missing-share-auth-account";
-		assertThrows(IllegalAccessException.class,
-				() -> SecurityShareSessionUtils.generateAccessTokenForShareAuth(shareDetails));
-	}
-
-	@Test
-	void generateAccessTokenForShareAuth_refusesWhenTheAccountLookupFails() throws Exception {
-		String shareToken = SecurityShareSessionUtils.createAuthToken(user, routeId);
-		Object[] shareDetails = SecurityShareSessionUtils.getShareSessionDetails(shareToken);
-		WrapperManager wrapperManager = mock(WrapperManager.class);
-		try (MockedStatic<WrapperManager> managers = mockStatic(WrapperManager.class)) {
-			managers.when(WrapperManager::getInstance).thenReturn(wrapperManager);
-			when(wrapperManager.getRawWrapper(any(IRDBMSEngine.class), any(SelectQueryStruct.class)))
-					.thenThrow(new IllegalStateException("Simulated account lookup failure"));
-			assertThrows(IllegalAccessException.class,
-					() -> SecurityShareSessionUtils.generateAccessTokenForShareAuth(shareDetails));
-		}
-	}
-
-	@Test
-	void generateAccessTokenForShareAuth_refusesAnAccountOfAnotherLoginType() throws Exception {
-		String clientId = SecurityAPIUserUtils.createAPIUser(null, "Share Auth Type Check").get("clientId");
-		String shareToken = SecurityShareSessionUtils.createAuthToken(user, routeId);
-		Object[] shareDetails = SecurityShareSessionUtils.getShareSessionDetails(shareToken);
-		shareDetails[8] = clientId;
-		assertEquals(AuthProvider.GOOGLE.getLabel(), shareDetails[9]);
-		assertThrows(IllegalAccessException.class,
-				() -> SecurityShareSessionUtils.generateAccessTokenForShareAuth(shareDetails));
-	}
-
-	@Test
-	void generateAccessTokenForShareAuth_refusesATokenThatSharesASession() throws Exception {
-		String shareToken = SecurityShareSessionUtils.createShareToken(user, sessionId, routeId);
-		Object[] shareDetails = SecurityShareSessionUtils.getShareSessionDetails(shareToken);
-		assertThrows(IllegalAccessException.class,
-				() -> SecurityShareSessionUtils.generateAccessTokenForShareAuth(shareDetails));
-	}
-
-	@Test
-	void generateAccessTokenForShareAuth_refusesATokenAlreadyUsed() throws Exception {
-		String shareToken = SecurityShareSessionUtils.createAuthToken(user, routeId);
-		Object[] shareDetails = SecurityShareSessionUtils.getShareSessionDetails(shareToken);
-		shareDetails[5] = true;
-		assertThrows(IllegalAccessException.class,
-				() -> SecurityShareSessionUtils.generateAccessTokenForShareAuth(shareDetails));
 	}
 
 	// used to get a wrapper on the table to validate tests
 	// this wrapper needs to be closed after use
 	private IRawSelectWrapper getSessionSharedTableWrapper(String shareToken) throws Exception {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector(SESSION_SHARE_TABLE_NAME + "__" + SHARE_VAL));
 		qs.addSelector(new QueryColumnSelector(SESSION_SHARE_TABLE_NAME + "__" + SESSION_VAL));

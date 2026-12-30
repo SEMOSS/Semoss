@@ -74,7 +74,6 @@ import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.MockedStatic;
 
 import prerna.auth.AccessToken;
@@ -82,6 +81,7 @@ import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.io.connector.AbstractOAuthTokenFiller;
 import prerna.io.connector.ms.MicrosoftGraphCredentialStore;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
 import prerna.util.SystemEngineRegistry;
@@ -92,9 +92,9 @@ import prerna.util.sql.SqlQueryUtilFactory;
 /**
  * A sync cut off after its import and the next one picking up, and the
  * schedule's turn for an owner, against an in-memory H2 Collaboration schema:
- * no message imported twice, the after-import steps owed once more, and an owner whose Microsoft sign-in expired.
+ * no message imported twice, the after-import steps owed once more, one expense
+ * review per request, and an owner whose Microsoft sign-in expired.
  */
-@ExtendWith(BrainOnExtension.class)
 class BrainSyncDbUnitTests {
 
 	private static final Instant NOW = Instant.parse("2026-10-29T13:00:00Z");
@@ -103,7 +103,9 @@ class BrainSyncDbUnitTests {
 	private Connection connection;
 	private MockedStatic<SystemEngineRegistry> registry;
 	private MockedStatic<WorkThreadInsights> insights;
-	private MockedStatic<WorkTwinUpdates> twinUpdates;
+	private MockedStatic<WorkExpenseRoutine> expenses;
+	// the message keys each expense review was started for
+	private final List<List<String>> reviews = new ArrayList<>();
 	private User user;
 	private String ownerId;
 	private String ownerType;
@@ -140,9 +142,19 @@ class BrainSyncDbUnitTests {
 		registry.when(SystemEngineRegistry::getCollaborationDb).thenReturn(engine);
 		// summaries need a model; queued work is not under test here
 		insights = mockStatic(WorkThreadInsights.class);
-		// the check of the owner's Digital Twins a sync starts when one is due runs as
-		// a job of its own
-		twinUpdates = mockStatic(WorkTwinUpdates.class);
+		// the review itself runs on the scheduler; what is under test is how often it
+		// is asked for
+		expenses = mockStatic(WorkExpenseRoutine.class);
+		expenses.when(() -> WorkExpenseRoutine.onNewMail(anyString(), anyString(), any())).thenAnswer(call -> {
+			List<String> keys = new ArrayList<>();
+			for (String[] message : (List<String[]>) call.getArgument(2)) {
+				keys.add(message[0]);
+			}
+			if (!keys.isEmpty()) {
+				reviews.add(keys);
+			}
+			return null;
+		});
 		try (Statement statement = connection.createStatement()) {
 			for (Pair<String, List<Pair<String, String>>> table : new CollaborationOwlCreator(queryUtil)
 					.getDBSchema()) {
@@ -183,7 +195,7 @@ class BrainSyncDbUnitTests {
 
 	@AfterEach
 	void tearDown() throws Exception {
-		twinUpdates.close();
+		expenses.close();
 		insights.close();
 		registry.close();
 		connection.close();
@@ -202,15 +214,18 @@ class BrainSyncDbUnitTests {
 		assertEquals(2, count("BRAIN_MESSAGE"));
 		assertEquals(2, next.owed.size());
 		assertEquals(1, next.ownerSent.size());
+		assertEquals(1, next.inbound.size());
 		BrainSync.finishFollowUps(ownerId, ownerType, next);
 		assertEquals(0, pending());
+		assertEquals(List.of(List.of(next.inbound.get(0)[0])), reviews);
 
 		// and the one after it owes nothing
 		BrainMailImport.Run after = read(true);
 		assertTrue(after.owed.isEmpty());
 		assertTrue(after.ownerSent.isEmpty());
+		assertTrue(after.inbound.isEmpty());
 		BrainSync.finishFollowUps(ownerId, ownerType, after);
-		assertEquals(0, pending());
+		assertEquals(1, reviews.size());
 	}
 
 	@Test
@@ -218,12 +233,10 @@ class BrainSyncDbUnitTests {
 		sql("INSERT INTO WORK_CUSTOM_ROUTINE (OWNER_ID, OWNER_TYPE, ROUTINE_ID, SETTINGS_JSON) VALUES (?, ?, 'r1', ?)",
 				ownerId, ownerType, "{\"name\":\"NVIDIA Follow-up Digest\"}");
 		mailbox.clear();
-		// sent before Collaboration recorded its mail: a system routine's dated title,
-		// to the owner alone
+		// sent before Collaboration recorded its mail: a system routine's dated title, to the owner alone
 		mailbox.add(email("B1", "conv-b1", "Morning Work Briefing - 2026-11-04", "owner@test.com", "owner@test.com"));
 		mailbox.add(email("B5", "conv-b5", "Event planning - 2026-10-29", "owner@test.com", "owner@test.com"));
-		// sent through BrainOwnMail: the copy in Sent is known by its recorded id, the
-		// copy that arrived by its
+		// sent through BrainOwnMail: the copy in Sent is known by its recorded id, the copy that arrived by its
 		// header, whoever else it went to
 		mailbox.add(email("B2", "conv-b2", "NVIDIA Follow-up Digest", "owner@test.com", "owner@test.com"));
 		BrainOwnMail.record(ownerId, ownerType, "<B2@mail.example>", "routine");
@@ -235,8 +248,7 @@ class BrainSyncDbUnitTests {
 		// the same subjects to or from anyone else are ordinary mail
 		mailbox.add(email("B3", "conv-b3", "Morning Work Briefing - 2026-11-04", "owner@test.com", "kyle@test.com"));
 		mailbox.add(email("B4", "conv-b4", "NVIDIA Follow-up Digest", "kyle@test.com", "owner@test.com"));
-		// a subject alone never decides: a note to self named like a routine, and a
-		// brief's title Bcc'd to the team
+		// a subject alone never decides: a note to self named like a routine, and a brief's title Bcc'd to the team
 		mailbox.add(email("B7", "conv-b7", "NVIDIA Follow-up Digest", "owner@test.com", "owner@test.com"));
 		Map<String, Object> bcc = email("B8", "conv-b8", "Morning Work Briefing - 2026-11-05", "owner@test.com",
 				"owner@test.com");
@@ -244,29 +256,23 @@ class BrainSyncDbUnitTests {
 		mailbox.add(bcc);
 		BrainMailImport.Run run = read(true);
 		assertEquals(4, run.imported);
-		// what Collaboration sent leaves no row at all; the older results are decided
-		// once, and a sync leaves them be
+		// what Collaboration sent leaves no row at all; the older results are decided once, and a sync leaves them be
 		assertEquals(2, run.ownMail);
 		assertEquals(2, run.keptOut);
 		assertEquals(4, count("BRAIN_THREAD"));
-		assertEquals(2,
-				((Number) value(
-						"SELECT COUNT(*) FROM BRAIN_MESSAGE WHERE DECISION = 'never' " + "AND THREAD_ID IS NULL"))
-						.intValue());
+		assertEquals(2, ((Number) value("SELECT COUNT(*) FROM BRAIN_MESSAGE WHERE DECISION = 'never' "
+				+ "AND THREAD_ID IS NULL")).intValue());
 		assertEquals(0, read(true).imported);
 		assertEquals(4, count("BRAIN_THREAD"));
 		for (String kept : List.of("conv-b3", "conv-b4", "conv-b7", "conv-b8")) {
-			assertEquals(1,
-					((Number) value("SELECT COUNT(*) FROM BRAIN_THREAD WHERE THREAD_KEY = 'email:" + kept + "'"))
-							.intValue(),
-					kept);
+			assertEquals(1, ((Number) value("SELECT COUNT(*) FROM BRAIN_THREAD WHERE THREAD_KEY = 'email:" + kept + "'"))
+					.intValue(), kept);
 		}
 	}
 
 	@Test
 	void workRaisedFromARoutineResultImportedBeforeTheKeepOutIsDismissedOnce() throws Exception {
-		// a note to self later given a brief's subject, as imports before the keep-out
-		// left one; and a real thread
+		// a note to self later given a brief's subject, as imports before the keep-out left one; and a real thread
 		mailbox.clear();
 		mailbox.add(email("B1", "conv-b1", "Notes", "owner@test.com", "owner@test.com"));
 		mailbox.add(email("B2", "conv-b2", "Morning Work Briefing - 2026-10-30", "kyle@test.com", "owner@test.com"));
@@ -286,19 +292,32 @@ class BrainSyncDbUnitTests {
 				+ "VALUES (?, ?, 'waiting', ?, 'email', 'Morning Work Briefing - 2026-10-30', 'waiting_on', 'waiting', "
 				+ "'brain')", ownerId, ownerType, brief);
 		sql("INSERT INTO WORK_ITEM (OWNER_ID, OWNER_TYPE, ITEM_ID, THREAD_ID, SOURCE, TITLE, ASK_TYPE, STATUS, ORIGIN) "
-				+ "VALUES (?, ?, 'own', ?, 'task', 'Book the offsite', 'task', 'open', 'you')", ownerId, ownerType,
-				brief);
+				+ "VALUES (?, ?, 'own', ?, 'task', 'Book the offsite', 'task', 'open', 'you')", ownerId, ownerType, brief);
+		// the work items Brain grouped those steps under; one an earlier cleanup left open with its step dismissed
+		sql("INSERT INTO WORK_THREAD_STEP (OWNER_ID, OWNER_TYPE, STEP_ID, THREAD_ID, TEXT, KIND, STATUS, ORIGIN) VALUES "
+				+ "(?, ?, 'old', ?, 'Handle WBSs (P2)', 'task', 'dismissed', 'brain')", ownerId, ownerType, earlier);
+		String task = "INSERT INTO WORK_TASK (OWNER_ID, OWNER_TYPE, TASK_ID, KIND, TITLE, STATUS, ORIGIN) VALUES (?, ?, ?, "
+				+ "'work', 'Handle WBSs', 'active', 'brain')";
+		for (String[] grouped : new String[][] { { "brief-task", "copied" }, { "owner-task", "mine" },
+				{ "real-task", "real" }, { "left-task", "old" } }) {
+			sql(task, ownerId, ownerType, grouped[0]);
+			sql("UPDATE WORK_THREAD_STEP SET TASK_ID = ? WHERE STEP_ID = ?", grouped[0], grouped[1]);
+		}
 
-		assertArrayEquals(new int[] { 1, 1 }, BrainMailImport.dismissRoutineResultWork());
+		assertArrayEquals(new int[] { 1, 1, 2 }, BrainMailImport.dismissRoutineResultWork());
 		assertEquals("dismissed", value("SELECT STATUS FROM WORK_THREAD_STEP WHERE STEP_ID = 'copied'"));
 		assertEquals("dismissed", value("SELECT STATUS FROM WORK_ITEM WHERE ITEM_ID = 'waiting'"));
-		// the owner's own step and item, and a thread someone else wrote on, keep
-		// theirs
+		// the owner's own step and item, and a thread someone else wrote on, keep theirs
 		assertEquals("open", value("SELECT STATUS FROM WORK_THREAD_STEP WHERE STEP_ID = 'mine'"));
 		assertEquals("open", value("SELECT STATUS FROM WORK_ITEM WHERE ITEM_ID = 'own'"));
 		assertEquals("open", value("SELECT STATUS FROM WORK_THREAD_STEP WHERE STEP_ID = 'real'"));
+		// a work item with nothing left to do goes; one with the owner's step on it, or real mail, stays
+		assertEquals("dropped", value("SELECT STATUS FROM WORK_TASK WHERE TASK_ID = 'brief-task'"));
+		assertEquals("dropped", value("SELECT STATUS FROM WORK_TASK WHERE TASK_ID = 'left-task'"));
+		assertEquals("active", value("SELECT STATUS FROM WORK_TASK WHERE TASK_ID = 'owner-task'"));
+		assertEquals("active", value("SELECT STATUS FROM WORK_TASK WHERE TASK_ID = 'real-task'"));
 		// the next boot finds nothing left
-		assertArrayEquals(new int[] { 0, 0 }, BrainMailImport.dismissRoutineResultWork());
+		assertArrayEquals(new int[] { 0, 0, 0 }, BrainMailImport.dismissRoutineResultWork());
 	}
 
 	@Test
@@ -325,7 +344,7 @@ class BrainSyncDbUnitTests {
 	void aMessageCutOffByALockTimeoutFailsTheRunSoItsWindowIsReadAgain() {
 		BrainMailImport.Run run = spy(new BrainMailImport.Run(ownerId, ownerType, true));
 		Map<String, Object> header = mailbox.get(0);
-		doThrow(new IllegalStateException("Teamwork update failed",
+		doThrow(new IllegalStateException("Collaboration update failed",
 				new SQLException("Timeout trying to lock table", "HYT00"))).when(run).importOne(header);
 		assertThrows(IllegalStateException.class,
 				() -> CollaborationDbUtils.batch(conn -> run.importIsolated(conn, header)));
@@ -336,14 +355,14 @@ class BrainSyncDbUnitTests {
 	void aMessageThatClashesWithARowIsStillSkippedAlone() throws Exception {
 		BrainMailImport.Run run = spy(new BrainMailImport.Run(ownerId, ownerType, true));
 		Map<String, Object> header = mailbox.get(0);
-		doThrow(new IllegalStateException("Teamwork update failed",
+		doThrow(new IllegalStateException("Collaboration update failed",
 				new SQLException("Unique index or primary key violation", "23505"))).when(run).importOne(header);
 		CollaborationDbUtils.batch(conn -> run.importIsolated(conn, header));
 		assertEquals(1, run.unsaved);
 	}
 
 	@Test
-	void twoRunsOwingTheSameMessageCanBothFinishTheirFollowUps() throws Exception {
+	void twoRunsOwingTheSameMessageStartOneReview() throws Exception {
 		read(true);
 		BrainMailImport.Run sync = read(true);
 		BrainMailImport.Run webhook = read(true);
@@ -351,7 +370,7 @@ class BrainSyncDbUnitTests {
 
 		BrainSync.finishFollowUps(ownerId, ownerType, sync);
 		BrainSync.finishFollowUps(ownerId, ownerType, webhook);
-		assertEquals(0, pending());
+		assertEquals(1, reviews.size());
 	}
 
 	@Test
@@ -365,22 +384,19 @@ class BrainSyncDbUnitTests {
 	}
 
 	@Test
-	void theImportAfterOneThatWasCutOffCountsTheThreadsItLeft() throws Exception {
-		// the first run stopped before it counted its threads; the retry reads the same
-		// mail and skips it as imported
-		read(false);
-		assertEquals(0, value("SELECT MAX(MESSAGE_COUNT) FROM BRAIN_THREAD"));
-
-		read(false).refreshThreads();
-
-		assertEquals(1, value("SELECT MIN(MESSAGE_COUNT) FROM BRAIN_THREAD"));
-	}
-
-	@Test
 	void aWebhookImportTakesItsMessagesOnceItsStepsAreDone() throws Exception {
 		BrainSync.importHeaders(user, ownerId, ownerType, headers, new ArrayList<>(mailbox));
 		assertEquals(2, count("BRAIN_MESSAGE"));
 		assertEquals(0, pending());
+		assertEquals(1, reviews.size());
+	}
+
+	@Test
+	void aWebhookImportLeavesWorkToTheSyncThatClassifiesItsThreads() throws Exception {
+		try (MockedStatic<WorkPipeline> pipeline = mockStatic(WorkPipeline.class)) {
+			BrainSync.importHeaders(user, ownerId, ownerType, headers, new ArrayList<>(mailbox));
+			pipeline.verify(() -> WorkPipeline.queue(any(), anyString(), anyString(), any()), never());
+		}
 	}
 
 	@Test
@@ -413,16 +429,14 @@ class BrainSyncDbUnitTests {
 		CountDownLatch imported = new CountDownLatch(1);
 		ExecutorService pool = Executors.newSingleThreadExecutor();
 		try {
-			// Reset's order: the job lock, held while it deletes routines, then the ingest
-			// lock. The import runs on
+			// Reset's order: the job lock, held while it deletes routines, then the ingest lock. The import runs on
 			// this thread, where the database mocks live
 			Future<Boolean> reset = pool.submit(() -> {
 				reading.await(10, TimeUnit.SECONDS);
 				synchronized (CollaborationDbUtils.ownerLock("job", ownerId, ownerType)) {
 					resetHoldsJobLock.countDown();
 					if (!imported.await(5, TimeUnit.SECONDS)) {
-						// the import is waiting on this lock: let go, so the test fails instead of
-						// deadlocking
+						// the import is waiting on this lock: let go, so the test fails instead of deadlocking
 						return false;
 					}
 					synchronized (CollaborationDbUtils.ownerLock(BrainSync.INGEST_LOCK, ownerId, ownerType)) {
@@ -446,7 +460,8 @@ class BrainSyncDbUnitTests {
 			waited.add(aSendWaits());
 			return List.of();
 		});
-		try (MockedStatic<BrainMailHeaderSource> source = mockStatic(BrainMailHeaderSource.class)) {
+		try (MockedStatic<BrainMailHeaderSource> source = mockStatic(BrainMailHeaderSource.class);
+				MockedStatic<WorkPipeline> pipeline = mockStatic(WorkPipeline.class)) {
 			source.when(BrainMailHeaderSource::current).thenReturn(reading);
 			BrainSync.run(user, job(), utc(NOW.minus(Duration.ofHours(1))));
 		}
@@ -495,8 +510,7 @@ class BrainSyncDbUnitTests {
 		return job;
 	}
 
-	// whether a Send from a chat, which takes the owner's ingest lock to track its
-	// thread, has to wait for it now
+	// whether a Send from a chat, which takes the owner's ingest lock to track its thread, has to wait for it now
 	private boolean aSendWaits() {
 		ExecutorService pool = Executors.newSingleThreadExecutor();
 		try {
@@ -517,15 +531,50 @@ class BrainSyncDbUnitTests {
 	}
 
 	@Test
+	@SuppressWarnings("unchecked")
+	void aWorkPlanPartTheServerRefusesIsSavedAloneInsteadOfFailingItsTopicEveryRun() throws Exception {
+		read(true);
+		String thread = (String) value("SELECT THREAD_ID FROM BRAIN_THREAD WHERE THREAD_KEY = 'email:conv-1'");
+		String candidate = "INSERT INTO WORK_CANDIDATE (OWNER_ID, OWNER_TYPE, CANDIDATE_ID, THREAD_ID, KIND, TEXT, "
+				+ "ASSIGNEE, TOPIC_ID, MESSAGE_AT) VALUES (?, ?, ?, ?, 'task', ?, ?, ?, ?)";
+		// a name the model made up, under a topic merged away since
+		sql(candidate, ownerId, ownerType, "bob", thread, "Send the deck", "Bob", "merged-topic", utc(NOW));
+		sql(candidate, ownerId, ownerType, "mine", thread, "Review the budget", "me", null, utc(NOW.plusSeconds(1)));
+		List<Object> plannedTopics = new ArrayList<>();
+		try (MockedStatic<WorkReconcile> reconcile = mockStatic(WorkReconcile.class)) {
+			reconcile.when(() -> WorkReconcile.plan(any(), anyString(), anyString(), any(), any(), any()))
+					.thenAnswer(call -> {
+						for (Map<String, Object> c : (List<Map<String, Object>>) call.getArgument(4)) {
+							plannedTopics.add(c.get("topicId"));
+						}
+						// the model's item has no title, which the server refuses
+						((Consumer<Map<String, Object>>) call.getArgument(5)).accept(Map.of("topicId",
+								WorkReconcile.NO_TOPIC, "newItems",
+								List.of(Map.of("title", "", "steps",
+										List.of(Map.of("text", "Send the deck", "evidence", List.of("c1"))))),
+								"looseSteps", List.of(
+										Map.of("text", "Review the budget", "assignee", "me", "evidence", List.of("c2")))));
+						return Map.of();
+					});
+			WorkPipeline.reconcile(user, ownerId, ownerType, null);
+		}
+		assertEquals(Arrays.asList(null, null), plannedTopics);
+		assertEquals(2, count("WORK_THREAD_STEP"));
+		assertEquals(0, ((Number) value("SELECT COUNT(*) FROM WORK_THREAD_STEP WHERE STEP_OWNER_ID IS NOT NULL"))
+				.intValue());
+		assertEquals(2, ((Number) value("SELECT COUNT(*) FROM WORK_CANDIDATE WHERE RESULT = 'step'")).intValue());
+	}
+
+	@Test
 	void aColleagueWithTheOwnersNameIsNotTheOwner() throws Exception {
 		mailbox.clear();
 		Map<String, Object> namesake = email("N1", "conv-n1", "RE: Budget", "owner@other.com", "owner@test.com");
 		namesake.put("from", Map.of("emailAddress", Map.of("name", "Owner", "address", "owner@other.com")));
 		mailbox.add(namesake);
 		BrainMailImport.Run run = read(true);
-		// their reply closes none of the owner's items
+		// their reply closes none of the owner's items, and their asks are theirs
 		assertTrue(run.ownerSent.isEmpty());
-		assertEquals(1, run.owed.size());
+		assertEquals(1, run.inbound.size());
 	}
 
 	@Test
@@ -556,10 +605,9 @@ class BrainSyncDbUnitTests {
 
 			@Override
 			public List<Map<String, Object>> folders(User user) {
-				return List.of(
-						Map.of("id", "inbox-id", "displayName", "Inbox", "wellKnownName", "inbox", "totalItemCount", 2),
-						Map.of("id", "sent-id", "displayName", "Sent Items", "wellKnownName", "sentitems",
-								"totalItemCount", 0));
+				return List.of(Map.of("id", "inbox-id", "displayName", "Inbox", "wellKnownName", "inbox",
+						"totalItemCount", 2), Map.of("id", "sent-id", "displayName", "Sent Items", "wellKnownName",
+								"sentitems", "totalItemCount", 0));
 			}
 
 			@Override
@@ -569,74 +617,18 @@ class BrainSyncDbUnitTests {
 		};
 		BrainMailImport.Run run = new BrainMailImport.Run(ownerId, ownerType, true);
 		run.ensureSelf("owner@test.com", "Owner", "owner@test.com", List.of());
-		// a sync an hour after the last: the mail came out of Junk days after it
-		// arrived
+		// a sync an hour after the last: the mail came out of Junk days after it arrived
 		CollaborationJobUtils.Job job = mock(CollaborationJobUtils.Job.class);
 		BrainMailImport.importMail(job, run, BrainMailImport.readMail(user, changedMail, job, ownerId, ownerType,
 				NOW.minus(Duration.ofHours(1)), true, 0, 0), 0, 100);
 		assertEquals(1, run.imported);
-		assertEquals(1,
-				((Number) value("SELECT COUNT(*) FROM BRAIN_THREAD WHERE THREAD_KEY = 'email:conv-j1'")).intValue());
-		assertEquals(0,
-				((Number) value("SELECT COUNT(*) FROM BRAIN_THREAD WHERE THREAD_KEY = 'email:conv-j2'")).intValue());
+		assertEquals(1, ((Number) value("SELECT COUNT(*) FROM BRAIN_THREAD WHERE THREAD_KEY = 'email:conv-j1'"))
+				.intValue());
+		assertEquals(0, ((Number) value("SELECT COUNT(*) FROM BRAIN_THREAD WHERE THREAD_KEY = 'email:conv-j2'"))
+				.intValue());
 	}
 
-	@Test
-	void mailTheOwnerDeletesOrJunksClosesTheCardItRaisedAndOtherCardsStay() throws Exception {
-		read(true);
-		String thread = (String) value("SELECT THREAD_ID FROM BRAIN_THREAD WHERE THREAD_KEY = 'email:conv-1'");
-		String other = (String) value("SELECT THREAD_ID FROM BRAIN_THREAD WHERE THREAD_KEY = 'email:conv-2'");
-		for (String[] card : new String[][] { { thread, "G1" }, { other, "G2" } }) {
-			WorkItemUtils.ingestOnThread(ownerId, ownerType,
-					new HashMap<>(Map.of("dedupeKey", "classifier:" + card[0] + ":" + card[1], "threadId", card[0],
-							"channel", "email", "title", "Ask " + card[1], "askType", "reply", "receivedAt",
-							"2026-10-29T11:00:00Z", "sourceRef", card[1])));
-		}
-		// G1 moved to Deleted Items (a new Graph id); G2 untouched in the inbox
-		Map<String, Object> deleted = new HashMap<>(mailbox.get(0));
-		deleted.put("id", "G1-deleted");
-		deleted.put("parentFolderId", "deleted-id");
-		BrainMailHeaderSource source = inboxSource(changed -> List.of(deleted, mailbox.get(1)));
-		BrainMailHeaderSource withDeleted = new BrainMailHeaderSource() {
-			@Override
-			public Map<String, Object> me(User user) throws Exception {
-				return source.me(user);
-			}
-
-			@Override
-			public Map<String, Object> manager(User user) {
-				return null;
-			}
-
-			@Override
-			public List<Map<String, Object>> list(User user, String folder, Instant since, int max) {
-				return List.of();
-			}
-
-			@Override
-			public List<Map<String, Object>> folders(User user) throws Exception {
-				List<Map<String, Object>> all = new ArrayList<>(source.folders(user));
-				all.add(Map.of("id", "deleted-id", "displayName", "Deleted Items", "wellKnownName", "deleteditems",
-						"totalItemCount", 1));
-				return all;
-			}
-
-			@Override
-			public List<Map<String, Object>> allMail(User user, Instant since, int max, boolean changed)
-					throws Exception {
-				return source.allMail(user, since, max, changed);
-			}
-		};
-		CollaborationJobUtils.Job job = mock(CollaborationJobUtils.Job.class);
-		BrainMailImport.readMail(user, withDeleted, job, ownerId, ownerType, NOW.minus(Duration.ofHours(1)), true, 0,
-				0);
-		assertEquals("dismissed", value("SELECT STATUS FROM WORK_ITEM WHERE SOURCE_REF = 'G1'"));
-		assertEquals("deleted", value("SELECT CLOSED_REASON FROM WORK_ITEM WHERE SOURCE_REF = 'G1'"));
-		assertEquals("open", value("SELECT STATUS FROM WORK_ITEM WHERE SOURCE_REF = 'G2'"));
-	}
-
-	// a mailbox with Inbox and Sent whose all-mail read is the given one (changed
-	// is whether it filters on change time)
+	// a mailbox with Inbox and Sent whose all-mail read is the given one (changed is whether it filters on change time)
 	private BrainMailHeaderSource inboxSource(java.util.function.Function<Boolean, List<Map<String, Object>>> allMail) {
 		return new BrainMailHeaderSource() {
 			@Override
@@ -656,10 +648,9 @@ class BrainSyncDbUnitTests {
 
 			@Override
 			public List<Map<String, Object>> folders(User user) {
-				return List.of(
-						Map.of("id", "inbox-id", "displayName", "Inbox", "wellKnownName", "inbox", "totalItemCount", 2),
-						Map.of("id", "sent-id", "displayName", "Sent Items", "wellKnownName", "sentitems",
-								"totalItemCount", 0));
+				return List.of(Map.of("id", "inbox-id", "displayName", "Inbox", "wellKnownName", "inbox",
+						"totalItemCount", 2), Map.of("id", "sent-id", "displayName", "Sent Items", "wellKnownName",
+								"sentitems", "totalItemCount", 0));
 			}
 
 			@Override
@@ -671,8 +662,7 @@ class BrainSyncDbUnitTests {
 
 	@Test
 	void aThrottledChangedMailReadFailsTheSyncSoItsWindowIsReadAgain() {
-		// the new-mail read would work, so falling back to it would quietly lose this
-		// window's moves and flags
+		// the new-mail read would work, so falling back to it would quietly lose this window's moves and flags
 		BrainMailHeaderSource throttled = inboxSource(changed -> {
 			if (changed) {
 				throw new IllegalArgumentException("GET request to https://graph.microsoft.com/v1.0/me/messages "
@@ -706,17 +696,45 @@ class BrainSyncDbUnitTests {
 	@Test
 	void aMessageMovedAwayAndBackKeepsItsNewGraphId() throws Exception {
 		read(true);
-		// the same folder, categories and flag as before; only Graph's id for it
-		// changed
+		// the same folder, categories and flag as before; only Graph's id for it changed
 		mailbox.get(0).put("id", "G1-moved");
 		read(true);
 		assertEquals("G1-moved", value("SELECT GRAPH_ID FROM BRAIN_MESSAGE WHERE GRAPH_ID LIKE 'G1%'"));
 	}
 
 	@Test
+	void mailOlderThanWhatWorkReadOnItsThreadMovesTheThreadsWorkRefBack() throws Exception {
+		read(true);
+		sql("UPDATE BRAIN_THREAD SET WORK_REF = '2026-10-29T12:00:00Z' WHERE THREAD_KEY = 'email:conv-1'");
+		mailbox.clear();
+		// a webhook lost, the next sync brings the 10:30 mail; and mail newer than what Work read changes nothing
+		Map<String, Object> late = email("G9", "conv-1", "RE: Meeting Approval", "kyle@test.com", "owner@test.com");
+		late.put("receivedDateTime", "2026-10-29T10:30:00Z");
+		mailbox.add(late);
+		read(true);
+		assertEquals("2026-10-29T10:29:59Z", value("SELECT WORK_REF FROM BRAIN_THREAD WHERE THREAD_KEY = 'email:conv-1'"));
+		mailbox.clear();
+		Map<String, Object> newer = email("G10", "conv-1", "RE: Meeting Approval", "kyle@test.com", "owner@test.com");
+		newer.put("receivedDateTime", "2026-10-29T12:30:00Z");
+		mailbox.add(newer);
+		read(true);
+		assertEquals("2026-10-29T10:29:59Z", value("SELECT WORK_REF FROM BRAIN_THREAD WHERE THREAD_KEY = 'email:conv-1'"));
+	}
+
+	@Test
+	void anAssigneeTheModelMadeUpIsUnclearNotAPersonId() {
+		Map<String, String> people = Map.of("p1", "person-1");
+		assertEquals("person-1", WorkPipeline.assignee("p1", people));
+		assertEquals("unclear", WorkPipeline.assignee("Bob", people));
+		assertEquals("unclear", WorkPipeline.assignee("p9", people));
+		assertEquals("me", WorkPipeline.assignee("me", people));
+		assertEquals("group", WorkPipeline.assignee("group", people));
+		assertNull(WorkPipeline.assignee("", people));
+	}
+
+	@Test
 	void aMessageThatCannotBeSavedIsUndoneAloneAndTheRestOfItsBatchIsKept() throws Exception {
-		// a conversation longer than THREAD_KEY holds: its thread insert fails after
-		// the gate saved its message row
+		// a conversation longer than THREAD_KEY holds: its thread insert fails after the gate saved its message row
 		mailbox.add(1, email("G3", "c".repeat(300), "Budget", "dana@test.com", "owner@test.com"));
 		BrainMailImport.Run run = new BrainMailImport.Run(ownerId, ownerType, true);
 		run.ensureSelf("owner@test.com", "Owner", "owner@test.com", List.of());
@@ -757,6 +775,7 @@ class BrainSyncDbUnitTests {
 		assertEquals(1, run.unsaved);
 		assertEquals(1, run.owed.size());
 		assertEquals(1, run.threads.size());
+		assertEquals(1, run.inbound.size());
 		assertTrue(run.ownerSent.isEmpty());
 		assertFalse(run.holds(answer));
 	}
@@ -816,16 +835,11 @@ class BrainSyncDbUnitTests {
 			// before the topic is made
 			assertThrows(IllegalArgumentException.class, () -> BrainAgentEdits.editTopic(user, null, null, "Lyft", null,
 					null, null, null, null, null, List.of("G9")));
-			// the Online Archive is only read live, so its mail is refused in words the owner can act on
-			assertEquals(
-					"An email in the Online Archive cannot be added to a topic. Move it into the mailbox in Outlook first",
-					assertThrows(IllegalArgumentException.class, () -> BrainAgentEdits.editTopic(user, null, null,
-							"Lyft", null, null, null, null, null, null, List.of("archive:G9"))).getMessage());
 			sql("UPDATE SOURCE_CONNECTION SET ENABLED = FALSE WHERE OWNER_ID = ? AND OWNER_TYPE = ?", ownerId,
 					ownerType);
 			assertTrue(assertThrows(IllegalArgumentException.class, () -> BrainAgentEdits.editTopic(user, null, null,
 					"Lyft", null, null, null, null, null, null, List.of("G4"))).getMessage()
-					.contains("cannot be added"));
+							.contains("cannot be added"));
 		}
 		assertEquals(1, count("BRAIN_TOPIC"));
 		assertEquals(3, count("BRAIN_MESSAGE"));
@@ -926,19 +940,6 @@ class BrainSyncDbUnitTests {
 	}
 
 	@Test
-	void theOwnerChoosesHowOftenTopicsAreProposed() throws Exception {
-		try (MockedStatic<BrainThreadClassifier> classifier = mockStatic(BrainThreadClassifier.class)) {
-			// until the owner chooses, the instance's value applies
-			Map<String, Object> first = BrainProfileUtils.getSettings(ownerId, ownerType);
-			assertEquals(24, first.get("newTopicsEveryHours"));
-			Map<String, Object> saved = BrainProfileUtils.saveSettings(user, Map.of("newTopicsEveryHours", 168));
-			assertEquals(168, saved.get("newTopicsEveryHours"));
-			assertThrows(IllegalArgumentException.class,
-					() -> BrainProfileUtils.saveSettings(user, Map.of("newTopicsEveryHours", 5)));
-		}
-	}
-
-	@Test
 	void aSyncAlreadyRunningIsJoinedAndTheScheduleWaitsItsTurn() throws Exception {
 		CountDownLatch release = new CountDownLatch(1);
 		Map<String, Object> running = CollaborationJobUtils.start(ownerId, ownerType, BrainSync.KIND, Map.of(),
@@ -1029,7 +1030,7 @@ class BrainSyncDbUnitTests {
 		token.setProvider(AuthProvider.MICROSOFT);
 		token.setId(MS_ID);
 		token.setAccess_token(accessToken);
-		token.setRefresh_token("refresh-" + accessToken);
+		token.addMetaValue(AbstractOAuthTokenFiller.REFRESH_TOKEN_KEY, "refresh-" + accessToken);
 		token.setExpires_in(3600);
 		token.setStartTime(expires.toEpochMilli() - 3_600_000L);
 		return token;
@@ -1061,43 +1062,5 @@ class BrainSyncDbUnitTests {
 		try (Statement statement = connection.createStatement(); ResultSet rs = statement.executeQuery(sql)) {
 			return rs.next() ? rs.getObject(1) : null;
 		}
-	}
-
-	@Test
-	void aThreadWhoseSortFailedIsReadAgainUntilItHasHadTheLastTry() throws Exception {
-		sql("INSERT INTO BRAIN_THREAD (OWNER_ID, OWNER_TYPE, THREAD_ID, SOURCE, SUBJECT, SORT_FAILS) "
-				+ "VALUES (?, ?, 'failed-once', 'email', 'x', 1)", ownerId, ownerType);
-		sql("INSERT INTO BRAIN_THREAD (OWNER_ID, OWNER_TYPE, THREAD_ID, SOURCE, SUBJECT, SORT_FAILS) "
-				+ "VALUES (?, ?, 'failed-last', 'email', 'x', ?)", ownerId, ownerType,
-				BrainThreadClassifier.SORT_TRIES);
-		sql("INSERT INTO BRAIN_THREAD (OWNER_ID, OWNER_TYPE, THREAD_ID, SOURCE, SUBJECT) "
-				+ "VALUES (?, ?, 'sorted', 'email', 'x')", ownerId, ownerType);
-
-		List<String> ids = BrainSync.threadsSince(ownerId, ownerType, utc(NOW));
-
-		assertTrue(ids.contains("failed-once"));
-		assertFalse(ids.contains("failed-last"));
-		assertFalse(ids.contains("sorted"));
-	}
-
-	@Test
-	void aThreadFlaggedAutomatedIsLiveAgainOnceAPersonWritesOnIt() throws Exception {
-		sql("INSERT INTO BRAIN_PERSON (OWNER_ID, OWNER_TYPE, PERSON_ID, RELATIONSHIP) VALUES (?, ?, 'bot', ?)", ownerId,
-				ownerType, BrainSenderTyping.AUTOMATED);
-		sql("INSERT INTO BRAIN_PERSON (OWNER_ID, OWNER_TYPE, PERSON_ID, RELATIONSHIP) VALUES (?, ?, 'kyle', 'colleague')",
-				ownerId, ownerType);
-		sql("INSERT INTO BRAIN_THREAD (OWNER_ID, OWNER_TYPE, THREAD_ID, SOURCE, SUBJECT, AUTOMATED) "
-				+ "VALUES (?, ?, 'announcement', 'email', 'x', TRUE)", ownerId, ownerType);
-		sql("INSERT INTO BRAIN_MESSAGE (OWNER_ID, OWNER_TYPE, MESSAGE_KEY, THREAD_ID, SENDER_PERSON_ID, RECEIVED_AT) "
-				+ "VALUES (?, ?, 'a1', 'announcement', 'bot', ?)", ownerId, ownerType,
-				utc(NOW.minus(Duration.ofHours(2))));
-
-		assertFalse(BrainThreadClassifier.newestFromPerson(ownerId, ownerType, "announcement"));
-
-		sql("INSERT INTO BRAIN_MESSAGE (OWNER_ID, OWNER_TYPE, MESSAGE_KEY, THREAD_ID, SENDER_PERSON_ID, RECEIVED_AT) "
-				+ "VALUES (?, ?, 'a2', 'announcement', 'kyle', ?)", ownerId, ownerType,
-				utc(NOW.minus(Duration.ofHours(1))));
-
-		assertTrue(BrainThreadClassifier.newestFromPerson(ownerId, ownerType, "announcement"));
 	}
 }

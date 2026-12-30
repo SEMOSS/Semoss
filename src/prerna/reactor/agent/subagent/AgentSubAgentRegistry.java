@@ -45,13 +45,11 @@ import com.github.f4b6a3.uuid.alt.GUID;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
-import prerna.engine.impl.pipeline.AgentRunOperation;
 import prerna.om.Insight;
 import prerna.reactor.agent.AgentHarnessRegistry;
 import prerna.reactor.agent.AgentRunContext;
 import prerna.reactor.agent.AgentRunTarget;
 import prerna.reactor.agent.AgentRunner;
-import prerna.reactor.agent.AgentUseAccess;
 import prerna.reactor.agent.config.AgentConfig;
 import prerna.reactor.agent.exceptions.AgentMaxSpawnDepthException;
 import prerna.reactor.agent.exceptions.AgentSpawnBudgetExhaustedException;
@@ -82,12 +80,8 @@ public final class AgentSubAgentRegistry {
 	private static final Logger logger = LogManager.getLogger(AgentSubAgentRegistry.class);
 
 	private static final String DEFAULT_HARNESS_TYPE = "semoss";
+	static final int MAX_SUBAGENT_LABEL_LENGTH = 80;
 	private static final String ROOM_OPTION_INSTRUCTIONS = "instructions";
-	/**
-	 * The room option every sub-agent's room carries: the room of the run that
-	 * started it.
-	 */
-	public static final String ROOM_OPTION_PARENT_ROOM_ID = "subagent_parent_room_id";
 	private static final String[] ROOM_OPTION_MODEL_KEYS = { "engine", "model", "modelId", "engineId" };
 
 	private static final AgentSubAgentRegistry INSTANCE = new AgentSubAgentRegistry();
@@ -106,9 +100,12 @@ public final class AgentSubAgentRegistry {
 	private final Map<String, RootSpawnContext> rootContextByJobId = new ConcurrentHashMap<>();
 
 	// childJobId -> root context snapshot for that child's tree. Populated on spawn
-	// so that descendants can find the shared budget counter even after the root
-	// harness has called unregisterRoot (e.g. "spawn now, wait later" flows where
-	// the root run returns before all children finish their own spawning).
+	// so
+	// that descendants can find the shared budget counter even after the root
+	// harness has
+	// called unregisterRoot (e.g. "spawn now, wait later" flows where the root run
+	// returns
+	// before all children finish their own spawning).
 	private final Map<String, RootSpawnContext> rootCtxByChildJobId = new ConcurrentHashMap<>();
 
 	private AgentSubAgentRegistry() {
@@ -163,6 +160,7 @@ public final class AgentSubAgentRegistry {
 		if (req.parentRoomId == null || req.parentRoomId.trim().isEmpty()) {
 			throw new IllegalArgumentException("parentRoomId is required");
 		}
+		String label = resolveLabel(req.label, req.prompt);
 
 		Insight callerInsight = req.callerInsight;
 		Room parentRoom = RoomUtils.getOrLoadRoom(req.parentRoomId, callerInsight);
@@ -181,8 +179,9 @@ public final class AgentSubAgentRegistry {
 		}
 
 		// Pixel-initiated spawns (parentMeta == null) bypass SemossAgentHarness and
-		// never call registerRoot. Auto-register defaults keyed by the caller's job ID
-		// so maxSubagentsPerRun is tracked for these callers too.
+		// never
+		// call registerRoot. Auto-register defaults keyed by the caller's job ID so
+		// maxSubagentsPerRun is tracked for these callers too.
 		if (rootCtx == null && req.parentJobId != null && !req.parentJobId.isBlank()) {
 			registerRoot(req.parentJobId, policy);
 			rootCtx = lookupRootContextForJob(req.parentJobId);
@@ -224,13 +223,6 @@ public final class AgentSubAgentRegistry {
 
 			boolean namedSpawn = req.workspaceId != null && !req.workspaceId.trim().isEmpty();
 			boolean namedWorkspaceHasModel = namedSpawn && workspaceHasConfiguredModel(req.workspaceId);
-			List<String> agentChain = AgentUseAccess.subAgentChain(parentRoom, AgentRunOperation.runningAgent(),
-					namedSpawn ? req.workspaceId.trim() : null);
-			if (agentChain.isEmpty()) {
-				clonedOptions.remove(AgentUseAccess.ROOM_OPTION_AGENT_CHAIN);
-			} else {
-				clonedOptions.put(AgentUseAccess.ROOM_OPTION_AGENT_CHAIN, agentChain);
-			}
 
 			// Named spawn: re-seed options.workspace so the child loads its own
 			// CONFIG_JSON.
@@ -284,7 +276,7 @@ public final class AgentSubAgentRegistry {
 			String childRunId = GUID.v7().toUUID().toString();
 			String childRoomId = childRunId;
 			childJobIdForCleanup = childRunId;
-			clonedOptions.put(ROOM_OPTION_PARENT_ROOM_ID, req.parentRoomId);
+			clonedOptions.put("subagent_parent_room_id", req.parentRoomId);
 			if (req.parentJobId != null && !req.parentJobId.isBlank()) {
 				clonedOptions.put("subagent_parent_run_id", req.parentJobId);
 			}
@@ -326,8 +318,8 @@ public final class AgentSubAgentRegistry {
 			// 6. Record metadata before submitting the child run. AgentRunner resolves
 			// ctx.spawnDepth from this registry using ThreadStore.getJobId(), so the
 			// child must be able to find its metadata as soon as RunAgent begins.
-			SubAgentMeta meta = new SubAgentMeta(childRunId, req.parentJobId, req.alias, req.workspaceId, childRoomId,
-					System.currentTimeMillis(), childDepth);
+			SubAgentMeta meta = new SubAgentMeta(childRunId, req.parentJobId, req.alias, label, req.workspaceId,
+					childRoomId, System.currentTimeMillis(), childDepth);
 			byJobId.put(childRunId, meta);
 			if (rootCtx != null) {
 				rootCtxByChildJobId.put(childRunId, rootCtx);
@@ -341,6 +333,7 @@ public final class AgentSubAgentRegistry {
 					req.workspaceId, AgentRunContext.DEFAULT_MAX_TURNS, AgentRunContext.DEFAULT_MAX_REFLECTIONS,
 					childParamMap, null, null, null, childInsight).withParentRunId(req.parentJobId);
 			runRequest = runRequest.withCompletionMode(req.completionMode);
+			runRequest = runRequest.withLabel(label);
 			AgentRunHandle runHandle = AgentRunService.get().runWithId(childRunId, runRequest);
 			childStarted = true;
 
@@ -350,13 +343,14 @@ public final class AgentSubAgentRegistry {
 						? prerna.reactor.agent.run.AgentRunStatus.SUBMITTED.name()
 						: runHandle.status().name();
 				prerna.reactor.agent.stream.AgentRunStreamService.get().publishSubagentStarted(req.parentJobId,
-						prerna.reactor.agent.stream.AgentStreamItems.subagentItem(childRunId, req.alias, childRoomId,
-								req.workspaceId, childStatus));
+						prerna.reactor.agent.stream.AgentStreamItems.subagentItem(childRunId, req.alias, label,
+								childRoomId, req.workspaceId, childStatus));
 				Map<String, Object> data = new LinkedHashMap<>();
 				data.put("kind", "subagent-spawned");
 				data.put("jobId", childRunId);
 				data.put("runId", childRunId);
 				data.put("alias", req.alias);
+				data.put("label", label);
 				data.put("workspaceId", req.workspaceId);
 				data.put("roomId", childRoomId);
 				data.put("spawnedAt", meta.getSpawnedAt());
@@ -379,7 +373,7 @@ public final class AgentSubAgentRegistry {
 			logger.info(
 					"AgentSubAgentRegistry: spawned subagent jobId={} parentJobId={} alias={} workspaceId={} roomId={}",
 					childRunId, req.parentJobId, req.alias, req.workspaceId, childRoomId);
-			return new SpawnResult(childRunId, childRoomId, req.alias, runHandle.status());
+			return new SpawnResult(childRunId, childRoomId, req.alias, label, runHandle.status());
 		} catch (RuntimeException | Error e) {
 			if (!childStarted && childJobIdForCleanup != null) {
 				byJobId.remove(childJobIdForCleanup);
@@ -391,6 +385,30 @@ public final class AgentSubAgentRegistry {
 			}
 			throw e;
 		}
+	}
+
+	static String resolveLabel(String requestedLabel, String prompt) {
+		String label = firstNonBlankLine(requestedLabel);
+		if (label == null) {
+			label = firstNonBlankLine(prompt);
+		}
+		if (label == null || label.length() <= MAX_SUBAGENT_LABEL_LENGTH) {
+			return label;
+		}
+		return label.substring(0, MAX_SUBAGENT_LABEL_LENGTH - 3).trim() + "...";
+	}
+
+	private static String firstNonBlankLine(String value) {
+		if (value == null) {
+			return null;
+		}
+		for (String line : value.split("\\R")) {
+			String candidate = line.trim();
+			if (!candidate.isEmpty()) {
+				return candidate;
+			}
+		}
+		return null;
 	}
 
 	/**

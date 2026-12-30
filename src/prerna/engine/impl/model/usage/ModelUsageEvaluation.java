@@ -103,10 +103,6 @@ final class ModelUsageEvaluation {
 		 * Adds up what the inference logs hold for a counter's scope and metric between
 		 * the start and the end of its bucket.
 		 *
-		 * @param scope  whose use of what the counter counts
-		 * @param metric what it counts
-		 * @param start  the bucket's start, inclusive
-		 * @param end    the bucket's end, exclusive
 		 * @return what the logs say was used in the window, or null when they cannot
 		 *         say
 		 */
@@ -142,19 +138,6 @@ final class ModelUsageEvaluation {
 		long carried;
 		boolean read;
 
-		/**
-		 * Sets up the check of a rule: the counter of the window bucket that holds now,
-		 * and for a sliding window the one before it. The counters are read later.
-		 *
-		 * @param step      the step the rule is on
-		 * @param teamTotal whether the rule is of the step's Team Total rather than its
-		 *                  limit on the model
-		 * @param rule      the rule
-		 * @param amount    how much the rule allows
-		 * @param scope     whose use of what its counter counts
-		 * @param now       the moment of the evaluation
-		 * @param applies   whether the rule can refuse a call
-		 */
 		RuleCheck(Step step, boolean teamTotal, ModelUsageLimitRule rule, long amount, ModelUsageCounterScope scope,
 				Instant now, boolean applies) {
 			this.step = step;
@@ -177,11 +160,6 @@ final class ModelUsageEvaluation {
 			this.expiresAtMillis = ModelUsageWindows.counterExpiresAt(window, length, this.bucketStart);
 		}
 
-		/**
-		 * The window the rule counts in.
-		 *
-		 * @return the window
-		 */
 		Window window() {
 			return rule.getWindow();
 		}
@@ -209,11 +187,6 @@ final class ModelUsageEvaluation {
 					|| ModelUsageWindows.length(window(), length()) >= ModelUsageWindows.HOUR_MILLIS;
 		}
 
-		/**
-		 * What the rule counts.
-		 *
-		 * @return the metric
-		 */
 		Metric metric() {
 			return rule.getMetric();
 		}
@@ -239,31 +212,14 @@ final class ModelUsageEvaluation {
 			return used + ModelUsageWindows.carried(window(), length(), now, previousUsed);
 		}
 
-		/**
-		 * Whether the rule lets a call through now. One that does not apply always
-		 * does.
-		 *
-		 * @return whether what it has counted is below its amount
-		 */
 		boolean hasUsageLeft() {
 			return !applies || counted() < amount;
 		}
 
-		/**
-		 * How much of the rule's amount is left for calls to use.
-		 *
-		 * @return what is left, 0 when it is used up
-		 */
 		long left() {
 			return Math.max(0, amount - counted());
 		}
 
-		/**
-		 * When the rule next has usage left, or its window starts again.
-		 *
-		 * @param now the moment
-		 * @return the time {@link ModelUsageWindows#resetsAt} works out
-		 */
 		Instant resetsAt(Instant now) {
 			return ModelUsageWindows.resetsAt(window(), length(), now, previousTotal, used + reserved, amount);
 		}
@@ -279,16 +235,9 @@ final class ModelUsageEvaluation {
 	private Step billed;
 	private Step refusedBy;
 	private RuleCheck refusedRule;
-	private final List<Step> teamsUsedUp = new ArrayList<>();
+	private final List<Step> teamsReached = new ArrayList<>();
 	private boolean decided;
 
-	/**
-	 * Makes an evaluation with no rule checks yet, which {@link #of} adds.
-	 *
-	 * @param path        the person's path on the model
-	 * @param now         the moment
-	 * @param pricesKnown whether the model has known prices
-	 */
 	private ModelUsageEvaluation(ModelUsageLimitPath path, Instant now, boolean pricesKnown) {
 		this.path = path;
 		this.now = now;
@@ -309,13 +258,9 @@ final class ModelUsageEvaluation {
 	 */
 	static ModelUsageEvaluation of(ModelUsageLimitPath path, boolean allSteps, boolean pricesKnown, Instant now) {
 		ModelUsageEvaluation evaluation = new ModelUsageEvaluation(path, now, pricesKnown);
-		// addChecks turns each rule of a step's limit into a check on its counter. The
-		// ceilings are checked on every call
 		for (Step ceiling : path.getCeilings()) {
 			evaluation.addChecks(ceiling, false);
 		}
-		// Of the sources, a call needs only the ones it can be billed to. The path view
-		// asks for all of them
 		Set<Step> order = Collections.newSetFromMap(new IdentityHashMap<>());
 		order.addAll(path.getBillingOrder());
 		for (Step step : path.getSteps()) {
@@ -332,25 +277,15 @@ final class ModelUsageEvaluation {
 		return evaluation;
 	}
 
-	/**
-	 * Adds a rule check for each rule of a step's limit, or of its Team Total. A
-	 * limit that is not defined or is Unlimited adds none.
-	 *
-	 * @param step      a ceiling or a source of the path
-	 * @param teamTotal whether to add the rules of the step's Team Total rather
-	 *                  than of its limit on the model
-	 */
 	private void addChecks(Step step, boolean teamTotal) {
 		ModelUsageLimit limit = teamTotal ? step.getTeamTotal() : step.getLimit();
 		List<RuleCheck> added = new ArrayList<>();
-		// No limit defined and Unlimited both have nothing to check
 		if (limit != null && !limit.isUnlimited()) {
 			for (ModelUsageLimitRule rule : limit.getRules()) {
 				Long amount = rule.getAmount();
 				if (amount == null || rule.getMetric() == null || rule.getWindow() == null) {
 					continue;
 				}
-				// Whose use the rule counts, which with the metric and window names its counter
 				ModelUsageCounterScope scope = scopeOf(path, step, rule, teamTotal);
 				// a cost rule is kept for the path view on a model with no known prices,
 				// but it never refuses a call there
@@ -367,9 +302,8 @@ final class ModelUsageEvaluation {
 	 * Works out whose use a rule counts, from the step's limit type and the rule's
 	 * counts: the model for the Model Total, the person on the model for a Direct
 	 * Limit, the team or each member for a Team Limit, the team for its Team Total,
-	 * public use or the person for the Public Use Limit, the app or engine or each
-	 * person in it for an App Limit or an Engine Limit, and the person across all
-	 * models for the User's General Limit and the General Platform Limit.
+	 * public use or the person for the Public Use Limit, and the person across all
+	 * models for the User's Total Model Limit and the General Platform Limit.
 	 *
 	 * @param path      the person's path
 	 * @param step      a step
@@ -383,20 +317,15 @@ final class ModelUsageEvaluation {
 		String userId = path.getUserId();
 		String userType = path.getUserType();
 		switch (step.getLimitType()) {
-		// Everyone's use of the model
 		case MODEL_TOTAL:
 			return ModelUsageCounterScope.modelTotal(engineId);
-		// This person's use of the model
 		case DIRECT:
 			return ModelUsageCounterScope.personModel(engineId, userId, userType);
 		case TEAM:
-			// The Team Total counts the team's use of every model
 			if (teamTotal) {
 				ModelUsageLimitKey key = step.getTeamTotalKey() == null ? step.getKey() : step.getTeamTotalKey();
 				return ModelUsageCounterScope.teamTotal(key.subjectId(), key.subjectType());
 			}
-			// A shared rule counts what the whole team uses on the model, and an
-			// each-person rule what this member uses through it
 			if (rule.getCounts() == Counts.SHARED) {
 				return ModelUsageCounterScope.teamShared(engineId, step.getKey().subjectId(),
 						step.getKey().subjectType());
@@ -404,23 +333,10 @@ final class ModelUsageEvaluation {
 			return ModelUsageCounterScope.teamMember(engineId, step.getKey().subjectId(), step.getKey().subjectType(),
 					userId, userType);
 		case PUBLIC:
-			// A shared rule counts all public use of the model. An each-person rule counts
-			// this person's use of it, on the same counter as a Direct Limit
 			if (rule.getCounts() == Counts.SHARED) {
 				return ModelUsageCounterScope.publicShared(engineId);
 			}
 			return ModelUsageCounterScope.personModel(engineId, userId, userType);
-		case APP:
-		case ENGINE:
-			// A shared rule counts all use of the model through the app or engine, and an
-			// each-person rule this person's use through it
-			if (rule.getCounts() == Counts.SHARED) {
-				return ModelUsageCounterScope.granteeShared(engineId, step.getKey().subjectId(),
-						step.getKey().subjectType());
-			}
-			return ModelUsageCounterScope.granteeMember(engineId, step.getKey().subjectId(),
-					step.getKey().subjectType(), userId, userType);
-		// This person's use of every model
 		case ALL_MODELS:
 		case PLATFORM:
 			return ModelUsageCounterScope.personAllModels(userId, userType);
@@ -528,19 +444,6 @@ final class ModelUsageEvaluation {
 	 * {@code seeded} and {@code unseedable} hold what this read found, so two rules
 	 * on one counter query the logs once.
 	 *
-	 * @param store           the counters
-	 * @param seeder          what reads the logs
-	 * @param seeded          what the logs said for the counters filled in this
-	 *                        read, by key, which this adds to
-	 * @param unseedable      the keys of the counters whose logs could not be read,
-	 *                        which this adds to
-	 * @param check           the rule that needs the counter
-	 * @param key             the counter's key
-	 * @param count           what the counter holds, and whether it is filled
-	 *                        already
-	 * @param start           the bucket's start, inclusive
-	 * @param end             the bucket's end, exclusive
-	 * @param expiresAtMillis when the counter expires, in epoch milliseconds
 	 * @return what the logs say was used in the bucket, or null when the counter is
 	 *         already filled or the logs cannot say
 	 */
@@ -568,13 +471,6 @@ final class ModelUsageEvaluation {
 	 * answer. When the logs cannot be read, the counter is left unfilled, and they
 	 * are not read again for {@link #SEED_RETRY}.
 	 *
-	 * @param store           the counters
-	 * @param seeder          what reads the logs
-	 * @param check           the rule that needs the counter
-	 * @param key             the counter's key
-	 * @param start           the bucket's start, inclusive
-	 * @param end             the bucket's end, exclusive
-	 * @param expiresAtMillis when the counter expires, in epoch milliseconds
 	 * @return what the logs say was used in the bucket, or null when they cannot
 	 *         say
 	 * @throws ModelUsageStoreException when the counters cannot be reached
@@ -652,36 +548,32 @@ final class ModelUsageEvaluation {
 			return;
 		}
 		decided = true;
-		// First the ceilings. firstUsedUp gives the first rule with nothing left, which
-		// refuses the call. Every ceiling with rules is marked, so the path view shows
-		// each one, but only the first with nothing left is named in the refusal
+		// every ceiling with rules is marked, so the path view shows each one, but
+		// only the first with nothing left is named in the refusal
 		for (Step ceiling : path.getCeilings()) {
 			List<RuleCheck> ceilingChecks = limitChecks.getOrDefault(ceiling, List.of());
 			if (!ceiling.isDefined() || ceiling.isUnlimited() || ceilingChecks.isEmpty()) {
 				continue;
 			}
 			RuleCheck failing = firstUsedUp(ceilingChecks);
-			states.put(ceiling, failing == null ? State.CHECKED : State.USED_UP);
+			states.put(ceiling, failing == null ? State.CHECKED : State.REACHED);
 			if (failing != null && refusedBy == null) {
 				refusedBy = ceiling;
 				refusedRule = failing;
 			}
 		}
 
-		// Then the source billed, which the resolver chose: billing order has one step,
-		// or every team with a limit defined
 		StepLimitType billedLimitType = path.getBilledLimitType();
 		List<Step> order = path.getBillingOrder();
-		// No source has a limit defined, so only the ceilings apply
+		// no source with a limit defined: only the ceilings apply
 		if (billedLimitType == null || order.isEmpty()) {
 			return;
 		}
-		// A source that is not a team has nowhere to pass the call on to, so it is
-		// billed or it refuses
+		// a direct, public use, all-models or platform limit does not pass a call on
 		if (billedLimitType != StepLimitType.TEAM) {
 			Step step = order.get(0);
 			RuleCheck failing = step.isUnlimited() ? null : firstUsedUp(limitChecks.getOrDefault(step, List.of()));
-			states.put(step, failing == null ? State.BILLED : State.USED_UP);
+			states.put(step, failing == null ? State.BILLED : State.REACHED);
 			if (failing == null) {
 				billed = step;
 			} else if (refusedBy == null) {
@@ -691,9 +583,9 @@ final class ModelUsageEvaluation {
 			return;
 		}
 
-		// Teams pass the call on: the first one in billing order with usage left is
-		// billed. teamUsedUp looks at the team's limit on the model and then at its
-		// Team Total. Every team is marked, for the path view
+		// spill-over: a team with nothing left passes the call on to the next team in
+		// the
+		// billing order; every team is marked, for the path view
 		RuleCheck soonest = null;
 		for (Step team : order) {
 			RuleCheck failing = teamUsedUp(team);
@@ -703,15 +595,16 @@ final class ModelUsageEvaluation {
 			} else if (failing == null) {
 				states.put(team, State.NEXT);
 			} else {
-				states.put(team, State.USED_UP);
-				teamsUsedUp.add(team);
+				states.put(team, State.REACHED);
+				teamsReached.add(team);
 				if (soonest == null || failing.resetsAt(now).isBefore(soonest.resetsAt(now))) {
 					soonest = failing;
 				}
 			}
 		}
-		// No team has usage left. The refusal names the rule that resets soonest, so
-		// its resetsAt is when a call can next get through
+		// no team has usage left: the refusal names the rule that resets soonest, so
+		// its
+		// resetsAt is when a call can next get through
 		if (billed == null && refusedBy == null) {
 			refusedBy = order.get(0);
 			refusedRule = soonest;
@@ -734,12 +627,6 @@ final class ModelUsageEvaluation {
 		return failing;
 	}
 
-	/**
-	 * Finds the first rule that lets no more calls through.
-	 *
-	 * @param ruleChecks the rules of one limit
-	 * @return the rule, or null when each one has usage left
-	 */
 	private static RuleCheck firstUsedUp(List<RuleCheck> ruleChecks) {
 		for (RuleCheck check : ruleChecks) {
 			if (!check.hasUsageLeft()) {
@@ -789,8 +676,8 @@ final class ModelUsageEvaluation {
 	}
 
 	/**
-	 * Works out the usage a call has left for a metric, which the admitted call
-	 * sends the Python call as its ceiling.
+	 * Works out the usage a call has left for a metric, which the ticket sends the
+	 * Python call as its ceiling.
 	 *
 	 * @param metric a metric
 	 * @return what is left on the tightest rule of the metric that the call must
@@ -829,8 +716,8 @@ final class ModelUsageEvaluation {
 	}
 
 	/**
-	 * Finds the rule a reservation on a counter is checked against, so the store
-	 * refuses the reservation when another call filled the counter since the read.
+	 * Finds the rule a hold on a counter is checked against, so the store refuses
+	 * the hold when another call filled the counter since the read.
 	 *
 	 * @param key a counter key
 	 * @return a rule the call must fit in that counts on the counter, the one with
@@ -862,7 +749,7 @@ final class ModelUsageEvaluation {
 	}
 
 	/**
-	 * The state {@link #decide} found for a step, such as billed, next or used up,
+	 * The state {@link #decide} found for a step, such as billed, next or reached,
 	 * for the path view.
 	 *
 	 * @param step a step
@@ -872,86 +759,38 @@ final class ModelUsageEvaluation {
 		return states.get(step);
 	}
 
-	/**
-	 * The path this evaluates.
-	 *
-	 * @return the person's path on the model
-	 */
 	ModelUsageLimitPath getPath() {
 		return path;
 	}
 
-	/**
-	 * The moment the path is evaluated at, which picks the window of every counter.
-	 *
-	 * @return the moment
-	 */
 	Instant getNow() {
 		return now;
 	}
 
-	/**
-	 * Whether the model has known prices. Cost rules never refuse a call when it
-	 * does not.
-	 *
-	 * @return whether it does
-	 */
 	boolean isPricesKnown() {
 		return pricesKnown;
 	}
 
-	/**
-	 * The source {@link #decide} found the call is billed to.
-	 *
-	 * @return the source, or null when there is none
-	 */
 	Step getBilled() {
 		return billed;
 	}
 
-	/**
-	 * Whether {@link #decide} refused the call.
-	 *
-	 * @return whether a ceiling or a source refused it
-	 */
 	boolean isRefused() {
 		return refusedBy != null;
 	}
 
-	/**
-	 * The step that refused the call.
-	 *
-	 * @return the step, or null when the call is not refused
-	 */
 	Step getRefusedBy() {
 		return refusedBy;
 	}
 
-	/**
-	 * The rule that refused the call, which the refusal's message is about.
-	 *
-	 * @return the rule, or null when there is none
-	 */
 	RuleCheck getRefusedRule() {
 		return refusedRule;
 	}
 
-	/**
-	 * The teams {@link #decide} found with nothing left, which the call could not
-	 * be billed to.
-	 *
-	 * @return the teams' steps, read only
-	 */
-	List<Step> getTeamsUsedUp() {
-		return Collections.unmodifiableList(teamsUsedUp);
+	List<Step> getTeamsReached() {
+		return Collections.unmodifiableList(teamsReached);
 	}
 
-	/**
-	 * Every rule check of the evaluation, of the ceilings and of the sources it
-	 * counts.
-	 *
-	 * @return the checks, read only
-	 */
 	List<RuleCheck> getChecks() {
 		return Collections.unmodifiableList(checks);
 	}

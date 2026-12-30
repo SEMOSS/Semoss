@@ -486,7 +486,6 @@ public class RawRDBMSSelectWrapper extends AbstractWrapper implements IRawSelect
 	public long getNumRows() {
 		if (this.numRows == 0) {
 			UserQueryTrackingThread queryT = null;
-			Connection pooledConnection = null;
 			// since we pass via the engine object
 			if (this.engine != null) {
 				User user = ThreadStore.getUser();
@@ -494,13 +493,12 @@ public class RawRDBMSSelectWrapper extends AbstractWrapper implements IRawSelect
 
 				// account for multi rdbms engine as well as base rdmbs engine
 				IRDBMSEngine activeEngine = (IRDBMSEngine) this.engine;
+				if (this.dataSource == null) {
+					this.dataSource = activeEngine.getDataSource();
+				}
 				if (this.dataSource == null && this.conn == null) {
 					try {
-						if (activeEngine.isConnectionPooling()) {
-							pooledConnection = activeEngine.getConnection();
-						} else {
-							this.conn = activeEngine.getConnection();
-						}
+						this.conn = activeEngine.getConnection();
 					} catch (SQLException e) {
 						classLogger.error("Failed to acquire database connection for result counting", e);
 					}
@@ -530,8 +528,6 @@ public class RawRDBMSSelectWrapper extends AbstractWrapper implements IRawSelect
 			try {
 				if (this.dataSource != null) {
 					connection = this.dataSource.getConnection();
-				} else if (pooledConnection != null) {
-					connection = pooledConnection;
 				} else {
 					connection = this.conn;
 				}
@@ -546,22 +542,12 @@ public class RawRDBMSSelectWrapper extends AbstractWrapper implements IRawSelect
 				if (queryT != null) {
 					queryT.setQuery(query);
 				}
-				try {
-					resultSet = statement.executeQuery();
-					if (resultSet.next()) {
-						this.numRows = resultSet.getLong(1);
-					}
-				} catch (SQLException e) {
-					// Elasticsearch cannot count over a query
-					// that groups, aggregates or has a limit
-					if (this.engine == null
-							|| ((IRDBMSEngine) this.engine).getDbType() != RdbmsTypeEnum.ELASTIC_SEARCH) {
-						throw e;
-					}
-					this.numRows = readAndCountRows(connection);
-				}
+				resultSet = statement.executeQuery();
 				if (queryT != null) {
 					queryT.setEndTimeNow();
+				}
+				if (resultSet.next()) {
+					this.numRows = resultSet.getLong(1);
 				}
 			} catch (SQLException e) {
 				if (queryT != null) {
@@ -569,7 +555,7 @@ public class RawRDBMSSelectWrapper extends AbstractWrapper implements IRawSelect
 				}
 				classLogger.error("Failed to execute RDBMS row-count query", e);
 			} finally {
-				if (this.dataSource != null || pooledConnection != null) {
+				if (this.dataSource != null) {
 					ConnectionUtils.closeAllConnections(connection, statement, resultSet);
 				} else {
 					ConnectionUtils.closeAllConnections(null, statement, resultSet);
@@ -580,24 +566,6 @@ public class RawRDBMSSelectWrapper extends AbstractWrapper implements IRawSelect
 			}
 		}
 		return this.numRows;
-	}
-
-	/**
-	 * Count the rows of the query by reading each one
-	 * 
-	 * @param connection the connection to run the query on
-	 * @return the number of rows
-	 * @throws SQLException if the query fails
-	 */
-	private long readAndCountRows(Connection connection) throws SQLException {
-		long rows = 0;
-		try (PreparedStatement statement = connection.prepareStatement(this.query);
-				ResultSet resultSet = statement.executeQuery()) {
-			while (resultSet.next()) {
-				rows++;
-			}
-		}
-		return rows;
 	}
 
 	@Override

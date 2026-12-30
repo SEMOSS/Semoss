@@ -36,6 +36,7 @@ import org.apache.commons.lang3.StringUtils;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityUserUtils;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
@@ -48,7 +49,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 public class GetUserMetadataReactor extends AbstractReactor {
 
 	public GetUserMetadataReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.USER_ID.getKey(), ReactorKeysEnum.PROVIDER.getKey(),
+		this.keysToGet = new String[] { "userId", ReactorKeysEnum.PROVIDER.getKey(),
 				ReactorKeysEnum.META_KEYS.getKey() };
 		this.keyRequired = new int[] { 0, 0, 0 };
 	}
@@ -59,7 +60,7 @@ public class GetUserMetadataReactor extends AbstractReactor {
 
 		User user = this.insight.getUser();
 
-		String userId = StringUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.USER_ID.getKey()));
+		String userId = StringUtils.trimToNull(this.keyValue.get("userId"));
 		String userType = StringUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.PROVIDER.getKey()));
 		AuthProvider provider = AuthProvider.getProviderFromString(userType);
 
@@ -80,7 +81,8 @@ public class GetUserMetadataReactor extends AbstractReactor {
 				throw new IllegalArgumentException("Provider parameter required");
 			}
 			AccessToken tokenForProvider = user.getAccessToken(provider);
-			if (tokenForProvider == null || !userId.equalsIgnoreCase(tokenForProvider.getId())) {
+			if (!SecurityAdminUtils.userIsAdmin(user)
+					&& (tokenForProvider == null || !userId.equalsIgnoreCase(tokenForProvider.getId()))) {
 				throw new IllegalArgumentException("User does not have access to the requested user");
 			}
 		}
@@ -101,7 +103,7 @@ public class GetUserMetadataReactor extends AbstractReactor {
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Retrieve metadata on a user").key(ReactorKeysEnum.USER_ID,
+		return super.getReactorDefinition().description("Retrieve metadata on a user").key("userId",
 				"ID of the SMSS_USER entry for which the metadata is being retrieved");
 	}
 

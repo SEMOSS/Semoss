@@ -42,9 +42,7 @@ import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 
 import prerna.auth.User;
-import prerna.auth.utils.CatalogAdminSettings;
-import prerna.auth.utils.CatalogAdminSettings.Operation;
-import prerna.auth.utils.CatalogAdminSettings.Resource;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
@@ -76,8 +74,7 @@ public class CreateNotebookReactor extends AbstractReactor {
 	private static final String NOTEBOOK_FILE_NAME = "main.ipynb";
 
 	public CreateNotebookReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.PROJECT.getKey(),
-				ReactorKeysEnum.GLOBAL.getKey() };
+		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.GLOBAL.getKey() };
 		this.keyRequired = new int[] { 1, 0 };
 	}
 
@@ -89,7 +86,7 @@ public class CreateNotebookReactor extends AbstractReactor {
 
 		User user = requireUser();
 
-		String projectName = this.keyValue.get(ReactorKeysEnum.CATALOG_NAME.getKey());
+		String projectName = this.keyValue.get(ReactorKeysEnum.PROJECT.getKey());
 		if (!Utility.validateName(projectName)) {
 			throw new IllegalArgumentException(
 					"Invalid Name: It must start with a letter and can only contain letters, numbers, and spaces.");
@@ -98,19 +95,14 @@ public class CreateNotebookReactor extends AbstractReactor {
 		boolean global = Boolean.parseBoolean(this.keyValue.get(ReactorKeysEnum.GLOBAL.getKey()) + "");
 
 		NounMetadata warning = null;
-		// When making projects public is kept for admins, a public request from a
-		// user who is not an admin creates a private project and returns a warning
 		if (global) {
-			if (CatalogAdminSettings.adminOnly(Resource.PROJECT, Operation.SET_PUBLIC)
-					&& !SecurityAdminUtils.userIsAdmin(user)) {
+			if (AbstractSecurityUtils.adminOnlyProjectSetPublic() && !SecurityAdminUtils.userIsAdmin(user)) {
 				warning = NounMetadata.getWarningNounMessage(
 						"Public access can only be enabled by administrators. This item will be created as private.");
 				global = false;
 			}
 		}
 
-		// generateNewProject runs the publisher and admin only checks for adding a
-		// project, registers it in the security database and makes the user owner
 		IProject project = ProjectHelper.generateNewProject(projectName, IProject.PROJECT_TYPE.NOTEBOOK, global, null,
 				null, user, logger);
 		String projectId = project.getProjectId();
@@ -126,8 +118,6 @@ public class CreateNotebookReactor extends AbstractReactor {
 			Path notebookFile = publicDir.toPath().resolve(NOTEBOOK_FILE_NAME);
 			Files.write(notebookFile, buildSampleNotebook(projectName).getBytes(StandardCharsets.UTF_8));
 		} catch (IOException e) {
-			// The project stays in place when the notebook file cannot be written,
-			// and the error says it was created
 			logger.error("Failed to scaffold sample notebook for project '{}' (id {})", projectName, projectId, e);
 			throw new SemossPixelException(NounMetadata
 					.getErrorNounMessage("Project created but failed to scaffold the sample notebook file"));
@@ -192,7 +182,7 @@ public class CreateNotebookReactor extends AbstractReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
 				.description("Creates a new NOTEBOOK-type Project and scaffolds a sample public/main.ipynb file")
-				.key(ReactorKeysEnum.CATALOG_NAME,
+				.key(ReactorKeysEnum.PROJECT,
 						"The name for this notebook project. Note: the project ID is randomly generated");
 	}
 

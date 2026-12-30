@@ -34,10 +34,8 @@ import java.util.UUID;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 
 import prerna.auth.AuthProvider;
-import prerna.auth.User;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.query.querystruct.SelectQueryStruct;
@@ -45,6 +43,7 @@ import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.SocialPropertiesUtil;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
@@ -58,8 +57,41 @@ public class SecurityAPIUserUtils extends AbstractSecurityUtils {
 	private static final String PASSWORD_COL = SMSS_USER_TABLE_NAME + "__PASSWORD";
 	private static final String SALT_COL = SMSS_USER_TABLE_NAME + "__SALT";
 
+	// check for API User Key
+	public static final String API_USER_CHECK = "api_user_token_check";
+	// do we require a dynamic api token or do we login
+	public static final String REQUIRE_DYNAMIC_API_TOKEN = "api_user_require_dynamic_token";
+
 	private SecurityAPIUserUtils() {
 
+	}
+
+	/**
+	 * 
+	 * @return
+	 */
+	public static Boolean getApplicationAPIUserTokenCheck() {
+		String apiCheck = SocialPropertiesUtil.getInstance().getProperty(API_USER_CHECK);
+		if (apiCheck == null || (apiCheck = apiCheck.trim()).isEmpty()) {
+			// default to true
+			return true;
+		}
+
+		return Boolean.parseBoolean(apiCheck);
+	}
+
+	/**
+	 * 
+	 * @return
+	 */
+	public static Boolean getApplicationRequireDynamicToken() {
+		String requireDynamicToken = SocialPropertiesUtil.getInstance().getProperty(REQUIRE_DYNAMIC_API_TOKEN);
+		if (requireDynamicToken == null || (requireDynamicToken = requireDynamicToken.trim()).isEmpty()) {
+			// default to true
+			return true;
+		}
+
+		return Boolean.parseBoolean(requireDynamicToken);
 	}
 
 	/**
@@ -76,8 +108,6 @@ public class SecurityAPIUserUtils extends AbstractSecurityUtils {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector(PASSWORD_COL));
 		qs.addSelector(new QueryColumnSelector(SALT_COL));
-		// An API user is an SMSS_USER row with TYPE API_USER, whose PASSWORD and
-		// SALT hold the secret key's hash
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(USERID_COL, "==", clientId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TYPE_COL, "==", AuthProvider.API_USER.toString()));
 
@@ -147,32 +177,23 @@ public class SecurityAPIUserUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Creates an API user, whose account awaits its first sign in, with a new
-	 * client id and secret key.
 	 * 
-	 * @param createdBy the signed in user creating it, recorded as the account's
-	 *                  creator, or null when no one is signed in
-	 * @param name      the API user's name
-	 * @return the client id and the secret key, which is not stored and is returned
-	 *         only this once
+	 * @param name
+	 * @return
 	 */
-	public static Map<String, String> createAPIUser(User createdBy, String name) {
+	public static Map<String, String> createAPIUser(String name) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		Map<String, String> details = new HashMap<>();
-		// The client id and secret key are random UUIDs. Only the secret key's
-		// hash is stored, and the secret key itself is returned to the caller once
 		String salt = AbstractSecurityUtils.generateSalt();
 		String clientId = UUID.randomUUID().toString();
 		String secretKey = UUID.randomUUID().toString();
 		String hashedPassword = (AbstractSecurityUtils.hash(secretKey, salt));
 
 		java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
-		Pair<String, String> creator = createdBy == null ? null : User.getPrimaryUserIdAndTypePair(createdBy);
 
 		String insertQuery = "INSERT INTO " + SMSS_USER_TABLE_NAME
 				+ " (ID, NAME, USERNAME, EMAIL, TYPE, ADMIN, PASSWORD, SALT, DATECREATED, "
-				+ "LOCKED, PHONE, PHONEEXTENSION, COUNTRYCODE, CREATEDBY, CREATEDBYTYPE, AWAITINGFIRSTLOGIN) "
-				+ "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+				+ "LOCKED, PHONE, PHONEEXTENSION, COUNTRYCODE) " + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)";
 
 		try {
 			QueryExecutionUtility.executeUpdate(securityDb, insertQuery, ps -> {
@@ -192,14 +213,6 @@ public class SecurityAPIUserUtils extends AbstractSecurityUtils {
 				ps.setNull(parameterIndex++, java.sql.Types.VARCHAR);
 				ps.setNull(parameterIndex++, java.sql.Types.VARCHAR);
 				ps.setNull(parameterIndex++, java.sql.Types.VARCHAR);
-				if (creator == null) {
-					ps.setNull(parameterIndex++, java.sql.Types.VARCHAR);
-					ps.setNull(parameterIndex++, java.sql.Types.VARCHAR);
-				} else {
-					ps.setString(parameterIndex++, creator.getValue0());
-					ps.setString(parameterIndex++, creator.getValue1());
-				}
-				ps.setBoolean(parameterIndex++, true);
 			});
 		} catch (RuntimeException e) {
 			throw e;

@@ -32,11 +32,9 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import org.javatuples.Pair;
 
@@ -45,11 +43,9 @@ import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 
 /**
- * A chat's topics (BRAIN_TOPIC_ROOM). The owner picks them, or the assistant
- * tags them while the owner works: linked when it is confident, a soft tag
- * (suggested) otherwise. Only linked topics apply to the chat. A topic the
- * owner removes or dismisses stays dismissed, so it is not suggested again in
- * that chat.
+ * A chat's topics (BRAIN_TOPIC_ROOM). The owner picks them, or the assistant tags them while the owner works:
+ * linked when it is confident, a soft tag (suggested) otherwise. Only linked topics apply to the chat. A topic
+ * the owner removes or dismisses stays dismissed, so it is not suggested again in that chat.
  */
 public final class BrainTopicRoomUtils {
 
@@ -63,15 +59,8 @@ public final class BrainTopicRoomUtils {
 	private static final String LOCK = "topic-room";
 	private static final String OWNED_ROOM = " WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND ROOM_ID = ?";
 
-	/**
-	 * The owner's own collaboration chat, the thread it was opened from (null for a
-	 * plain chat), its options, and its name when it was read with one.
-	 */
-	record Chat(String roomId, String threadId, Map<String, Object> options, String name) {
-
-		Chat(String roomId, String threadId, Map<String, Object> options) {
-			this(roomId, threadId, options, null);
-		}
+	/** The owner's own collaboration chat, the thread it was opened from (null for a plain chat), and its options. */
+	record Chat(String roomId, String threadId, Map<String, Object> options) {
 	}
 
 	private BrainTopicRoomUtils() {
@@ -79,10 +68,7 @@ public final class BrainTopicRoomUtils {
 
 	// ---- reading ----
 
-	/**
-	 * The chat's linked, suggested and dismissed topics, with names, for its
-	 * header.
-	 */
+	/** The chat's linked, suggested and dismissed topics, with names, for its header. */
 	public static Map<String, Object> listRoomTopics(User user, String roomId) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		Chat chat = requireChat(user, roomId);
@@ -109,9 +95,8 @@ public final class BrainTopicRoomUtils {
 	}
 
 	/**
-	 * The chat's topics that mail sent from it is filed under: the ones the owner
-	 * set, not the ones Brain guessed. Empty for any room that is not the owner's
-	 * own assistant chat.
+	 * Topic ids that apply to this room: its linked topics. Empty for any room that is not the owner's own
+	 * assistant chat.
 	 */
 	public static List<String> topicsOf(User user, Room room) {
 		if (user == null || !CollaborationUtils.isAssistantRoom(room)) {
@@ -120,10 +105,7 @@ public final class BrainTopicRoomUtils {
 		return linkedTopics(user, new Chat(room.getId(), CollaborationUtils.threadIdOf(room), room.getOptionsMap()));
 	}
 
-	/**
-	 * The same for a chat known by id; "Chat not found" for anything but the user's
-	 * own assistant chat.
-	 */
+	/** The same for a chat known by id; "Chat not found" for anything but the user's own assistant chat. */
 	public static List<String> topicsOf(User user, String roomId) {
 		return linkedTopics(user, requireChat(user, roomId));
 	}
@@ -131,37 +113,14 @@ public final class BrainTopicRoomUtils {
 	private static List<String> linkedTopics(User user, Chat chat) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		seedFromThread(owner.getValue0(), owner.getValue1(), chat);
-		// only topics that still exist: sending from the chat links its
-		// email to each of them as the owner's own filing. A topic Brain
-		// guessed is left out (its background tag, or a thread topic the
-		// classifier filed), so a guess never turns into a link the
-		// owner made; the next sync files the sent mail like any other
+		// only topics that still exist: sending from the chat links its email to each of them
 		return CollaborationDbUtils.query("SELECT r.TOPIC_ID FROM BRAIN_TOPIC_ROOM r JOIN BRAIN_TOPIC t "
 				+ "ON t.OWNER_ID = r.OWNER_ID AND t.OWNER_TYPE = r.OWNER_TYPE AND t.TOPIC_ID = r.TOPIC_ID "
-				+ "WHERE r.OWNER_ID = ? AND r.OWNER_TYPE = ? AND r.ROOM_ID = ? AND r.STATE = ? "
-				+ "AND (r.ORIGIN IS NULL OR r.ORIGIN NOT IN (?, ?) OR (r.ORIGIN = ? AND EXISTS (SELECT 1 FROM "
-				+ "BRAIN_THREAD_TOPIC l WHERE l.OWNER_ID = r.OWNER_ID AND l.OWNER_TYPE = r.OWNER_TYPE "
-				+ "AND l.THREAD_ID = ? AND l.TOPIC_ID = r.TOPIC_ID AND (l.SOURCE = ? OR l.CLASSIFIER_VERSION IN (?, ?))))) "
-				+ "ORDER BY r.TOPIC_ID", rs -> rs.getString("TOPIC_ID"), owner.getValue0(), owner.getValue1(),
-				chat.roomId(), LINKED, BrainChatTopics.BRAIN, THREAD, THREAD,
-				chat.threadId() == null ? "" : chat.threadId(), BrainProfileUtils.YOU, BrainTopicOnboarding.VERSION,
-				BrainMailFolders.FILED);
+				+ "WHERE r.OWNER_ID = ? AND r.OWNER_TYPE = ? AND r.ROOM_ID = ? AND r.STATE = ? ORDER BY r.TOPIC_ID",
+				rs -> rs.getString("TOPIC_ID"), owner.getValue0(), owner.getValue1(), chat.roomId(), LINKED);
 	}
 
-	/**
-	 * The topics the owner took off this chat; none is tagged or offered for it
-	 * again.
-	 */
-	static Set<String> dismissed(String ownerId, String ownerType, String roomId) {
-		return new HashSet<>(
-				CollaborationDbUtils.query("SELECT TOPIC_ID FROM BRAIN_TOPIC_ROOM" + OWNED_ROOM + " AND STATE = ?",
-						rs -> rs.getString("TOPIC_ID"), ownerId, ownerType, roomId, DISMISSED));
-	}
-
-	/**
-	 * A topic's linked chats, most recently active first; closed chats are left
-	 * out.
-	 */
+	/** A topic's linked chats, most recently active first; closed chats are left out. */
 	public static Map<String, Object> listTopicRooms(User user, String topicId, int limit, int offset) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		BrainTopicUtils.requireTopic(owner.getValue0(), owner.getValue1(), topicId);
@@ -178,8 +137,7 @@ public final class BrainTopicRoomUtils {
 
 		List<Map<String, Object>> rooms = new ArrayList<>();
 		Map<String, Timestamp> activeAt = new HashMap<>();
-		for (Map<String, Object> room : activeRooms(User.getPrimaryUserIdAndTypePair(user),
-				new ArrayList<>(links.keySet()))) {
+		for (Map<String, Object> room : activeRooms(userId(user), new ArrayList<>(links.keySet()))) {
 			Map<String, Object> row = links.get(room.get("roomId"));
 			row.put("name", room.get("name"));
 			row.put("lastAt", CollaborationDbUtils.toIso((Timestamp) room.get("updatedAt")));
@@ -203,10 +161,7 @@ public final class BrainTopicRoomUtils {
 
 	// ---- changing ----
 
-	/**
-	 * The owner sets or removes one of the chat's topics; a removed topic stays
-	 * dismissed.
-	 */
+	/** The owner sets or removes one of the chat's topics; a removed topic stays dismissed. */
 	public static Map<String, Object> linkRoomTopic(User user, String roomId, String topicId, String topicName,
 			boolean remove) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
@@ -225,9 +180,8 @@ public final class BrainTopicRoomUtils {
 	}
 
 	/**
-	 * The assistant tags the chat it is in: linked when confident, a soft tag
-	 * otherwise. Never overrides the owner: a dismissed topic is not tagged again
-	 * and a linked one is left as it is.
+	 * The assistant tags the chat it is in: linked when confident, a soft tag otherwise. Never overrides the
+	 * owner: a dismissed topic is not tagged again and a linked one is left as it is.
 	 */
 	public static Map<String, Object> tagRoomTopic(User user, String roomId, String topicRef, boolean confident) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
@@ -264,10 +218,9 @@ public final class BrainTopicRoomUtils {
 	}
 
 	/**
-	 * The background classifier (BrainChatTopics) tags the chat: linked when
-	 * confident, a soft tag otherwise. It only adds: a topic the owner set or
-	 * dismissed stays as it is, and a soft tag can only turn into a link. Returns
-	 * linked, suggested or none.
+	 * The background classifier (BrainChatTopics) tags the chat: linked when confident, a soft tag otherwise. It
+	 * only adds: a topic the owner set or dismissed stays as it is, and a soft tag can only turn into a link.
+	 * Returns linked, suggested or none.
 	 */
 	static String brainTag(String ownerId, String ownerType, Chat chat, String topicId, boolean confident) {
 		synchronized (CollaborationDbUtils.ownerLock(LOCK, ownerId, ownerType)) {
@@ -296,10 +249,9 @@ public final class BrainTopicRoomUtils {
 
 	// ---- topic lifecycle, inside the caller's transaction ----
 
-	// merge: the source's chats move to the target; a chat on both keeps one row,
-	// linked if either was
-	static void moveRooms(Connection conn, String ownerId, String ownerType, String sourceTopicId, String targetTopicId,
-			Timestamp now) throws SQLException {
+	// merge: the source's chats move to the target; a chat on both keeps one row, linked if either was
+	static void moveRooms(Connection conn, String ownerId, String ownerType, String sourceTopicId,
+			String targetTopicId, Timestamp now) throws SQLException {
 		String onSource = " AND ROOM_ID IN (SELECT ROOM_ID FROM BRAIN_TOPIC_ROOM WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
 				+ "AND TOPIC_ID = ? AND STATE = ?)";
 		String onTarget = " AND ROOM_ID IN (SELECT ROOM_ID FROM BRAIN_TOPIC_ROOM WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
@@ -313,8 +265,7 @@ public final class BrainTopicRoomUtils {
 				ownerType, sourceTopicId);
 	}
 
-	// archive and delete: the topic leaves every chat;
-	// restoring it does not bring the links back
+	// archive and delete: the topic leaves every chat; restoring it does not bring the links back
 	static void removeRooms(Connection conn, String ownerId, String ownerType, String topicId) throws SQLException {
 		CollaborationDbUtils.update(conn,
 				"DELETE FROM BRAIN_TOPIC_ROOM WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TOPIC_ID = ?", ownerId,
@@ -323,8 +274,7 @@ public final class BrainTopicRoomUtils {
 
 	// ---- helpers ----
 
-	// a thread chat with no topic rows yet takes
-	// its thread's confirmed topics as linked
+	// a thread chat with no topic rows yet takes its thread's confirmed topics as linked
 	private static void seedFromThread(String ownerId, String ownerType, Chat chat) {
 		if (chat.threadId() == null || CollaborationDbUtils.exists("SELECT 1 FROM BRAIN_TOPIC_ROOM" + OWNED_ROOM,
 				ownerId, ownerType, chat.roomId())) {
@@ -342,10 +292,9 @@ public final class BrainTopicRoomUtils {
 					ownerId, ownerType, chat.threadId(), BrainTopicUtils.SUGGESTED, BrainTopicUtils.ARCHIVED);
 			Timestamp now = CollaborationDbUtils.now();
 			for (String topic : topics) {
-				CollaborationDbUtils.update(
-						"INSERT INTO BRAIN_TOPIC_ROOM (OWNER_ID, OWNER_TYPE, ROOM_ID, TOPIC_ID, "
-								+ "STATE, ORIGIN, CHANGED_AT) VALUES (?, ?, ?, ?, ?, ?, ?)",
-						ownerId, ownerType, chat.roomId(), topic, LINKED, THREAD, now);
+				CollaborationDbUtils.update("INSERT INTO BRAIN_TOPIC_ROOM (OWNER_ID, OWNER_TYPE, ROOM_ID, TOPIC_ID, "
+						+ "STATE, ORIGIN, CHANGED_AT) VALUES (?, ?, ?, ?, ?, ?, ?)", ownerId, ownerType, chat.roomId(),
+						topic, LINKED, THREAD, now);
 			}
 		}
 	}
@@ -354,19 +303,16 @@ public final class BrainTopicRoomUtils {
 	private static void put(String ownerId, String ownerType, String roomId, String topicId, String state,
 			String origin) {
 		Timestamp now = CollaborationDbUtils.now();
-		int updated = CollaborationDbUtils.update(
-				"UPDATE BRAIN_TOPIC_ROOM SET STATE = ?, ORIGIN = ?, CHANGED_AT = ?" + OWNED_ROOM + " AND TOPIC_ID = ?",
-				state, origin, now, ownerId, ownerType, roomId, topicId);
+		int updated = CollaborationDbUtils.update("UPDATE BRAIN_TOPIC_ROOM SET STATE = ?, ORIGIN = ?, CHANGED_AT = ?"
+				+ OWNED_ROOM + " AND TOPIC_ID = ?", state, origin, now, ownerId, ownerType, roomId, topicId);
 		if (updated == 0) {
-			CollaborationDbUtils.update(
-					"INSERT INTO BRAIN_TOPIC_ROOM (OWNER_ID, OWNER_TYPE, ROOM_ID, TOPIC_ID, "
-							+ "STATE, ORIGIN, CHANGED_AT) VALUES (?, ?, ?, ?, ?, ?, ?)",
-					ownerId, ownerType, roomId, topicId, state, origin, now);
+			CollaborationDbUtils.update("INSERT INTO BRAIN_TOPIC_ROOM (OWNER_ID, OWNER_TYPE, ROOM_ID, TOPIC_ID, "
+					+ "STATE, ORIGIN, CHANGED_AT) VALUES (?, ?, ?, ?, ?, ?, ?)", ownerId, ownerType, roomId, topicId,
+					state, origin, now);
 		}
 	}
 
-	// checked under the lock, right before the write, so a topic deleted while the
-	// caller waited is not linked
+	// checked under the lock, right before the write, so a topic deleted while the caller waited is not linked
 	private static void requireOpenTopic(String ownerId, String ownerType, String topicId) {
 		String status = BrainTopicUtils.requireTopic(ownerId, ownerType, topicId);
 		if (BrainTopicUtils.ARCHIVED.equals(status)) {
@@ -377,14 +323,12 @@ public final class BrainTopicRoomUtils {
 		}
 	}
 
-	// the signed-in user's own open collaboration chat, not a delegation room;
-	// "Chat not found" otherwise
+	// the signed-in user's own open collaboration chat, not a delegation room; "Chat not found" otherwise
 	static Chat requireChat(User user, String roomId) {
 		if (roomId == null || roomId.isBlank()) {
 			throw new IllegalArgumentException("A roomId is required");
 		}
-		List<Map<String, Object>> found = ModelInferenceLogsUtils
-				.getActiveRoomSummaries(User.getPrimaryUserIdAndTypePair(user), List.of(roomId));
+		List<Map<String, Object>> found = ModelInferenceLogsUtils.getActiveRoomSummaries(userId(user), List.of(roomId));
 		Map<String, Object> room = found.isEmpty() ? null : found.get(0);
 		if (room == null || !CollaborationUtils.COLLABORATION_PROJECT_ID.equals(room.get("PROJECT_ID"))) {
 			throw new IllegalArgumentException("Chat not found");
@@ -395,13 +339,13 @@ public final class BrainTopicRoomUtils {
 		if (delegation != null && !String.valueOf(delegation).isBlank()) {
 			throw new IllegalArgumentException("Chat not found");
 		}
-		return new Chat(roomId, CollaborationUtils.threadIdOf(options), options, (String) room.get("ROOM_NAME"));
+		return new Chat(roomId, CollaborationUtils.threadIdOf(options), options);
 	}
 
 	// the user's open rooms among roomIds: roomId, name, updatedAt
-	private static List<Map<String, Object>> activeRooms(Pair<String, String> userIdAndType, List<String> roomIds) {
+	private static List<Map<String, Object>> activeRooms(String userId, List<String> roomIds) {
 		List<Map<String, Object>> rooms = new ArrayList<>();
-		for (Map<String, Object> room : ModelInferenceLogsUtils.getActiveRoomSummaries(userIdAndType, roomIds)) {
+		for (Map<String, Object> room : ModelInferenceLogsUtils.getActiveRoomSummaries(userId, roomIds)) {
 			Map<String, Object> row = new HashMap<>();
 			row.put("roomId", room.get("ROOM_ID"));
 			row.put("name", room.get("ROOM_NAME"));
@@ -409,5 +353,9 @@ public final class BrainTopicRoomUtils {
 			rooms.add(row);
 		}
 		return rooms;
+	}
+
+	private static String userId(User user) {
+		return user.getPrimaryLoginToken().getId();
 	}
 }

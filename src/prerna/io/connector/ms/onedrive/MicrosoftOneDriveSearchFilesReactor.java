@@ -169,13 +169,12 @@ public class MicrosoftOneDriveSearchFilesReactor extends AbstractMicrosoftOneDri
 				.description("Search the signed in user's OneDrive files, the files shared with them, or both.")
 				.key(DRIVE_ID, DRIVE_ID_DESCRIPTION)
 				.key(ReactorKeysEnum.SEARCH, "Text to look for in the file name and contents.")
-				.key(SCOPE, key -> key.allowedValues(SCOPES).description("Optional place to search, one of " + SCOPES
-						+ ". 'all' covers the signed in user's own drive and everything shared with them, 'drive' searches one drive, and 'shared' keeps only what somebody else owns. Defaults to 'drive' when a drive, item or path is named and to 'all' otherwise."))
+				.key(SCOPE, "Optional place to search, one of " + SCOPES
+						+ ". 'all' covers the signed in user's own drive and everything shared with them, 'drive' searches one drive, and 'shared' keeps only what somebody else owns. Defaults to 'drive' when a drive, item or path is named and to 'all' otherwise.")
 				.key(ITEM_ID,
 						"Optional id of the folder to search under, which only applies to the 'drive' scope. The whole drive is searched when omitted.")
 				.key(PATH, "Optional path of the folder to search under, which only applies to the 'drive' scope.")
-				.key(ReactorKeysEnum.LIMIT,
-						key -> key.minimum(1).description("Optional maximum number of files to return. Defaults to "
-								+ DEFAULT_LIMIT + " and is capped at " + MAX_LIMIT + "."));
+				.key(ReactorKeysEnum.LIMIT, "Optional maximum number of files to return. Defaults to " + DEFAULT_LIMIT
+						+ " and is capped at " + MAX_LIMIT + ".");
 	}
 }

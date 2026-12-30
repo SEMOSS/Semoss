@@ -48,13 +48,11 @@ import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.om.Insight;
 import prerna.reactor.agent.skill.SkillProjects;
-import prerna.util.Constants;
-import prerna.util.Utility;
 
 /**
  * The owner's own routines: an instruction of theirs, done on a schedule by their agent with its auto tools plus the
- * skills and tools they add, the answer delivered only to them (email, a Teams message to themselves, a section of
- * their daily brief, or kept in Routines). Many per owner, run by {@link WorkRoutine}.
+ * skills and tools they add, the answer delivered only to them (email, a Teams message to themselves, or kept in
+ * Routines). Many per owner, run by {@link WorkRoutine}.
  */
 public final class WorkCustomRoutine {
 	public static final String ID = "custom";
@@ -63,12 +61,7 @@ public final class WorkCustomRoutine {
 	static final int MAX_PROMPT = 4000;
 	static final int MAX_TOOLS = 10;
 	static final int MAX_TOOL_NAME = 255;
-	/**
-	 * Delivered as a section of the owner's daily brief: the routine has no schedule of its own, the brief starts it
-	 * and prints its answer under its name (the sections step of inbox-daily-brief.automation.json).
-	 */
-	static final String BRIEF = "brief";
-	static final Set<String> DELIVERIES = Set.of("email", "teams", "none", BRIEF);
+	static final Set<String> DELIVERIES = Set.of("email", "teams", "none");
 	/** The catalog types Routines offers: toolboxes (engines and projects with MCP tools) and knowledge (VECTOR). */
 	static final Set<String> TOOL_TYPES = Set.of("PROJECT", "STORAGE", "DATABASE", "FUNCTION", "MODEL", "VECTOR");
 	static final WorkRoutine.Kind KIND = new WorkRoutine.Kind(ID, "WORK_CUSTOM_ROUTINE",
@@ -99,16 +92,6 @@ public final class WorkCustomRoutine {
 	 * what changes; a new routine is on unless enabled is false.
 	 */
 	public static Map<String, Object> save(User user, String routineId, Map<String, Object> changes) {
-		return save(user, routineId, changes, false);
-	}
-
-	/** Saves a chat request, adding its skills without replacing the routine's existing selection. */
-	public static Map<String, Object> saveAddingSkills(User user, String routineId, Map<String, Object> changes) {
-		return save(user, routineId, changes, true);
-	}
-
-	private static Map<String, Object> save(User user, String routineId, Map<String, Object> changes,
-			boolean addSkills) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		Map<String, Object> merged = new LinkedHashMap<>(KIND.defaults());
 		boolean created = routineId == null || routineId.isBlank();
@@ -129,35 +112,14 @@ public final class WorkCustomRoutine {
 		Map<String, Object> before = new LinkedHashMap<>(merged);
 		if (changes != null) {
 			changes.forEach((key, value) -> {
-				if (value != null && !(addSkills && "skills".equals(key))) {
+				if (value != null) {
 					merged.put(key, value);
 				}
 			});
 		}
-		if (addSkills && changes != null && changes.get("skills") != null) {
-			if (!(changes.get("skills") instanceof List<?> incoming)) {
-				throw new IllegalArgumentException("skills must be a list of skill ids");
-			}
-			@SuppressWarnings("unchecked")
-			List<String> combined = new ArrayList<>((List<String>) merged.get("skills"));
-			List<String> added = new ArrayList<>();
-			for (Object value : incoming) {
-				if (!(value instanceof String id)) {
-					throw new IllegalArgumentException("skills must be a list of skill ids");
-				}
-				id = id.trim();
-				if (!combined.contains(id)) {
-					added.add(id);
-				}
-			}
-			for (String id : CollaborationSkills.requireUsable(user, added)) {
-				combined.add(id);
-			}
-			merged.put("skills", combined);
-		}
 		// user-dependent checks, only on a setting this save changes: access lost since it was saved must never block
 		// a pause or an edit, and a run checks again; validate() covers the shape
-		if (!addSkills && merged.get("skills") instanceof List<?> skills && !skills.equals(before.get("skills"))) {
+		if (merged.get("skills") instanceof List<?> skills && !skills.equals(before.get("skills"))) {
 			merged.put("skills", CollaborationSkills.requireUsable(user, skills));
 		}
 		if (merged.get("tools") instanceof List<?> tools && !tools.equals(before.get("tools"))) {
@@ -169,7 +131,9 @@ public final class WorkCustomRoutine {
 			}
 		}
 		String agentId = text(merged.get("agentId"));
-		if (!agentId.isEmpty() && !agentId.equals(text(before.get("agentId"))) && !canUseAgent(user, agentId)) {
+		if (!agentId.isEmpty() && !agentId.equals(text(before.get("agentId")))
+				&& (!SecurityProjectUtils.userCanViewProject(user, agentId)
+						|| ModelInferenceLogsUtils.getWorkspaceEntry(agentId) == null)) {
 			throw new IllegalArgumentException("Pick an agent you can use");
 		}
 		return WorkRoutine.save(KIND, user, routineId, merged);
@@ -181,8 +145,6 @@ public final class WorkCustomRoutine {
 
 	public static void delete(User user, String routineId) {
 		WorkRoutine.delete(KIND, user, routineId);
-		// its offers to other people go with it; the copies they already made are their own
-		WorkRoutineShare.deleteAll(CollaborationDbUtils.ownerOf(user), routineId);
 		WorkRoutineDocuments.deleteAll(user, routineId);
 	}
 
@@ -227,7 +189,7 @@ public final class WorkCustomRoutine {
 		}
 		String delivery = text(input.get("delivery")).toLowerCase();
 		if (!DELIVERIES.contains(delivery)) {
-			throw new IllegalArgumentException("delivery must be email, teams, brief or none");
+			throw new IllegalArgumentException("delivery must be email, teams or none");
 		}
 		if (!(input.get("skills") instanceof List<?> skills) || !skills.stream().allMatch(String.class::isInstance)) {
 			throw new IllegalArgumentException("skills must be a list of skill ids");
@@ -258,21 +220,11 @@ public final class WorkCustomRoutine {
 	}
 
 	/** Whether the owner can use a tool they added: a project or an engine, by its type, that they can view. */
-	static boolean canUseTool(User user, Map<?, ?> tool) {
+	private static boolean canUseTool(User user, Map<?, ?> tool) {
 		String toolId = text(tool.get("id"));
-		// A saved routine can outlive the deployment's Web Search setting.
-		if (Constants.MCP_WEB_SEARCH.equals(toolId) && !Utility.isWebSearchEnabled()) {
-			return false;
-		}
 		return !toolId.isEmpty() && ("PROJECT".equals(tool.get("type"))
 				? SecurityProjectUtils.userCanViewProject(user, toolId)
 				: SecurityEngineUtils.userCanViewEngine(user, toolId));
-	}
-
-	/** Whether the owner can run a routine with this agent: an agent's workspace they can view. */
-	static boolean canUseAgent(User user, String agentId) {
-		return SecurityProjectUtils.userCanViewProject(user, agentId)
-				&& ModelInferenceLogsUtils.getWorkspaceEntry(agentId) != null;
 	}
 
 	private static Map<String, Object> inputs(Map<String, Object> row, Map<String, Object> config) {

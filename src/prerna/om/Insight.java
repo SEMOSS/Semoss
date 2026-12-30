@@ -45,7 +45,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 
 import com.github.f4b6a3.uuid.alt.GUID;
 import com.google.gson.Gson;
@@ -76,6 +75,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.TaskStore;
 import prerna.sablecc2.om.task.options.TaskOptions;
 import prerna.tcp.client.SocketClient;
+import prerna.ui.components.playsheets.datamakers.IDataMaker;
 import prerna.util.AssetUtility;
 import prerna.util.ChromeDriverUtility;
 import prerna.util.CmdExecUtil;
@@ -89,10 +89,6 @@ public class Insight implements Serializable {
 
 	public static final String DEFAULT_SHEET_ID = "0";
 	public static final String DEFAULT_SHEET_LABEL = "Sheet1";
-	/** Tells the user why an export cannot take a picture of an insight. */
-	public static final String NO_WEB_ADDRESS = "The insight has no web address, so no picture can be taken of it. "
-			+ "Open the insight in the user interface, or send the address of the user interface in the Referer "
-			+ "header of the request that creates the insight.";
 
 	private static final Logger classLogger = LogManager.getLogger(Insight.class);
 	private static final String DIR_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
@@ -119,6 +115,9 @@ public class Insight implements Serializable {
 	protected boolean cacheEncrypt = false;
 	private transient ZonedDateTime cachedDateTime = null;
 
+	// true when this insight was opened from the old (pre-pixel) format
+	protected boolean isOldInsight = false;
+
 	// room ID when this insight is associated with an agent room
 	protected String roomId;
 
@@ -135,7 +134,7 @@ public class Insight implements Serializable {
 	private transient TaskStore taskStore;
 
 	// temporary single-column frames used by the filter-model feature
-	private transient Map<String, ITableDataFrame> cachedFilterModelFrame = new HashMap<>();
+	private transient Map<String, ITableDataFrame> cachedFitlerModelFrame = new HashMap<>();
 
 	// UI layout: sheets are tab-level containers; panels live inside sheets
 	private transient Map<String, InsightSheet> insightSheets = new LinkedHashMap<String, InsightSheet>();
@@ -155,7 +154,6 @@ public class Insight implements Serializable {
 	 * full databases if the insight is saved
 	 */
 	private transient String insightFolder;
-	private transient boolean insightFolderGranted;
 	private transient String appFolder;
 	private transient String userFolder;
 	private transient List<InsightFile> loadInsightFiles = new Vector<>();
@@ -259,9 +257,10 @@ public class Insight implements Serializable {
 			this.pragmap.put("xCache", Utility.getDIHelperProperty("X_CACHE").trim());
 		}
 		// put the pragmap
-		if (this.user != null) {
-			// asks for the folder, which grants it to the user's sandbox
-			getInsightFolder();
+		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE) + "")) {
+			if (this.user != null) {
+				this.user.getUserSymlinkHelper().symlinkFolder(getInsightFolder());
+			}
 		}
 	}
 
@@ -517,7 +516,7 @@ public class Insight implements Serializable {
 			List<Map<String, Object>> currentPixelPositions = this.pixelList.getNonMetaPixelPositions();
 			// grab all the pixel recipes
 			List<String> currentRecipe = this.pixelList.getPixelRecipe();
-			// int counterVal = this.pixelList.getCounter();
+//			int counterVal = this.pixelList.getCounter();
 
 			// create a new pixelList
 			this.pixelList = new PixelList(currentRecipe.size());
@@ -558,7 +557,7 @@ public class Insight implements Serializable {
 			// and set the counter properly
 			// so that way the counter doesn't exponentially
 			// increase with every rerun
-			// this.pixelList.setCounter(counterVal);
+//			this.pixelList.setCounter(counterVal);
 
 			// set the mode back
 			setRunSavedInsightMode(false);
@@ -668,11 +667,16 @@ public class Insight implements Serializable {
 		if (user != null) {
 			// if we have a chroot, mount the project for that user.
 			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
-				user.getSandbox().grantProject(user, projectId);
+				user.getUserSymlinkHelper().symlinkProject(this.user, projectId);
 			}
 
 			String appRootFolder = AssetUtility.getProjectAssetsFolder(resolvedName, projectId);
 			this.getCmdUtil().setWorkingDir(appRootFolder);
+		}
+
+		// if we have a chroot, mount the project for that user.
+		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
+			this.user.getUserSymlinkHelper().symlinkProject(this.user, projectId);
 		}
 
 		this.contextReinitialized = true;
@@ -893,19 +897,6 @@ public class Insight implements Serializable {
 	}
 
 	/**
-	 * Returns whether this insight is the given user's: the user set on it is the
-	 * same person, sharing a login with the same id and login type. The ThreadStore
-	 * user {@link #getUser()} falls back to does not count, so an insight with no
-	 * user of its own is no one's.
-	 *
-	 * @param user the user to check, or null
-	 * @return true when the insight's own user is the same person
-	 */
-	public boolean belongsTo(User user) {
-		return this.user != null && this.user.isSamePerson(user);
-	}
-
-	/**
 	 * Returns the user's ID for a specific auth provider.
 	 *
 	 * @param provider the auth provider to look up
@@ -919,28 +910,16 @@ public class Insight implements Serializable {
 	}
 
 	/**
-	 * Returns the id of the user's primary login. Returns "-1" when there is no
-	 * user.
+	 * Returns the user's ID using the primary login provider. Returns "-1" when
+	 * there is no user.
 	 *
 	 * @return the user ID string
 	 */
 	public String getUserId() {
-		return getUserIdAndType().getValue0();
-	}
-
-	/**
-	 * Returns the id and login type of the user's primary login, the user that rows
-	 * written for this insight belong to. Returns "-1" with no type when there is
-	 * no user or the user has no login.
-	 *
-	 * @return the user id and login type
-	 */
-	public Pair<String, String> getUserIdAndType() {
-		AuthProvider login = this.user == null ? null : this.user.getPrimaryLogin();
-		if (login == null) {
-			return Pair.with("-1", null);
+		if (this.user == null) {
+			return "-1";
 		}
-		return Pair.with(this.user.getAccessToken(login).getId(), login.getLabel());
+		return user.getAccessToken(user.getLogins().get(0)).getId();
 	}
 
 	////////////////////////////////////////////////////////////////
@@ -1066,6 +1045,20 @@ public class Insight implements Serializable {
 	////////////////////////////////////////////////////////////////
 
 	/**
+	 * Returns the currently active data frame ({@link #CUR_FRAME_KEY}), or null if
+	 * no frame has been set.
+	 *
+	 * @return the current ITableDataFrame, or null
+	 */
+	public ITableDataFrame getCurFrame() {
+		Object frame = getDataMaker();
+		if (frame != null) {
+			return (ITableDataFrame) frame;
+		}
+		return null;
+	}
+
+	/**
 	 * Returns the data frame stored under the given name in the VarStore.
 	 *
 	 * @param frameName the VarStore key for the frame
@@ -1076,25 +1069,24 @@ public class Insight implements Serializable {
 	}
 
 	/**
-	 * Stores the frame under the {@link #CUR_FRAME_KEY} slot in the VarStore,
-	 * marking it as the current frame.
+	 * Sets the active data maker (frame) under the {@link #CUR_FRAME_KEY} slot in
+	 * the VarStore, marking it as the current frame.
 	 *
-	 * @param frame the frame to set as current
+	 * @param datamaker the IDataMaker to set as current
 	 */
-	public void setCurrentFrame(ITableDataFrame frame) {
-		this.varStore.put(CUR_FRAME_KEY, new NounMetadata(frame, PixelDataType.FRAME, PixelOperationType.FRAME));
+	public void setDataMaker(IDataMaker datamaker) {
+		this.varStore.put(CUR_FRAME_KEY, new NounMetadata(datamaker, PixelDataType.FRAME, PixelOperationType.FRAME));
 	}
 
 	/**
-	 * Returns the current frame ({@link #CUR_FRAME_KEY}) from the VarStore, or null
-	 * if no frame has been set.
+	 * Returns the active IDataMaker from the VarStore, or null if no frame is set.
 	 *
-	 * @return the current frame, or null
+	 * @return the IDataMaker
 	 */
-	public ITableDataFrame getCurrentFrame() {
+	public IDataMaker getDataMaker() {
 		NounMetadata curFrameNoun = this.varStore.get(CUR_FRAME_KEY);
 		if (curFrameNoun != null) {
-			return ((ITableDataFrame) curFrameNoun.getValue());
+			return ((IDataMaker) curFrameNoun.getValue());
 		}
 		return null;
 	}
@@ -1117,7 +1109,7 @@ public class Insight implements Serializable {
 			}
 			frame = (ITableDataFrame) noun.getValue();
 		} else {
-			frame = getCurrentFrame();
+			frame = getCurFrame();
 		}
 		return frame.querySQL(sql);
 	}
@@ -1139,7 +1131,7 @@ public class Insight implements Serializable {
 			}
 			frame = (ITableDataFrame) noun.getValue();
 		} else {
-			frame = getCurrentFrame();
+			frame = getCurFrame();
 		}
 		return frame.queryCSV(sql);
 	}
@@ -1161,7 +1153,7 @@ public class Insight implements Serializable {
 			}
 			frame = (ITableDataFrame) noun.getValue();
 		} else {
-			frame = getCurrentFrame();
+			frame = getCurFrame();
 		}
 		return frame.queryJSON(sql);
 	}
@@ -1172,8 +1164,8 @@ public class Insight implements Serializable {
 	 * @param uniqueKey the cache key
 	 * @param tempFrame the frame to cache
 	 */
-	public void addCachedFilterModelFrame(String uniqueKey, ITableDataFrame tempFrame) {
-		this.cachedFilterModelFrame.put(uniqueKey, tempFrame);
+	public void addCachedFitlerModelFrame(String uniqueKey, ITableDataFrame tempFrame) {
+		this.cachedFitlerModelFrame.put(uniqueKey, tempFrame);
 	}
 
 	/**
@@ -1183,8 +1175,8 @@ public class Insight implements Serializable {
 	 * @param uniqueKey the cache key
 	 * @return the cached ITableDataFrame, or null
 	 */
-	public ITableDataFrame getCachedFilterModelFrame(String uniqueKey) {
-		return this.cachedFilterModelFrame.get(uniqueKey);
+	public ITableDataFrame getCachedFitlerModelFrame(String uniqueKey) {
+		return this.cachedFitlerModelFrame.get(uniqueKey);
 	}
 
 	/**
@@ -1193,7 +1185,7 @@ public class Insight implements Serializable {
 	 * @return map of cache key to ITableDataFrame
 	 */
 	public Map<String, ITableDataFrame> getCachedFilterModelFrame() {
-		return this.cachedFilterModelFrame;
+		return this.cachedFitlerModelFrame;
 	}
 
 	/**
@@ -1532,10 +1524,7 @@ public class Insight implements Serializable {
 
 	/**
 	 * Returns the shared R translator for this insight, creating it on first access
-	 * using the provided logger. When a translator that runs R in the user's Java
-	 * worker has lost its connection, such as after the worker crashed, it is
-	 * connected to the worker {@link User#getJavaSocketClient(boolean)} returns,
-	 * which starts a new one, and its R environment is set up there.
+	 * using the provided logger.
 	 *
 	 * @param logger the logger to pass to the translator factory
 	 * @return the AbstractRJavaTranslator
@@ -1543,25 +1532,18 @@ public class Insight implements Serializable {
 	public AbstractRJavaTranslator getRJavaTranslator(Logger logger) {
 		if (this.rJavaTranslator == null) {
 			this.rJavaTranslator = RJavaTranslatorFactory.getRJavaTranslator(this, logger);
-			if (this.rJavaTranslator instanceof TCPRTranslator tcpTranslator) {
-				connectJavaWorker(tcpTranslator);
+
+			// set the netty client if the translator is TCP R translator
+			if (this.rJavaTranslator instanceof TCPRTranslator) {
+				// do this so that the netty client is initialized
+				// getPyTranslator();
+				// now set the netty client
+				((TCPRTranslator) this.rJavaTranslator).setClient(this.user.getPythonSocketClient(true));
+				this.rJavaTranslator.setInsight(this);
+				this.rJavaTranslator.startR();
 			}
-		} else if (this.rJavaTranslator instanceof TCPRTranslator tcpTranslator && !tcpTranslator.isConnected()) {
-			connectJavaWorker(tcpTranslator);
 		}
 		return this.rJavaTranslator;
-	}
-
-	/**
-	 * Points the R translator at the user's Java worker, starting the worker when
-	 * it is not running, and sets up this insight and its R environment there.
-	 *
-	 * @param translator the R translator to connect
-	 */
-	private void connectJavaWorker(TCPRTranslator translator) {
-		translator.setClient(this.user.getJavaSocketClient(true));
-		translator.setInsight(this);
-		translator.startR();
 	}
 
 	/**
@@ -1682,39 +1664,8 @@ public class Insight implements Serializable {
 		if (!f.exists() || !f.isDirectory()) {
 			f.mkdirs();
 		}
-		grantInsightFolderOnce();
 
 		return this.insightFolder;
-	}
-
-	/**
-	 * Gives the user's sandbox this insight's own folder under the shared insight
-	 * cache, the first time the folder is asked for with a user known. Nothing else
-	 * under the cache is ever granted, so this is the only way the worker reaches
-	 * it. An insight is built before its user is set, so this cannot be done in the
-	 * constructor. A saved insight's folder is inside its project, which is granted
-	 * by the user's permission on the project.
-	 */
-	private void grantInsightFolderOnce() {
-		if (this.insightFolderGranted || isSavedInsight()
-				|| !Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE) + "")) {
-			return;
-		}
-		User folderUser = getUser();
-		if (folderUser == null) {
-			return;
-		}
-		// set first so a grant that asks for the folder again does not recurse
-		this.insightFolderGranted = true;
-		try {
-			if (!folderUser.getSandbox().grantFolder(this.insightFolder)) {
-				// the next time the folder is asked for, try again
-				this.insightFolderGranted = false;
-			}
-		} catch (RuntimeException e) {
-			this.insightFolderGranted = false;
-			classLogger.warn("Could not give the user's sandbox the insight folder {}", this.insightFolder, e);
-		}
 	}
 
 	/**
@@ -1725,7 +1676,6 @@ public class Insight implements Serializable {
 	 */
 	public void setInsightFolder(String insightFolder) {
 		this.insightFolder = insightFolder;
-		this.insightFolderGranted = false;
 	}
 
 	/**
@@ -1935,7 +1885,7 @@ public class Insight implements Serializable {
 	/**
 	 * Returns the base URL used when constructing shareable links.
 	 *
-	 * @return the base URL, or null when the insight has none
+	 * @return the base URL
 	 */
 	public String getBaseURL() {
 		return this.baseURL;
@@ -1945,16 +1895,27 @@ public class Insight implements Serializable {
 	 * Builds and returns a live URL for this insight using its runtime insight ID.
 	 *
 	 * @return the live insight URL string
-	 * @throws IllegalStateException when the insight has no base URL, as one that
-	 *                               is made by a script or a scheduled job
 	 */
 	public String getLiveURL() {
-		if (this.baseURL == null) {
-			throw new IllegalStateException(NO_WEB_ADDRESS);
-		}
 		StringBuilder retURL = new StringBuilder(this.baseURL);
 		retURL.append("insight?insightId=").append(insightId);
 		return retURL.toString();
+	}
+
+	/**
+	 * Looks up a property by first checking the VarStore and then falling back to
+	 * the DIHelper server properties.
+	 *
+	 * @param propName the property name
+	 * @return the property value, or null if not found in either location
+	 */
+	public String getProperty(String propName) {
+		Object retObject = this.varStore.get(propName);
+		if (retObject != null) {
+			return ((NounMetadata) retObject).getValue().toString();
+		}
+
+		return Utility.getDIHelperProperty(propName);
 	}
 
 	/**
@@ -2161,5 +2122,54 @@ public class Insight implements Serializable {
 		id2SQLMapper.put(id, sql);
 		this.sqlWrapperMap.put(sql, wrapper);
 		this.sqlWrapperMap.remove(origSql);
+	}
+
+	////////////////////////////////////////////////////////////////
+	// LEGACY (OldInsight support)
+	////////////////////////////////////////////////////////////////
+
+	/**
+	 * Marks this insight as using the pre-pixel (OldInsight / playsheet) format.
+	 * This flag gates certain backwards-compatible code paths.
+	 *
+	 * @param isOldInsight true if this is an old-format insight
+	 */
+	public void setIsOldInsight(boolean isOldInsight) {
+		this.isOldInsight = isOldInsight;
+	}
+
+	/**
+	 * Returns whether this insight uses the pre-pixel (OldInsight) format.
+	 *
+	 * @return true if this is an old-format insight
+	 */
+	public boolean isOldInsight() {
+		return this.isOldInsight;
+	}
+
+	/**
+	 * Returns the data maker name for old-format insights. Always returns "H2Frame"
+	 * when no frame is set.
+	 *
+	 * @return the data maker name
+	 * @deprecated Only exists to support OldInsight (playsheet) execution paths.
+	 */
+	@Deprecated
+	public String getDataMakerName() {
+		NounMetadata curFrameNoun = this.varStore.get(CUR_FRAME_KEY);
+		if (curFrameNoun != null) {
+			return ((IDataMaker) curFrameNoun.getValue()).getDataMakerName();
+		}
+		return "H2Frame";
+	}
+
+	/**
+	 * Hook for OldInsight (playsheet IDataMaker) subclasses to return web-rendered
+	 * output. Always returns null in the base Insight class.
+	 *
+	 * @return null (overridden in OldInsight subclass)
+	 */
+	public Map<String, Object> getWebData() {
+		return null;
 	}
 }

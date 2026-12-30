@@ -30,8 +30,6 @@ package prerna.reactor.model;
 import java.util.HashMap;
 import java.util.Map;
 
-import org.javatuples.Pair;
-
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IModelEngine;
@@ -65,13 +63,13 @@ public class GenerateRoomNameReactor extends AbstractReactor {
 		organizeKeys();
 
 		User user = requireUser();
-		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
+		String userId = user.getPrimaryLoginToken().getId();
 
 		String roomId = this.keyValue.get(ReactorKeysEnum.ROOM_ID.getKey());
 		String prompt = this.keyValue.get(ReactorKeysEnum.PROMPT.getKey());
 		String engineId = this.keyValue.get(ReactorKeysEnum.ENGINE.getKey());
 
-		ModelInferenceLogsUtils.validUserRoom(roomId, userIdAndType);
+		ModelInferenceLogsUtils.validUserRoom(roomId, userId);
 
 		Room room = RoomUtils.getOrLoadRoom(roomId, this.insight);
 
@@ -96,8 +94,6 @@ public class GenerateRoomNameReactor extends AbstractReactor {
 
 		Map<String, Object> paramMap = new HashMap<>();
 		paramMap.put("use_history", false);
-		// a title needs none of the room's tools
-		paramMap.put(Room.WITHOUT_ROOM_TOOLS_PARAM, true);
 
 		InputMessage inputMsg = InputMessage.builder(room).withText(TITLE_INSTRUCTION + "\n\n" + truncatedPrompt)
 				.withModelType(modelEngine.getModelType()).withParamMap(paramMap).build();
@@ -115,7 +111,7 @@ public class GenerateRoomNameReactor extends AbstractReactor {
 			throw new IllegalStateException("Model returned an empty room name");
 		}
 
-		ModelInferenceLogsUtils.doSetNameForRoom(userIdAndType, roomId, generatedName);
+		ModelInferenceLogsUtils.doSetNameForRoom(userId, roomId, generatedName);
 
 		return new NounMetadata(generatedName, PixelDataType.CONST_STRING);
 	}
