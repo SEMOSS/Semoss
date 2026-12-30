@@ -30,8 +30,8 @@ package prerna.reactor.frame.py;
 import java.util.List;
 
 import prerna.ds.py.PandasFrame;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.task.constant.ConstantTaskCreationHelper;
+import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -41,54 +41,47 @@ import prerna.sablecc2.om.task.ITask;
 public class ColumnCountReactor extends AbstractPyFrameReactor {
 
 	/**
-	 * <p>
-	 * This reactor counts the number of columns and unique columns it stores these
-	 * values in a matrix
-	 * </p>
-	 *
-	 * <p>
-	 * The inputs to the reactor are:
-	 * </p>
-	 * <ul>
-	 * <li>column to use</li>
-	 * <li>boolean indicator (optional) if true (default), sort by descending
-	 * frequency of items in a column if false, sort ascending</li>
-	 * <li>panelId (defaults to zero if nothing is entered)</li>
-	 * </ul>
+	 * This reactor counts the number of columns and unique columns
+	 * it stores these values in a matrix
+	 * 1) column to use
+	 * 2) boolean indicator (optional)
+	 * 		if true (default), sort by descending frequency of items in a column
+	 * 		if false, sort ascending
+	 * 3) panelId (defaults to zero if nothing is entered)
 	 */
 
 	private static final String TOP = "top";
 
 	public ColumnCountReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.COLUMN.getKey(), TOP, ReactorKeysEnum.PANEL.getKey() };
+		this.keysToGet = new String[]{ReactorKeysEnum.COLUMN.getKey(), TOP, ReactorKeysEnum.PANEL.getKey()};
 	}
 
 	@Override
 	public NounMetadata execute() {
-		// get inputs
+		//get inputs
 		String column = getColumn();
-		// clean column name
+		//clean column name
 		if (column.contains("__")) {
 			column = column.split("__")[1];
 		}
-		// get boolean top variable
+		//get boolean top variable
 		boolean top = getTop();
-		// get panel id in order to display
+		//get panel id in order to display
 		String panelId = getPanelId();
 
 		// get frame
 		PandasFrame frame = (PandasFrame) getFrame();
-		// get wrapper name
+		//get wrapper name
 		String wrapperName = frame.getWrapperName();
 
-		List output = (List) frame.runScript(wrapperName + ".get_hist('" + column + "')");
+		List output = (List) frame.runScript(wrapperName+".get_hist('" + column + "')");
 		// create the object with the right size
 		// the length will be the same as the number of unique values in the column
 		List keys = (List) output.get(0);
 		List vals = (List) output.get(1);
 		Object[][] retOutput = new Object[keys.size()][2];
 		for (int outputIndex = 0; outputIndex < keys.size(); outputIndex++) {
-			// we are storing each uniqe col val and its frequency
+			//we are storing each uniqe col val and its frequency
 			retOutput[outputIndex][0] = keys.get(outputIndex);
 			retOutput[outputIndex][1] = vals.get(outputIndex);
 		}
@@ -99,18 +92,36 @@ public class ColumnCountReactor extends AbstractPyFrameReactor {
 		return new NounMetadata(taskData, PixelDataType.FORMATTED_DATA_SET, PixelOperationType.TASK_DATA);
 	}
 
+	//////////////////////////////////////////////////////////////////////
+	//////////////////////////////////////////////////////////////////////
+	///////////////////////// GET PIXEL INPUT ////////////////////////////
+	//////////////////////////////////////////////////////////////////////
+	//////////////////////////////////////////////////////////////////////
+
 	private String getColumn() {
-		String column = getString(keysToGet[0]);
-		if (column != null && !column.isEmpty()) {
+		GenRowStruct columnGRS = this.store.getGenRowStruct(keysToGet[0]);
+		if (columnGRS != null && !columnGRS.isEmpty()) {
+			NounMetadata noun1 = columnGRS.getNoun(0);
+			String column = noun1.getValue() + "";
+			if (column.length() == 0) {
+				throw new IllegalArgumentException("Need to define column for column count");
+			}
 			return column;
 		}
 		throw new IllegalArgumentException("Need to define column for column count");
 	}
 
 	private boolean getTop() {
-		String topString = getString(TOP);
-		if (topString != null) {
-			return !topString.equalsIgnoreCase("false");
+		GenRowStruct topGRS = this.store.getGenRowStruct(TOP);
+		if (topGRS != null) {
+			NounMetadata noun2 = topGRS.getNoun(0);
+			String topString = noun2.getValue().toString();
+			if (topString.equalsIgnoreCase("false")) {
+				return false;
+			} else {
+				// return true if input is anything other than false
+				return true;
+			}
 		}
 		// default to true
 		return true;
@@ -118,15 +129,25 @@ public class ColumnCountReactor extends AbstractPyFrameReactor {
 
 	// get panel id using key "PANEL"
 	private String getPanelId() {
-		return getString(keysToGet[2], "0");
+		// see if defined as individual key
+		GenRowStruct columnGrs = this.store.getGenRowStruct(keysToGet[2]);
+		if (columnGrs != null) {
+			if (columnGrs.size() > 0) {
+				return columnGrs.get(0).toString();
+			}
+		}
+		return "0";
 	}
 
+	//////////////////////////////////KEYS////////////////////////////////////
+
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Counts how often each distinct value appears in a column of the current Python frame and returns the counts as bar chart data for a panel.")
-				.key(TOP, key -> key.type(Boolean.class)
-						.description("Indicates if a column should be sorted by descending frequency"));
+	protected String getDescriptionForKey(String key) {
+		if(key.equals(TOP)) {
+			return "Indicates if a column should be sorted by descending frequency";
+		} else {
+			return super.getDescriptionForKey(key);
+		}
 	}
 
 }

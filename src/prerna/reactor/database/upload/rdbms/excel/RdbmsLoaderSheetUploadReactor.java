@@ -56,7 +56,6 @@ import prerna.engine.impl.rdbms.RDBMSNativeEngine;
 import prerna.poi.main.helper.excel.ExcelParsing;
 import prerna.poi.main.helper.excel.ExcelRange;
 import prerna.rdf.engine.wrappers.WrapperManager;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.database.upload.AbstractDatabaseUploadFileReactor;
 import prerna.reactor.database.upload.rdbms.RdbmsUploadReactorUtility;
 import prerna.sablecc2.om.PixelDataType;
@@ -88,13 +87,6 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Uploads an Excel file that follows the SEMOSS loader-sheet format to create a relational (RDBMS) database. "
-						+ "The 'Loader' tab specifies which sheets to load, and node/relationship sheets define the tables and their foreign-key relationships.");
-	}
-
-	@Override
 	public void generateNewDatabase(User user, final String newDatabaseName, final String filePath) throws Exception {
 		if (!ExcelParsing.isExcelFile(filePath)) {
 			NounMetadata error = new NounMetadata("Invalid file. Must be .xlsx, .xlsm or .xls",
@@ -104,41 +96,41 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 			throw e;
 		}
 		int stepCounter = 1;
-		logger.info("{}. Create metadata for database...", stepCounter);
+		logger.info(stepCounter + ". Create metadata for database...");
 		File owlFile = UploadUtilities.generateOwlFile(IEngine.CATALOG_TYPE.DATABASE, this.databaseId, newDatabaseName);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Create properties file for database...", stepCounter);
+		logger.info(stepCounter + ". Create properties file for database...");
 		this.tempSmss = UploadUtilities.createTemporaryFileBasedRdbmsSmss(this.databaseId, newDatabaseName, owlFile,
 				RdbmsTypeEnum.H2_DB, null);
 		UploadUtilities.addEngineToDIHelperToIgnoreEngineWatchers(this.databaseId, this.tempSmss.getAbsolutePath());
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
-		logger.info("{}. Create database store...", stepCounter);
+		logger.info(stepCounter + ". Create database store...");
 		this.database = new RDBMSNativeEngine();
 		this.database.setEngineId(this.databaseId);
 		this.database.setEngineName(newDatabaseName);
 		Properties smssProps = Utility.loadProperties(this.tempSmss.getAbsolutePath());
 		smssProps.put("TEMP", true);
 		this.database.open(smssProps);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
 		/*
 		 * Load Data
 		 */
-		logger.info("{}. Parsing file metadata...", stepCounter);
+		logger.info(stepCounter + ". Parsing file metadata...");
 		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
 		importFileRDBMS((RDBMSNativeEngine) this.database, owlEngine, filePath);
-		logger.info("{}. Complete", stepCounter);
+		logger.info(stepCounter + ". Complete");
 		stepCounter++;
 
 		/*
 		 * Back to normal database flow
 		 */
-		logger.info("{}. Commit database metadata...", stepCounter);
+		logger.info(stepCounter + ". Commit database metadata...");
 		owlEngine.commit();
 		owlEngine.export();
 		owlEngine.close();
@@ -147,7 +139,7 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 		// scriptFile.close();
 		// }
 		// and rename .temp to .smss
-		logger.info("{}. Complete...", stepCounter);
+		logger.info(stepCounter + ". Complete...");
 		stepCounter++;
 	}
 
@@ -162,6 +154,8 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 
 	}
 
+	//////////////////////////////////////////////////////////////////////
+	/////////////////////////////////////////////////////////////////////
 	/**
 	 * Load the excel workbook, determine which sheets to load in workbook from the
 	 * Loader tab
@@ -173,8 +167,11 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 	 */
 	public void importFileRDBMS(IRDBMSEngine database, WriteOWLEngine owlEngine, String fileName)
 			throws FileNotFoundException, IOException {
-		try (FileInputStream poiReader = new FileInputStream(fileName);
-				Workbook workbook = WorkbookFactory.create(poiReader)) {
+		Workbook workbook = null;
+		FileInputStream poiReader = null;
+		try {
+			poiReader = new FileInputStream(fileName);
+			workbook = WorkbookFactory.create(poiReader);
 			// load the Loader tab to determine which sheets to load
 			Sheet lSheet = workbook.getSheet("Loader");
 			if (lSheet == null) {
@@ -246,16 +243,43 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 				// createRelations(thisConcept, allRels.get(toIndex), workbook);
 			}
 		} catch (FileNotFoundException e) {
-			classLogger.error("Could not find Excel file at path '{}'", fileName, e);
+			if (e.getMessage() != null && !e.getMessage().isEmpty()) {
+				classLogger.error(e.getMessage());
+			}
+			classLogger.error("Could not find Excel file at path '{}': {}", fileName, e.getMessage(), e);
 			throw new FileNotFoundException("Could not find Excel file located at " + fileName);
 		} catch (IOException e) {
-			classLogger.error("Error reading Excel file at path '{}'", fileName, e);
+			if (e.getMessage() != null && !e.getMessage().isEmpty()) {
+				classLogger.error(e.getMessage());
+			}
+			classLogger.error("Error reading Excel file at path '{}': {}", fileName, e.getMessage(), e);
 			throw new IOException("Could not read Excel file located at " + fileName);
 		} catch (Exception e) {
-			classLogger.error("Invalid or unreadable Excel file at path '{}'", fileName, e);
+			if (e.getMessage() != null && !e.getMessage().isEmpty()) {
+				classLogger.error(e.getMessage());
+			}
+			classLogger.error("Invalid or unreadable Excel file at path '{}': {}", fileName, e.getMessage(), e);
 			throw new IOException("File: " + fileName + " is not a valid Microsoft Excel (.xlsx, .xlsm) file");
 		} finally {
 			owlEngine.close();
+
+			if (poiReader != null) {
+				try {
+					poiReader.close();
+				} catch (IOException e) {
+					classLogger.error("Error closing Excel file input stream for '{}': {}", fileName, e.getMessage(),
+							e);
+					throw new IOException("Could not close Excel file stream");
+				}
+			}
+			if (workbook != null) {
+				try {
+					workbook.close();
+				} catch (IOException e) {
+					classLogger.error("Error closing Excel workbook for '{}': {}", fileName, e.getMessage(), e);
+					// throw new IOException("Could not close Excel workbook");
+				}
+			}
 		}
 	}
 
@@ -267,7 +291,7 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 		// if the row is present
 		Sheet lSheet = workbook.getSheet(sheetName);
 
-		this.logger.info("Processing Sheet..  {}", sheetName);
+		this.logger.info("Processing Sheet..  " + sheetName);
 
 		// we need to convert from the generic data types from the FE to the sql
 		// specific types
@@ -630,8 +654,9 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 						+ " = '" + AbstractSqlQueryUtil.escapeForSQLStatement(cells[setter]) + "' AND " + tableToInsert
 						+ "_FK IS NULL";
 				boolean isInsert = false;
-				try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(database,
-						getRowCountQuery)) {
+				IRawSelectWrapper wrapper = null;
+				try {
+					wrapper = WrapperManager.getInstance().getRawWrapper(database, getRowCountQuery);
 					if (wrapper.hasNext()) {
 						String rowcount = wrapper.next().getValues()[0].toString();
 						if (rowcount.equals("0")) {
@@ -641,6 +666,15 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 				} catch (Exception e) {
 					classLogger.error("Error executing row count query on table '{}' for relation processing: {}",
 							tableToSet, e.getMessage(), e);
+				} finally {
+					if (wrapper != null) {
+						try {
+							wrapper.close();
+						} catch (IOException e) {
+							logger.error("Error closing query wrapper for table '{}': {}", tableToSet, e.getMessage(),
+									e);
+						}
+					}
 				}
 
 				if (isInsert) {
@@ -748,7 +782,7 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 		String[] types = new String[numCells];
 
 		ExcelRange r = new ExcelRange(startCol, numCells, startRow, numRows);
-		this.logger.info("Predicting datatypes for sheet = {}", lSheet.getSheetName());
+		this.logger.info("Predicting datatypes for sheet = " + lSheet.getSheetName());
 		Object[][] prediction = ExcelParsing.predictTypes(lSheet, r.getRangeSyntax());
 
 		// we will keep types[i] to be null

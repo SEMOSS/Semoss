@@ -27,7 +27,7 @@
  *******************************************************************************/
 package prerna.reactor.playwright;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.Assert.*;
 import static org.mockito.Mockito.*;
 
 import java.util.ArrayList;
@@ -35,11 +35,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
-import org.mockito.MockitoAnnotations;
+import org.mockito.junit.MockitoJUnitRunner;
 
 import prerna.auth.User;
 import prerna.om.Insight;
@@ -47,6 +48,7 @@ import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
+@RunWith(MockitoJUnitRunner.class)
 public class DeleteStepReactorTest {
 
 	private DeleteStepReactor reactor;
@@ -63,9 +65,8 @@ public class DeleteStepReactorTest {
 	@Mock
 	private NounStore mockNounStore;
 
-	@BeforeEach
+	@Before
 	public void setUp() {
-		MockitoAnnotations.openMocks(this);
 		reactor = new DeleteStepReactor();
 		reactor.setInsight(mockInsight);
 		reactor.setNounStore(mockNounStore);
@@ -134,7 +135,7 @@ public class DeleteStepReactorTest {
 		}
 	}
 
-	@Test
+	@Test(expected = IllegalStateException.class)
 	public void testExecute_SessionNotFound_ThrowsException() {
 		String sessionId = "nonexistent";
 		reactor.keyValue.put("sessionId", sessionId);
@@ -143,10 +144,10 @@ public class DeleteStepReactorTest {
 
 		when(mockUser.getPlaywrightSession(sessionId)).thenReturn(null);
 
-		assertThrows(IllegalStateException.class, () -> reactor.execute());
+		reactor.execute();
 	}
 
-	@Test
+	@Test(expected = IllegalArgumentException.class)
 	public void testExecute_StepNotFound_ThrowsException() {
 		String sessionId = "session123";
 		String tabId = "tab-1";
@@ -174,10 +175,10 @@ public class DeleteStepReactorTest {
 		when(history.steps()).thenReturn(stepsMap);
 		mockSession.history = history;
 
-		assertThrows(IllegalArgumentException.class, () -> reactor.execute());
+		reactor.execute();
 	}
 
-	@Test
+	@Test(expected = IllegalArgumentException.class)
 	public void testExecute_TabNotFound_ThrowsException() {
 		String sessionId = "session123";
 		String tabId = "nonexistent-tab";
@@ -194,36 +195,36 @@ public class DeleteStepReactorTest {
 		when(history.steps()).thenReturn(stepsMap);
 		mockSession.history = history;
 
-		assertThrows(IllegalArgumentException.class, () -> reactor.execute());
+		reactor.execute();
 	}
 
-	@Test
+	@Test(expected = IllegalArgumentException.class)
 	public void testExecute_MissingSessionId_ThrowsException() {
 		reactor.keyValue.put("tabId", "tab-1");
 		reactor.keyValue.put("stepId", "1");
 
-		assertThrows(IllegalArgumentException.class, () -> reactor.execute());
+		reactor.execute();
 	}
 
-	@Test
+	@Test(expected = IllegalArgumentException.class)
 	public void testExecute_MissingTabId_ThrowsException() {
 		reactor.keyValue.put("sessionId", "session123");
 		reactor.keyValue.put("stepId", "1");
 
-		assertThrows(IllegalArgumentException.class, () -> reactor.execute());
+		reactor.execute();
 	}
 
-	@Test
+	@Test(expected = IllegalArgumentException.class)
 	public void testExecute_MissingStepId_ThrowsException() {
 		reactor.keyValue.put("sessionId", "session123");
 		reactor.keyValue.put("tabId", "tab-1");
 
-		assertThrows(IllegalArgumentException.class, () -> reactor.execute());
+		reactor.execute();
 	}
 
 	@Test
 	public void testGetReactorDescription() {
-		String description = reactor.getReactorDefinition().getDescription();
+		String description = reactor.getReactorDescription();
 		assertNotNull(description);
 		assertFalse(description.isEmpty());
 		assertTrue(description.contains("Delete") || description.contains("delete") || description.contains("step"));
@@ -231,7 +232,7 @@ public class DeleteStepReactorTest {
 
 	@Test
 	public void testGetDescriptionForSessionIdKey() {
-		String description = reactor.getReactorDefinition().getKey("sessionId").getDescription();
+		String description = reactor.getDescriptionForKey("sessionId");
 		assertNotNull(description);
 		assertFalse(description.isEmpty());
 		assertTrue(description.contains("session") || description.contains("Session"));
@@ -239,7 +240,7 @@ public class DeleteStepReactorTest {
 
 	@Test
 	public void testGetDescriptionForTabIdKey() {
-		String description = reactor.getReactorDefinition().getKey("tabId").getDescription();
+		String description = reactor.getDescriptionForKey("tabId");
 		assertNotNull(description);
 		assertFalse(description.isEmpty());
 		assertTrue(description.contains("tab") || description.contains("Tab"));
@@ -247,7 +248,7 @@ public class DeleteStepReactorTest {
 
 	@Test
 	public void testGetDescriptionForStepIdKey() {
-		String description = reactor.getReactorDefinition().getKey("stepId").getDescription();
+		String description = reactor.getDescriptionForKey("stepId");
 		assertNotNull(description);
 		assertFalse(description.isEmpty());
 		assertTrue(description.contains("step") || description.contains("Step"));
@@ -316,16 +317,16 @@ public class DeleteStepReactorTest {
 		}
 	}
 
-	@Test
+	@Test(expected = NumberFormatException.class)
 	public void testExecute_InvalidStepIdFormat_ThrowsException() {
 		reactor.keyValue.put("sessionId", "session123");
 		reactor.keyValue.put("tabId", "tab-1");
 		reactor.keyValue.put("stepId", "not-a-number");
 
-		assertThrows(NumberFormatException.class, () -> reactor.execute());
+		reactor.execute();
 	}
 
-	@Test
+	@Test(expected = IllegalArgumentException.class)
 	public void testExecute_EmptyPages() {
 		String sessionId = "session123";
 		String tabId = "tab-1";
@@ -347,7 +348,7 @@ public class DeleteStepReactorTest {
 		when(history.steps()).thenReturn(stepsMap);
 		mockSession.history = history;
 
-		assertThrows(IllegalArgumentException.class, () -> reactor.execute());
+		reactor.execute();
 	}
 
 	@Test
@@ -452,7 +453,7 @@ public class DeleteStepReactorTest {
 		}
 	}
 
-	@Test
+	@Test(expected = IllegalArgumentException.class)
 	public void testExecute_NegativeStepId() {
 		reactor.keyValue.put("sessionId", "session123");
 		reactor.keyValue.put("tabId", "tab-1");
@@ -476,10 +477,10 @@ public class DeleteStepReactorTest {
 		when(history.steps()).thenReturn(stepsMap);
 		mockSession.history = history;
 
-		assertThrows(IllegalArgumentException.class, () -> reactor.execute());
+		reactor.execute();
 	}
 
-	@Test
+	@Test(expected = IllegalArgumentException.class)
 	public void testExecute_ZeroStepId() {
 		reactor.keyValue.put("sessionId", "session123");
 		reactor.keyValue.put("tabId", "tab-1");
@@ -503,8 +504,9 @@ public class DeleteStepReactorTest {
 		when(history.steps()).thenReturn(stepsMap);
 		mockSession.history = history;
 
-		assertThrows(IllegalArgumentException.class, () -> reactor.execute());
+		reactor.execute();
 	}
+
 
 	@Test
 	public void testExecute_ScreenshotReturnsNull() {
@@ -535,7 +537,8 @@ public class DeleteStepReactorTest {
 		mockSession.history = history;
 
 		try (MockedStatic<ScreenshotReactor> mockedScreenshot = mockStatic(ScreenshotReactor.class)) {
-			mockedScreenshot.when(() -> ScreenshotReactor.screenshot(mockSession, tabId)).thenReturn(null);
+			mockedScreenshot.when(() -> ScreenshotReactor.screenshot(mockSession, tabId))
+					.thenReturn(null);
 
 			NounMetadata result = reactor.execute();
 

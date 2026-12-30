@@ -34,17 +34,15 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
-import prerna.io.connector.google.AbstractGoogleReactor;
 import prerna.io.connector.google.GoogleLoginUtils;
-import prerna.reactor.ReactorDefinition;
+import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.ValueUtils;
 
-public class GoogleDocsListReactor extends AbstractGoogleReactor {
+public class GoogleDocsListReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(GoogleDocsListReactor.class);
 
@@ -54,14 +52,14 @@ public class GoogleDocsListReactor extends AbstractGoogleReactor {
 	}
 
 	@Override
-	protected NounMetadata executeAuthenticated() {
+	public NounMetadata execute() {
 		this.organizeKeys();
 		String limitStr = this.keyValue.get(this.keysToGet[0]);
 		try {
 			User user = this.insight.getUser();
 			String accessToken = GoogleLoginUtils.getGoogleAccessToken(user);
-			Integer limit = ValueUtils.parseWholeNumber(limitStr);
-			if (limit == null || limit <= 0) {
+			int limit = Integer.parseInt(limitStr);
+			if (limit <= 0) {
 				throw new SemossPixelException("The limit must be a positive integer.");
 			}
 			List<Map<String, Object>> result = GoogleDocsHelper.getDocsList(accessToken, limit);
@@ -80,9 +78,15 @@ public class GoogleDocsListReactor extends AbstractGoogleReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Retrieve Google Docs document IDs for the logged-in user.")
-				.key(ReactorKeysEnum.LIMIT,
-						key -> key.minimum(1).description("Maximum number of Google Docs documents to return."));
+	public String getReactorDescription() {
+		return "Retrieve Google Docs document IDs for the logged-in user.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.LIMIT.getKey())) {
+			return "Maximum number of Google Docs documents to return.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

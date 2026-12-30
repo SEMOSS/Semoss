@@ -36,7 +36,6 @@ import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.LoadState;
 
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -73,9 +72,11 @@ public class ScreenshotReactor extends AbstractReactor {
 		Map<String, Object> paramValues = getMap(this.keysToGet[2]);
 
 		PlaywrightSession playwrightSesion = this.insight.getUser().getPlaywrightSession(sessionId);
+
 		if (paramValues != null && paramValues.containsKey("startX")) {
 			// log the crop params
-			classLogger.info("Crop params: {}", paramValues.toString());
+			classLogger.info("Crop params provided.");
+			classLogger.info("Crop params: " + paramValues.toString());
 			// cropped screenshot
 			int startX = ((Number) paramValues.get("startX")).intValue();
 			int startY = ((Number) paramValues.get("startY")).intValue();
@@ -99,24 +100,19 @@ public class ScreenshotReactor extends AbstractReactor {
 	 *         viewport dimensions, and device pixel ratio.
 	 */
 	public static ScreenshotResponse screenshot(PlaywrightSession playwrightSession, String tabId) {
-		playwrightSession.getOperationLock().lock();
+		Page page = playwrightSession.tabPages.get(tabId);
+		waitForStablePage(page);
+		playwrightSession.refreshTrackedUrl(tabId);
+		byte[] buf = page.screenshot(new Page.ScreenshotOptions().setFullPage(false));
+		String b64 = java.util.Base64.getEncoder().encodeToString(buf);
 
-		try {
-			Page page = requireOpenPage(playwrightSession, tabId);
-			waitForStablePage(page);
-			playwrightSession.refreshTrackedUrl(tabId);
-			byte[] buf = page.screenshot(new Page.ScreenshotOptions().setFullPage(false));
-			String b64 = java.util.Base64.getEncoder().encodeToString(buf);
-			int vpW = page.viewportSize().width;
-			int vpH = page.viewportSize().height;
+		int vpW = page.viewportSize().width;
+		int vpH = page.viewportSize().height;
 
-			Object raw = page.evaluate("() => Number.isFinite(window.devicePixelRatio) ? window.devicePixelRatio : 1");
-			double dpr = (raw instanceof Number) ? ((Number) raw).doubleValue() : 1.0;
+		Object raw = page.evaluate("() => Number.isFinite(window.devicePixelRatio) ? window.devicePixelRatio : 1");
+		double dpr = (raw instanceof Number) ? ((Number) raw).doubleValue() : 1.0;
 
-			return new ScreenshotResponse(b64, vpW, vpH, dpr);
-		} finally {
-			playwrightSession.getOperationLock().unlock();
-		}
+		return new ScreenshotResponse(b64, vpW, vpH, dpr);
 	}
 
 	/**
@@ -134,33 +130,20 @@ public class ScreenshotReactor extends AbstractReactor {
 	 */
 	public static ScreenshotResponse croppedScreenshot(PlaywrightSession playwrightSession, String tabId, int startX,
 			int startY, int endX, int endY) {
-		playwrightSession.getOperationLock().lock();
+		Page page = playwrightSession.tabPages.get(tabId);
+		waitForStablePage(page);
+		playwrightSession.refreshTrackedUrl(tabId);
 
-		try {
-			Page page = requireOpenPage(playwrightSession, tabId);
-			waitForStablePage(page);
-			playwrightSession.refreshTrackedUrl(tabId);
-			int x = Math.min(startX, endX);
-			int y = Math.min(startY, endY);
-			int width = Math.abs(endX - startX);
-			int height = Math.abs(endY - startY);
+		int x = Math.min(startX, endX);
+		int y = Math.min(startY, endY);
+		int width = Math.abs(endX - startX);
+		int height = Math.abs(endY - startY);
 
-			byte[] buf = page.screenshot(new Page.ScreenshotOptions().setFullPage(false).setClip(x, y, width, height));
+		byte[] buf = page.screenshot(new Page.ScreenshotOptions().setFullPage(false).setClip(x, y, width, height));
 
-			String b64 = java.util.Base64.getEncoder().encodeToString(buf);
+		String b64 = java.util.Base64.getEncoder().encodeToString(buf);
 
-			return new ScreenshotResponse(b64, width, height, 1.0);
-		} finally {
-			playwrightSession.getOperationLock().unlock();
-		}
-	}
-
-	private static Page requireOpenPage(PlaywrightSession playwrightSession, String tabId) {
-		Page page = playwrightSession.getPage(tabId);
-		if (page == null || page.isClosed()) {
-			throw new IllegalStateException("Recorded tab " + tabId + " is not bound to an open browser page");
-		}
-		return page;
+		return new ScreenshotResponse(b64, width, height, 1.0);
 	}
 
 	/**
@@ -184,10 +167,18 @@ public class ScreenshotReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Reactor that that return a fresh screenshot for a session")
-				.key("sessionId", "The id of the current session of the playwright")
-				.key("tabId", "The id of the current tab of the playwright");
+	public String getReactorDescription() {
+		return "Reactor that that return a fresh screenshot for a session";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals("sessionId")) {
+			return "The id of the current session of the playwright";
+		} else if (key.equals("tabId")) {
+			return "The id of the current tab of the playwright";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

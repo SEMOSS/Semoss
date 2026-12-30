@@ -3,11 +3,10 @@
 
 # Compilation folder
 target/
+dependency-reduced-pom.xml
 
 # Log file
 *.log
-# recorded logs that the unit tests read
-!test/resources/**/*.log
 
 # BlueJ files
 *.ctxt
@@ -62,24 +61,40 @@ social.properties
 /src/main/resources/META-INF/org/apache/logging/log4j/core/config/plugins/Log4j2Plugins.dat
 
 # local engines
-/db/**
-/function/**
-/guardrail/**
-/model/**
-/project/*
-!/project/platform__*
-/project/platform__*.smss.local
-/room/**
-/storage/**
-/user/**
-/vector/**
+db/**
+function/**
+guardrail/**
+model/**
+project/**
+room/**
+storage/**
+user/**
+vector/**
 *.mv.db
-*.trace.db
-# The location database is added on each server, so it stays out of git
-/GeoIp2Artifacts/
-# The InsightCache folder must exist but ships empty, so only its .gitkeep is tracked
+# Don't track anything but CSV_Insights folder
 InsightCache/*
-!InsightCache/.gitkeep
+!InsightCache/CSV_Insights/
+# Don't track anything but the .gitkeep folder in CSV_Insights. This is redundant but having .gitkeep is helpful reminder not to delete this folder
+InsightCache/CSV_Insights/*
+!InsightCache/CSV_Insights/.gitkeep
+
+# test folder stuff
+testfolder/db/**
+testfolder/function/**
+testfolder/guardrail/**
+testfolder/model/**
+testfolder/project/**
+testfolder/storage/**
+testfolder/user/**
+testfolder/vector/**
+testfolder/InsightCache/
+testfolder/mailpit/mailpit.log
+testfolder/RDF_Map.prop
+/testfolder/py
+/testfolder/R
+
+# test resources
+test/resources/RDF_MAP.prop
 
 # Python Virtual Environments 
 venv/*

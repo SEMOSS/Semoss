@@ -69,49 +69,27 @@ public abstract class AbstractMessage {
 	@SerializedName("parts")
 	protected List<MessagePart> parts = new ArrayList<>();
 
-	@SerializedName("google_interactions")
-	protected Map<String, Object> googleInteractions;
-
-	public Map<String, Object> getGoogleInteractions() {
-		return googleInteractions;
-	}
-
-	public void setGoogleInteractions(Object state) {
-		this.googleInteractions = GoogleInteractionsState.validate(state);
-	}
-
 	protected String modelId;
 	protected ModelTypeEnum modelType;
 	protected String messageId;
 	protected String transactionId;
 	protected String parentMessageId;
-	protected String summaryLeafMessageId;
-
-	@SerializedName("agentRun")
-	protected AgentRunMessageContext agentRun;
-
 	protected MessageFeedback feedback;
 	protected int tokens;
 
-	// Cache token counts: cacheReadTokens on input messages, cacheCreationTokens on
-	// response messages.
+	// Cache token counts: cacheReadTokens on input messages, cacheCreationTokens on response messages.
 	@SerializedName("cacheReadTokens")
 	protected Integer cacheReadTokens;
 
 	@SerializedName("cacheCreationTokens")
 	protected Integer cacheCreationTokens;
 
-	@SerializedName("thinkingTokens")
-	protected Integer thinkingTokens;
-
 	protected boolean visible = true;
-	protected boolean pruneToolsAbove = false;
 
 	@SerializedName("platform_generated")
 	protected boolean platformGenerated = false;
 
-	protected transient String roomId;
-	protected transient String roomFolderPath;
+	protected transient Room room;
 
 	private SemossDate dateCreated;
 
@@ -131,7 +109,6 @@ public abstract class AbstractMessage {
 	 * vice-versa).
 	 */
 	public void normalizeAfterLoad(Room room) {
-		GoogleInteractionsState.validate(googleInteractions);
 		if (room != null) {
 			setRoom(room);
 		}
@@ -142,10 +119,6 @@ public abstract class AbstractMessage {
 	 * format.
 	 */
 	public void normalizeForWrite() {
-		GoogleInteractionsState.validate(googleInteractions);
-		if (agentRun != null) {
-			agentRun.validate();
-		}
 		if (schemaVersion == null || schemaVersion < LATEST_SCHEMA_VERSION) {
 			schemaVersion = LATEST_SCHEMA_VERSION;
 		}
@@ -217,48 +190,6 @@ public abstract class AbstractMessage {
 		return hasPartType(MessagePartType.TOOL_RESULT);
 	}
 
-	/**
-	 * Whether the message carries text that a tool did not produce. A tool-result
-	 * carrier is built with tool-result parts alone, and one hydrated from the flat
-	 * legacy fields mirrors the tool output into a text part, so text that is not
-	 * one of this message's own tool outputs was written by whoever sent the
-	 * message. Callers use this to tell a real turn apart from an agent loop's
-	 * tool-result continuation.
-	 *
-	 * @return whether any text on the message is something other than a tool output
-	 */
-	public boolean hasUserAuthoredText() {
-		if (!hasTextPart()) {
-			return false;
-		}
-		List<String> toolOutputs = new ArrayList<>();
-		for (MessagePart part : getParts()) {
-			if (part instanceof ToolResultMessagePart) {
-				ToolResultPart toolResult = ((ToolResultMessagePart) part).getToolResult();
-				if (toolResult != null && toolResult.getOutput() != null) {
-					toolOutputs.add(toolResult.getOutput());
-				}
-			}
-		}
-		for (MessagePart part : getParts()) {
-			if (part instanceof TextMessagePart) {
-				String text = ((TextMessagePart) part).getText();
-				if (text != null && !text.trim().isEmpty() && !toolOutputs.contains(text)) {
-					return true;
-				}
-			}
-		}
-		return false;
-	}
-
-	public boolean getPruneToolsAbove() {
-		return this.pruneToolsAbove;
-	}
-
-	public void setPruneToolsAbove(boolean pruneToolsAbove) {
-		this.pruneToolsAbove = pruneToolsAbove;
-	}
-
 	public boolean hasThinkingPart() {
 		return hasPartType(MessagePartType.THINKING);
 	}
@@ -311,29 +242,6 @@ public abstract class AbstractMessage {
 		this.parentMessageId = parentMessageId;
 	}
 
-	public String getSummaryLeafMessageId() {
-		return summaryLeafMessageId;
-	}
-
-	public void setSummaryLeafMessageId(String summaryLeafMessageId) {
-		this.summaryLeafMessageId = summaryLeafMessageId;
-	}
-
-	/**
-	 * Returns first-class agent-run attribution, or a read-only projection of the
-	 * legacy ornament fields when loading an older message.
-	 */
-	public AgentRunMessageContext getAgentRun() {
-		return agentRun != null ? agentRun : AgentRunMessageContext.fromLegacyOrnaments(ornaments);
-	}
-
-	public void setAgentRun(AgentRunMessageContext agentRun) {
-		if (agentRun != null) {
-			agentRun.validate();
-		}
-		this.agentRun = agentRun;
-	}
-
 	public MessageFeedback getFeedback() {
 		return feedback;
 	}
@@ -343,26 +251,19 @@ public abstract class AbstractMessage {
 	}
 
 	public void setRoom(Room room) {
-		if (room != null) {
-			this.roomId = room.getId();
-			this.roomFolderPath = room.getRoomFolderPath();
-		}
+		this.room = room;
 	}
 
-	public String getRoomId() {
-		return this.roomId;
-	}
-
-	public String getRoomFolderPath() {
-		return this.roomFolderPath;
+	public Room getRoom() {
+		return this.room;
 	}
 
 	public boolean isVisible() {
 		return visible;
 	}
 
-	public void setVisible(boolean visible) {
-		this.visible = visible;
+	public void setVisibile(boolean visibile) {
+		this.visible = visibile;
 	}
 
 	public boolean isPlatformGenerated() {
@@ -406,14 +307,6 @@ public abstract class AbstractMessage {
 		this.cacheCreationTokens = cacheCreationTokens;
 	}
 
-	public Integer getThinkingTokens() {
-		return thinkingTokens;
-	}
-
-	public void setThinkingTokens(Integer thinkingTokens) {
-		this.thinkingTokens = thinkingTokens;
-	}
-
 	// ----------- Ornaments -----------
 	public Map<String, Object> getOrnaments() {
 		return new HashMap<>(ornaments);
@@ -428,12 +321,5 @@ public abstract class AbstractMessage {
 
 	public Object getOrnament(String key) {
 		return ornaments != null ? ornaments.get(key) : null;
-	}
-
-	/** Takes an ornament off the message; a message without it is left as it is. */
-	public void removeOrnament(String key) {
-		if (ornaments != null) {
-			ornaments.remove(key);
-		}
 	}
 }

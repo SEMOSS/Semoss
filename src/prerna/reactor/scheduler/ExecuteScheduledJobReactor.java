@@ -44,7 +44,7 @@ import prerna.util.Utility;
 
 public class ExecuteScheduledJobReactor extends AbstractReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(ExecuteScheduledJobReactor.class);
+	private static final Logger logger = LogManager.getLogger(ExecuteScheduledJobReactor.class);
 
 	public ExecuteScheduledJobReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.JOB_ID.getKey(), ReactorKeysEnum.JOB_GROUP.getKey() };
@@ -65,7 +65,7 @@ public class ExecuteScheduledJobReactor extends AbstractReactor {
 		// the job group is the app the user is in
 		// user must be an admin or editor of the app
 		// to add a scheduled job
-		User user = requireUser();
+		User user = this.insight.getUser();
 		if (!SecurityAdminUtils.userIsAdmin(user) && !SecurityProjectUtils.userCanEditProject(user, jobGroup)) {
 			throw new IllegalArgumentException("User does not have proper permissions to schedule jobs");
 		}
@@ -74,14 +74,13 @@ public class ExecuteScheduledJobReactor extends AbstractReactor {
 		Scheduler scheduler = SchedulerFactorySingleton.getInstance().getScheduler();
 		try {
 			if (scheduler.checkExists(jobKey)) {
-				// the run carries who asked for it, which its history keeps
-				scheduler.triggerJob(jobKey, JobRunRequester.of(user).jobData());
+				scheduler.triggerJob(jobKey);
 			} else {
 				throw new IllegalArgumentException(
 						"Could not find job with name = " + jobId + " and group = " + jobGroup);
 			}
 		} catch (SchedulerException se) {
-			classLogger.error("Failed to trigger Quartz job for jobId '{}', jobGroup '{}': {}", jobId, jobGroup,
+			logger.error("Failed to trigger Quartz job for jobId '{}', jobGroup '{}': {}", jobId, jobGroup,
 					se.getMessage(), se);
 		}
 

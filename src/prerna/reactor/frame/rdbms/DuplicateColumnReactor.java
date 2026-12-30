@@ -40,24 +40,18 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.AddHeaderNounMetadata;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Constants;
 
 public class DuplicateColumnReactor extends AbstractFrameReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(DuplicateColumnReactor.class);
 
 	/**
-	 * <p>
-	 * This reactor duplicates and existing column and adds it to the frame.
-	 * </p>
-	 *
-	 * <p>
-	 * The inputs to the reactor are:
-	 * </p>
-	 * <ul>
-	 * <li>the name for the column to duplicate</li>
-	 * <li>the new column name</li>
-	 * </ul>
+	 * This reactor duplicates and existing column and adds it to the frame. The
+	 * inputs to the reactor are: 1) the name for the column to duplicate 2) the new
+	 * column name
 	 */
+
 	public DuplicateColumnReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.COLUMN.getKey(), ReactorKeysEnum.NEW_COLUMN.getKey() };
 	}
@@ -101,8 +95,7 @@ public class DuplicateColumnReactor extends AbstractFrameReactor {
 		try {
 			frame.getBuilder().runQuery(addNewCol);
 		} catch (Exception e) {
-			classLogger.error("Failed to add duplicate column {} from source {} on table {}", newColName, srcCol, table,
-					e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 
 		// update new column with the duplicate data
@@ -110,8 +103,7 @@ public class DuplicateColumnReactor extends AbstractFrameReactor {
 		try {
 			frame.getBuilder().runQuery(duplicate);
 		} catch (Exception e) {
-			classLogger.error("Failed to populate duplicate column {} from source {} on table {}", newColName, srcCol,
-					table, e);
+			classLogger.error(Constants.STACKTRACE, e);
 		}
 
 		// update meta data
