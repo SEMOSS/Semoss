@@ -41,7 +41,7 @@ import prerna.auth.access.UserAccess;
  * What the access check decided about a call to an engine or a project: why it
  * let the call through, with the details behind that, and the app, agent or
  * engine the call counts as made by, which the engine called reads for its
- * usage limits ({@link RunningEngineCall}).
+ * usage limits ({@link EngineCallPermission}).
  *
  * @param reason  why the call went through, or null for a call the check does
  *                not look at, such as a method of {@code Object}
@@ -92,7 +92,7 @@ public record EngineAccessDecision(EngineAccessReason reason, EngineGrantee gran
 	 */
 	static EngineAccessDecision person(UserAccess access, EngineGrantee grantee) {
 		Map<String, Object> details = new LinkedHashMap<>();
-		details.put("level", access.level().getLevelName());
+		details.put("level", access.level().getPermission());
 		details.put("teamId", access.teamId());
 		details.put("teamType", access.teamType());
 		EngineAccessReason reason = switch (access.source()) {
@@ -119,7 +119,7 @@ public record EngineAccessDecision(EngineAccessReason reason, EngineGrantee gran
 	static EngineAccessDecision delegated(AccessPermissionEnum level, EngineGrantee given, String via,
 			EngineGrantee callingEngine, EngineGrantee grantee) {
 		Map<String, Object> details = new LinkedHashMap<>();
-		details.put("level", level.getLevelName());
+		details.put("level", level.getPermission());
 		details.put("granteeId", given.engineId());
 		details.put("granteeType", given.engineType());
 		details.put("via", via);

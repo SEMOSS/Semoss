@@ -231,12 +231,13 @@ public final class BrainSync {
 		}
 		outcomes(job, ownerId, ownerType, touched, verdicts, startedAt);
 
-		// summaries for the threads with new mail, on their own pool: the sync does not wait
+		// summaries and action items for the threads with new mail, on their own pool: the sync does not wait
 		Set<String> summarize = new LinkedHashSet<>(touched);
 		summarize.removeIf(id -> AUTOMATED.equals(verdicts.get(id)) || "skipped".equals(verdicts.get(id)));
-		// not during setup: onboarding needs the model
+		// not during setup: onboarding needs the model, and its Work step builds work items on purpose
 		if (!setupDone(ownerId, ownerType)) summarize.clear();
 		WorkThreadInsights.queue(user, ownerId, ownerType, summarize);
+		WorkPipeline.queue(user, ownerId, ownerType, summarize);
 		job.count("summarizing", summarize.size());
 		// a new project or event in the mail no topic holds: looked for at most once a day, on its own job
 		try {

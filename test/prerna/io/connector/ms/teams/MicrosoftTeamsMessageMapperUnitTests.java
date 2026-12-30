@@ -73,6 +73,49 @@ class MicrosoftTeamsMessageMapperUnitTests {
 	}
 
 	@Test
+	void aListedMessageNamesItsPastedImagesFromItsBody() {
+		String html = "<p>look</p><img src=\"https://graph.microsoft.com/v1.0/chats/19:a@thread.v2/messages/m1"
+				+ "/hostedContents/h1/$value\">";
+		Map<String, Object> message = MicrosoftTeamsMessageMapper.toMessage(
+				Map.of("id", "m1", "body", Map.of("contentType", "html", "content", html)), 0, false);
+
+		assertEquals(List.of(Map.of("id", "h1")), message.get("hostedContents"));
+		// the text carries no mark of the image
+		assertEquals("look", message.get("body"));
+	}
+
+	@Test
+	void aMessageWithoutPastedImagesListsNone() {
+		Map<String, Object> message = MicrosoftTeamsMessageMapper.toMessage(
+				Map.of("id", "m1", "body", Map.of("contentType", "html", "content", "<p>hello</p>")), 0, false);
+
+		assertFalse(message.containsKey("hostedContents"));
+	}
+
+	@Test
+	void whatGraphListedForAMessageIsKeptAsIs() {
+		Map<String, Object> message = MicrosoftTeamsMessageMapper.toMessage(Map.of("id", "m1", "hostedContents",
+				List.of(Map.of("id", "listed")), "body", Map.of("contentType", "html", "content",
+						"<img src=\"/messages/m1/hostedContents/fromBody/$value\">")),
+				0, false);
+
+		assertEquals(List.of(Map.of("id", "listed")), message.get("hostedContents"));
+	}
+
+	@Test
+	void aReplyNamesItsOwnPastedImages() {
+		String html = "<img src=\"https://graph.microsoft.com/v1.0/teams/t/channels/c/messages/p1/replies/r1"
+				+ "/hostedContents/own/$value\">";
+		Map<String, Object> thread = MicrosoftTeamsMessageMapper.toMessage(Map.of("id", "p1", "replies",
+				List.of(Map.of("id", "r1", "replyToId", "p1", "body",
+						Map.of("contentType", "html", "content", html)))),
+				0, true);
+
+		Map<?, ?> reply = (Map<?, ?>) ((List<?>) thread.get("replies")).get(0);
+		assertEquals(List.of(Map.of("id", "own")), reply.get("hostedContents"));
+	}
+
+	@Test
 	void aHitWithoutAMessageIsSkipped() {
 		assertNull(MicrosoftTeamsMessageMapper.toSearchHit(Map.of("summary", "x")));
 		assertNull(MicrosoftTeamsMessageMapper.toSearchHit(Map.of("resource", Map.of("chatId", "19:abc"))));

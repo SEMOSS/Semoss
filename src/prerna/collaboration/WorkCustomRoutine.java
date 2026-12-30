@@ -99,16 +99,6 @@ public final class WorkCustomRoutine {
 	 * what changes; a new routine is on unless enabled is false.
 	 */
 	public static Map<String, Object> save(User user, String routineId, Map<String, Object> changes) {
-		return save(user, routineId, changes, false);
-	}
-
-	/** Saves a chat request, adding its skills without replacing the routine's existing selection. */
-	public static Map<String, Object> saveAddingSkills(User user, String routineId, Map<String, Object> changes) {
-		return save(user, routineId, changes, true);
-	}
-
-	private static Map<String, Object> save(User user, String routineId, Map<String, Object> changes,
-			boolean addSkills) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		Map<String, Object> merged = new LinkedHashMap<>(KIND.defaults());
 		boolean created = routineId == null || routineId.isBlank();
@@ -129,35 +119,14 @@ public final class WorkCustomRoutine {
 		Map<String, Object> before = new LinkedHashMap<>(merged);
 		if (changes != null) {
 			changes.forEach((key, value) -> {
-				if (value != null && !(addSkills && "skills".equals(key))) {
+				if (value != null) {
 					merged.put(key, value);
 				}
 			});
 		}
-		if (addSkills && changes != null && changes.get("skills") != null) {
-			if (!(changes.get("skills") instanceof List<?> incoming)) {
-				throw new IllegalArgumentException("skills must be a list of skill ids");
-			}
-			@SuppressWarnings("unchecked")
-			List<String> combined = new ArrayList<>((List<String>) merged.get("skills"));
-			List<String> added = new ArrayList<>();
-			for (Object value : incoming) {
-				if (!(value instanceof String id)) {
-					throw new IllegalArgumentException("skills must be a list of skill ids");
-				}
-				id = id.trim();
-				if (!combined.contains(id)) {
-					added.add(id);
-				}
-			}
-			for (String id : CollaborationSkills.requireUsable(user, added)) {
-				combined.add(id);
-			}
-			merged.put("skills", combined);
-		}
 		// user-dependent checks, only on a setting this save changes: access lost since it was saved must never block
 		// a pause or an edit, and a run checks again; validate() covers the shape
-		if (!addSkills && merged.get("skills") instanceof List<?> skills && !skills.equals(before.get("skills"))) {
+		if (merged.get("skills") instanceof List<?> skills && !skills.equals(before.get("skills"))) {
 			merged.put("skills", CollaborationSkills.requireUsable(user, skills));
 		}
 		if (merged.get("tools") instanceof List<?> tools && !tools.equals(before.get("tools"))) {

@@ -28,9 +28,12 @@
 package prerna.io.connector.ms.teams;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -38,7 +41,6 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -64,6 +66,7 @@ import prerna.io.connector.ms.MicrosoftMessageDisplay;
 import prerna.io.connector.ms.MicrosoftTokenFiller;
 import prerna.io.connector.ms.onedrive.MicrosoftOneDriveHelper;
 import prerna.security.HttpHelperUtility;
+import prerna.security.HttpStatusException;
 import prerna.util.ValueUtils;
 
 /**
@@ -113,6 +116,9 @@ public class MicrosoftTeamsMessageHelper {
 
 	private static final Logger classLogger = LogManager.getLogger(MicrosoftTeamsMessageHelper.class);
 
+	// how many numbered names, such as "photo (2).png", are tried before giving up
+	private static final int MAX_NAME_ATTEMPTS = 1000;
+
 	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping()
 			.setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create();
 
@@ -135,13 +141,10 @@ public class MicrosoftTeamsMessageHelper {
 	private static final String NEXT_LINK = "@odata.nextLink";
 	private static final String SOFT_DELETE = "/softDelete";
 	private static final String HOSTED_CONTENTS = "/hostedContents";
-	// what one message may show inline
-	static final int MAX_INLINE_IMAGES = 10;
-	private static final long MAX_INLINE_IMAGE_BYTES = 4L * 1024 * 1024;
 
 	private static final String ONE_ON_ONE = "oneOnOne";
 	private static final String GROUP = "group";
-	static final List<String> CHAT_TYPES = Arrays.asList(ONE_ON_ONE, GROUP);
+	private static final List<String> CHAT_TYPES = Arrays.asList(ONE_ON_ONE, GROUP);
 
 	private static final String MEMBERS = "members";
 	// members kept per chat in a list of chats; GetChat returns them all
@@ -920,24 +923,11 @@ public class MicrosoftTeamsMessageHelper {
 	 */
 	public static Map<String, Object> sendChatMessage(String accessToken, String chatId, String content, boolean html,
 			String[] mentions, String[] attachmentUrls, String[] attachmentNames, int maxBodyChars) throws Exception {
-		return sendChatMessage(accessToken, chatId, content, html, mentions, attachmentUrls, attachmentNames,
-				List.of(), maxBodyChars);
-	}
-
-	/**
-	 * The same, with images shown inside the message body, as when a picture is
-	 * pasted into a message in Teams.
-	 *
-	 * @param images image files to show in the body, after the text
-	 */
-	public static Map<String, Object> sendChatMessage(String accessToken, String chatId, String content, boolean html,
-			String[] mentions, String[] attachmentUrls, String[] attachmentNames, List<File> images, int maxBodyChars)
-			throws Exception {
 		try {
 			requireValue(chatId, "Chat ID is required to send a Microsoft Teams chat message.");
 
 			Map<String, Object> request = buildMessage(accessToken, null, content, html, mentions, attachmentUrls,
-					attachmentNames, images);
+					attachmentNames);
 			String url = chatPath(chatId) + "/messages";
 			return postMessage(accessToken, url, request, maxBodyChars);
 		} catch (Exception e) {
@@ -1229,21 +1219,142 @@ public class MicrosoftTeamsMessageHelper {
 		// asked for and under the id it has otherwise
 		String name = ValueUtils.isBlank(fileName) ? "hostedContent-" + Math.abs(hostedContentId.trim().hashCode())
 				: fileName;
-		// Graph lists no size for hosted content, so only the bytes downloaded are
-		// checked
-		File file = target(destination, name);
-		long size = MicrosoftOneDriveHelper.download(url, headers(accessToken), file, name);
-		if (size == 0) {
-			throw new IllegalStateException("Downloaded content is empty for hosted content id = " + hostedContentId);
+		// the bytes come first under a temporary name, because what the file is
+		// called, and whether it gets an extension, depends on what they turn out to be
+		File wanted = target(destination, name);
+		File temp = new File(wanted.getParentFile(), ".hosted-" + UUID.randomUUID());
+		File file;
+		long size;
+		try {
+			// Graph lists no size for hosted content, so only the bytes downloaded are
+			// checked
+			size = MicrosoftOneDriveHelper.download(url, headers(accessToken), temp, name);
+			if (size == 0) {
+				throw new IllegalStateException("The pasted content is empty, so there is nothing to save.");
+			}
+			file = placeHostedContent(temp, wanted);
+		} catch (HttpStatusException e) {
+			throw new HttpStatusException(withoutAddress(e.getMessage(), url, hostedContentId), e.getStatusCode());
+		} catch (IllegalArgumentException e) {
+			throw new IllegalArgumentException(withoutAddress(e.getMessage(), url, hostedContentId));
+		} finally {
+			Files.deleteIfExists(temp.toPath());
 		}
 
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("attachmentId", hostedContentId);
-		result.put(NAME, name);
+		result.put(NAME, file.getName());
 		result.put("filePath", Path.of(destination).relativize(file.toPath()).toString());
 		result.put("size", (int) size);
 		result.put("success", true);
 		return result;
+	}
+
+	/**
+	 * Moves downloaded hosted content to its final name, which never replaces a
+	 * file that is already there.
+	 *
+	 * <p>
+	 * A pasted image arrives with no name and so no extension, and a file that has
+	 * none is not taken for an image. The extension is therefore added from the
+	 * bytes. When the name is taken, {@code name (2)} is tried, then {@code name (3)}.
+	 * </p>
+	 *
+	 * @param temp   the downloaded bytes
+	 * @param wanted the name the caller asked for, in the destination
+	 * @return the file the bytes now are
+	 * @throws IOException if the file cannot be moved
+	 */
+	private static File placeHostedContent(File temp, File wanted) throws IOException {
+		String name = wanted.getName();
+		if (!hasImageExtension(name)) {
+			String extension = imageExtension(temp);
+			if (extension != null) {
+				name = name + "." + extension;
+			}
+		}
+		for (int attempt = 1; attempt <= MAX_NAME_ATTEMPTS; attempt++) {
+			File candidate = new File(wanted.getParentFile(), attempt == 1 ? name : numbered(name, attempt));
+			try {
+				// no options: a name that is taken is refused, never replaced
+				Files.move(temp.toPath(), candidate.toPath());
+				return candidate;
+			} catch (FileAlreadyExistsException e) {
+				// try the next number
+			}
+		}
+		throw new IllegalStateException("There is no free file name for the pasted content.");
+	}
+
+	/**
+	 * @param name a file name
+	 * @return whether it ends in the extension of an image a browser shows
+	 */
+	private static boolean hasImageExtension(String name) {
+		String lower = name.toLowerCase(Locale.ROOT);
+		return lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".gif")
+				|| lower.endsWith(".webp");
+	}
+
+	/**
+	 * @param name  a file name
+	 * @param count which try this is, 2 or more
+	 * @return the name with the number put before its extension, such as
+	 *         {@code photo (2).png}
+	 */
+	private static String numbered(String name, int count) {
+		int dot = name.lastIndexOf('.');
+		return dot > 0 ? name.substring(0, dot) + " (" + count + ")" + name.substring(dot)
+				: name + " (" + count + ")";
+	}
+
+	/**
+	 * What kind of image some bytes are, from how they start.
+	 *
+	 * @param file the downloaded bytes
+	 * @return {@code png}, {@code jpg}, {@code gif} or {@code webp}; null when it is
+	 *         none of them
+	 * @throws IOException if the file cannot be read
+	 */
+	private static String imageExtension(File file) throws IOException {
+		byte[] head;
+		try (InputStream in = Files.newInputStream(file.toPath())) {
+			head = in.readNBytes(12);
+		}
+		if (head.length >= 8 && (head[0] & 0xff) == 0x89 && head[1] == 'P' && head[2] == 'N' && head[3] == 'G') {
+			return "png";
+		}
+		if (head.length >= 3 && (head[0] & 0xff) == 0xFF && (head[1] & 0xff) == 0xD8 && (head[2] & 0xff) == 0xFF) {
+			return "jpg";
+		}
+		if (head.length >= 4 && head[0] == 'G' && head[1] == 'I' && head[2] == 'F' && head[3] == '8') {
+			return "gif";
+		}
+		if (head.length >= 12 && head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F' && head[8] == 'W'
+				&& head[9] == 'E' && head[10] == 'B' && head[11] == 'P') {
+			return "webp";
+		}
+		return null;
+	}
+
+	/**
+	 * A failure's text without the address of the hosted content, which holds its
+	 * id, so what a person reads says what went wrong and nothing more. The status
+	 * stays in it, which is how a viewer knows what kind of failure it was.
+	 *
+	 * @param text    the failure's text
+	 * @param url     the address that was called
+	 * @param content the id of the hosted content
+	 * @return the text with the address and the id replaced
+	 */
+	private static String withoutAddress(String text, String url, String content) {
+		String clean = text == null ? "" : text;
+		for (String secret : new String[] { url, ConnectorGuards.segment(content), content }) {
+			if (!ValueUtils.isBlank(secret)) {
+				clean = clean.replace(secret, "the pasted image");
+			}
+		}
+		return clean;
 	}
 
 	/**
@@ -1292,23 +1403,13 @@ public class MicrosoftTeamsMessageHelper {
 	 */
 	private static Map<String, Object> buildMessage(String accessToken, String subject, String content, boolean html,
 			String[] mentions, String[] attachmentUrls, String[] attachmentNames) throws Exception {
-		return buildMessage(accessToken, subject, content, html, mentions, attachmentUrls, attachmentNames, List.of());
-	}
-
-	private static Map<String, Object> buildMessage(String accessToken, String subject, String content, boolean html,
-			String[] mentions, String[] attachmentUrls, String[] attachmentNames, List<File> images)
-			throws Exception {
 		boolean hasMentions = mentions != null && mentions.length > 0;
 		boolean hasAttachments = attachmentUrls != null && attachmentUrls.length > 0;
-		boolean hasImages = images != null && !images.isEmpty();
-		if (ValueUtils.isBlank(content) && !hasAttachments && !hasImages) {
+		if (ValueUtils.isBlank(content) && !hasAttachments) {
 			throw new IllegalArgumentException("A message needs something to say or something attached to it.");
 		}
-		if (hasImages && images.size() > MAX_INLINE_IMAGES) {
-			throw new IllegalArgumentException("A message can show at most " + MAX_INLINE_IMAGES + " images.");
-		}
 
-		boolean asHtml = html || hasMentions || hasAttachments || hasImages;
+		boolean asHtml = html || hasMentions || hasAttachments;
 		StringBuilder body = new StringBuilder();
 		Map<String, Object> request = new LinkedHashMap<>();
 
@@ -1335,29 +1436,6 @@ public class MicrosoftTeamsMessageHelper {
 		if (content != null) {
 			// a text body is shown as written, so only text going into html is escaped
 			body.append(html || !asHtml ? content : escapeHtml(content));
-		}
-
-		if (hasImages) {
-			// Graph ties each picture in the body to its bytes by the temporary id
-			List<Map<String, Object>> hosted = new ArrayList<>();
-			for (int i = 0; i < images.size(); i++) {
-				File image = images.get(i);
-				String mimeType = imageMimeType(image);
-				if (image.length() > MAX_INLINE_IMAGE_BYTES) {
-					throw new IllegalArgumentException("The image '" + image.getName() + "' is larger than "
-							+ (MAX_INLINE_IMAGE_BYTES / (1024 * 1024)) + " MB.");
-				}
-				String temporaryId = String.valueOf(i + 1);
-				body.append("<div><img src=\"../hostedContents/").append(temporaryId).append("/$value\" alt=\"")
-						.append(escapeHtml(image.getName())).append("\"></div>");
-
-				Map<String, Object> part = new LinkedHashMap<>();
-				part.put("@microsoft.graph.temporaryId", temporaryId);
-				part.put("contentBytes", Base64.getEncoder().encodeToString(Files.readAllBytes(image.toPath())));
-				part.put(CONTENT_TYPE, mimeType);
-				hosted.add(part);
-			}
-			request.put("hostedContents", hosted);
 		}
 
 		if (hasAttachments) {
@@ -1395,21 +1473,6 @@ public class MicrosoftTeamsMessageHelper {
 		messageBody.put(CONTENT, body.toString());
 		request.put(BODY, messageBody);
 		return request;
-	}
-
-	/** The media type of an image Teams can show in a message, from its extension. */
-	private static String imageMimeType(File image) {
-		String name = image.getName().toLowerCase(Locale.ROOT);
-		if (name.endsWith(".png")) {
-			return "image/png";
-		}
-		if (name.endsWith(".jpg") || name.endsWith(".jpeg")) {
-			return "image/jpeg";
-		}
-		if (name.endsWith(".gif")) {
-			return "image/gif";
-		}
-		throw new IllegalArgumentException("The file '" + image.getName() + "' is not a png, jpeg or gif image.");
 	}
 
 	/**

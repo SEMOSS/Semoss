@@ -31,7 +31,6 @@ dependencies = [
     "faiss-cpu==1.14.3",
     "flask>=3.1.0",
     "gliner>=0.2.22",
-    "google-api-core>=2.46.2",
     "google-auth>=2.63.5",
     "google-genai==3.9.0",
     "grpcio-status>=1.82.1",
@@ -39,11 +38,9 @@ dependencies = [
     "huggingface-hub>=2.7.0",
     "jsonpickle>=4.1.2",
     "keybert>=0.9.0",
-    "langchain-text-splitters>=1.1.2",
     "livekit>=1.0.17",
     "lm-format-enforcer>=0.10.11",
     "markdown>=3.10.2",
-    "markdown-it-py>=4.0.0",
     "markdownify>=1.2.3",
     "matplotlib>=3.11.0",
     "nltk>=3.10.4",
@@ -109,13 +106,11 @@ override-dependencies = [
     "pyasn1>=0.6.5",  # CVE-2026-30922 and later: force min version over transitive 0.6.x
     "lxml>=6.1.0",  # CVE-2026-41066: force min version over transitive 6.0.x
     "pillow>=13.0.0",  # CVE-2026-112393 and others: force min version over transitive 12.x
-    "filelock>=4.3.0",  # transitive: TOCTOU/symlink/permission fixes; 4.2.x still carries about 30 scanner findings
+    "filelock>=4.2.1",  # transitive: TOCTOU/symlink/permission fixes
     "docling-core>=2.110.0",  # transitive: external control of file name or path; also replaces docling's own minimum, so keep it at or above that
     "opentelemetry-api>=1.45.2",  # transitive: ReDoS
     "setuptools>=84.1.0",  # transitive: directory traversal
     "soupsieve>=4.0.1",  # transitive via beautifulsoup4: algorithmic complexity
-    "oauthlib>=4.0.1",  # CVE-2026-49272: force min version over transitive 3.x/4.0.0
-    "werkzeug>=3.1.9",  # transitive: security fixes in 3.1.9
 ]
 
 [[tool.uv.index]]

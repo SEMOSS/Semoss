@@ -35,6 +35,7 @@ import java.nio.file.Paths;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -49,11 +50,11 @@ import java.util.regex.Pattern;
 import prerna.engine.api.IEngine;
 import prerna.io.connector.secrets.ISecrets;
 import prerna.io.connector.secrets.SecretsFactory;
-import prerna.query.parsers.PropertiesTextEditor;
 import prerna.query.parsers.PropertiesTextParser;
 import prerna.security.SensitiveKeys;
 import prerna.util.Constants;
 import prerna.util.ContentChangedException;
+import prerna.util.Utility;
 
 /**
  * The copy of an engine's or project's smss that its owners, and admins, read
@@ -200,7 +201,7 @@ public final class SmssEditCopy {
 		}
 		ISecrets secretStore = SecretsFactory.getSecretConnector();
 		Map<String, String> secrets = secretsOf(engine, secretStore);
-		String fileText = PropertiesTextParser.decode(fileBytes);
+		String fileText = new String(fileBytes, StandardCharsets.UTF_8);
 
 		StringBuilder text = new StringBuilder(fileText);
 		if (!secrets.isEmpty()) {
@@ -209,7 +210,8 @@ public final class SmssEditCopy {
 			}
 			text.append(SECRET_SECTION_HEADER);
 			for (Map.Entry<String, String> secret : secrets.entrySet()) {
-				text.append('\n').append(PropertiesTextParser.format(secret.getKey(), secret.getValue()));
+				text.append('\n').append(secret.getKey()).append('\t')
+						.append(Utility.escapePropertyValue(secret.getValue()));
 			}
 		}
 		Set<String> lockedKeys = lockedKeysOf(engine);
@@ -339,15 +341,41 @@ public final class SmssEditCopy {
 			}
 		}
 
-		PropertiesTextEditor text = new PropertiesTextEditor(this.smss);
-		for (Change change : changesByKey.values()) {
-			if (change.remove()) {
-				text.remove(change.key());
-			} else {
-				text.set(change.key(), change.value());
+		String[] lines = PropertiesTextParser.lines(this.smss);
+		String[] replacements = new String[lines.length];
+		boolean[] dropped = new boolean[lines.length];
+		Set<String> keysInText = new HashSet<>();
+		for (PropertiesTextParser.Entry line : PropertiesTextParser.parse(this.smss)) {
+			Change change = changesByKey.get(line.key());
+			if (change == null) {
+				continue;
+			}
+			keysInText.add(line.key());
+			Arrays.fill(dropped, line.firstLine(), line.lastLine() + 1, true);
+			if (!change.remove()) {
+				String carriageReturn = lines[line.lastLine()].endsWith("\r") ? "\r" : "";
+				replacements[line.firstLine()] = PropertiesTextParser.format(change.key(), change.value())
+						+ carriageReturn;
 			}
 		}
-		return text.text();
+
+		List<String> newLines = new ArrayList<>();
+		for (int i = 0; i < lines.length; i++) {
+			if (replacements[i] != null) {
+				newLines.add(replacements[i]);
+			} else if (!dropped[i]) {
+				newLines.add(lines[i]);
+			}
+		}
+		String newLineEnding = lines[0].endsWith("\r") ? "\r" : "";
+		boolean endsWithLineBreak = !newLines.isEmpty() && newLines.get(newLines.size() - 1).isEmpty();
+		int insertAt = endsWithLineBreak ? newLines.size() - 1 : newLines.size();
+		for (Change change : changesByKey.values()) {
+			if (!change.remove() && !keysInText.contains(change.key())) {
+				newLines.add(insertAt++, PropertiesTextParser.format(change.key(), change.value()) + newLineEnding);
+			}
+		}
+		return String.join("\n", newLines);
 	}
 
 	/**

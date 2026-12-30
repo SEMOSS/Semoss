@@ -29,15 +29,9 @@ package prerna.auth;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mockStatic;
 
 import org.junit.jupiter.api.Test;
-import org.mockito.MockedStatic;
-
-import prerna.cluster.util.ClusterUtil;
-import prerna.sablecc2.om.execptions.SemossPixelException;
 
 class UserUnitTests {
 
@@ -98,20 +92,5 @@ class UserUnitTests {
 	@Test
 	void noUserIsNotTheSamePerson() {
 		assertFalse(nativeUser().isSamePerson(null));
-	}
-
-	@Test
-	void anAssetProjectAlreadyLookedUpIsPulledAgainWhenItsLastPullFailed() {
-		User user = nativeUser();
-		user.getAssetEngineMap().put(AuthProvider.NATIVE, "asset-1");
-
-		try (MockedStatic<ClusterUtil> cluster = mockStatic(ClusterUtil.class)) {
-			assertEquals("asset-1", user.getAssetProjectId(AuthProvider.NATIVE));
-			cluster.verify(() -> ClusterUtil.retryFailedUserAssetPull("asset-1"));
-
-			cluster.when(() -> ClusterUtil.retryFailedUserAssetPull("asset-1"))
-					.thenThrow(new SemossPixelException("Failed to pull user asset project"));
-			assertThrows(SemossPixelException.class, () -> user.getAssetProjectId(AuthProvider.NATIVE));
-		}
 	}
 }

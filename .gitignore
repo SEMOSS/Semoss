@@ -6,8 +6,6 @@ target/
 
 # Log file
 *.log
-# recorded logs that the unit tests read
-!test/resources/**/*.log
 
 # BlueJ files
 *.ctxt
@@ -75,11 +73,20 @@ social.properties
 /vector/**
 *.mv.db
 *.trace.db
-# The location database is added on each server, so it stays out of git
-/GeoIp2Artifacts/
-# The InsightCache folder must exist but ships empty, so only its .gitkeep is tracked
+# Don't track anything but CSV_Insights folder
 InsightCache/*
-!InsightCache/.gitkeep
+!InsightCache/CSV_Insights/
+# Don't track anything but the .gitkeep folder in CSV_Insights. This is redundant but having .gitkeep is helpful reminder not to delete this folder
+InsightCache/CSV_Insights/*
+!InsightCache/CSV_Insights/.gitkeep
+
+# test resources
+test/resources/RDF_MAP.prop
+
+# Mailpit binary lives next to the README (user-installed, see fixture readme)
+test/resources/mailpit/mailpit
+test/resources/mailpit/mailpit.exe
+test/resources/mailpit/mailpit.log
 
 # Python Virtual Environments 
 venv/*

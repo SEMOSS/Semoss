@@ -169,6 +169,106 @@ class MicrosoftTeamsMessageHelperUnitTests {
 				any(), isNull(), isNull(), isNull(), anyString(), anyString()));
 	}
 
+	private static final byte[] PNG = { (byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0 };
+	private static final byte[] JPG = { (byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0, 0, 0, 0 };
+	private static final byte[] GIF = { 'G', 'I', 'F', '8', '9', 'a', 0, 0 };
+	private static final byte[] WEBP = { 'R', 'I', 'F', 'F', 1, 2, 3, 4, 'W', 'E', 'B', 'P' };
+
+	private Map<String, Object> downloadPasted(Path folder, String fileName) throws Exception {
+		return MicrosoftTeamsMessageHelper.downloadAttachment("token", "19:a@thread.v2", null, null, "m1", null, "h1",
+				folder.toString(), fileName);
+	}
+
+	@Test
+	void aPastedImageWithNoExtensionGetsOneFromItsBytes(@TempDir Path folder) throws Exception {
+		servePastedContent(false, PNG);
+		Map<String, Object> result = downloadPasted(folder, "Pasted image 2026-12-15");
+		assertEquals("Pasted image 2026-12-15.png", result.get("name"));
+		assertEquals("Pasted image 2026-12-15.png", result.get("filePath"));
+		assertTrue(Files.exists(folder.resolve("Pasted image 2026-12-15.png")));
+		// nothing is left behind under a temporary or extensionless name
+		assertEquals(List.of("Pasted image 2026-12-15.png"), List.of(folder.toFile().list()));
+	}
+
+	@Test
+	void everyImageTypeIsRecognisedFromHowItsBytesStart(@TempDir Path folder) throws Exception {
+		servePastedContent(false, JPG);
+		assertEquals("a.jpg", downloadPasted(folder, "a").get("name"));
+		servePastedContent(false, GIF);
+		assertEquals("b.gif", downloadPasted(folder, "b").get("name"));
+		servePastedContent(false, WEBP);
+		assertEquals("c.webp", downloadPasted(folder, "c").get("name"));
+	}
+
+	@Test
+	void aDotInTheNameIsNotTakenForAnExtension(@TempDir Path folder) throws Exception {
+		servePastedContent(false, PNG);
+		assertEquals("Pasted image 10.30.png", downloadPasted(folder, "Pasted image 10.30").get("name"));
+	}
+
+	@Test
+	void anImageExtensionAlreadyThereIsKeptInAnyCase(@TempDir Path folder) throws Exception {
+		servePastedContent(false, PNG);
+		assertEquals("Shot.PNG", downloadPasted(folder, "Shot.PNG").get("name"));
+	}
+
+	@Test
+	void bytesThatAreNoImageKeepTheNameAsAsked(@TempDir Path folder) throws Exception {
+		servePastedContent(false);
+		assertEquals("notes", downloadPasted(folder, "notes").get("name"));
+	}
+
+	@Test
+	void aNameThatIsTakenIsNumberedAndTheFileThereIsKept(@TempDir Path folder) throws Exception {
+		Files.writeString(folder.resolve("photo.png"), "old");
+		servePastedContent(false, PNG);
+
+		assertEquals("photo (2).png", downloadPasted(folder, "photo").get("name"));
+		assertEquals("photo (3).png", downloadPasted(folder, "photo").get("name"));
+		assertEquals("old", Files.readString(folder.resolve("photo.png")));
+	}
+
+	@Test
+	void aFileTheSameNameAsKeptIsNotReplacedEither(@TempDir Path folder) throws Exception {
+		Files.writeString(folder.resolve("notes"), "old");
+		servePastedContent(false);
+
+		assertEquals("notes (2)", downloadPasted(folder, "notes").get("name"));
+		assertEquals("old", Files.readString(folder.resolve("notes")));
+	}
+
+	@Test
+	void emptyContentIsRefusedWithoutNamingItsId(@TempDir Path folder) {
+		servePastedContent(false, new byte[0]);
+
+		IllegalStateException refused = assertThrows(IllegalStateException.class,
+				() -> MicrosoftTeamsMessageHelper.downloadAttachment("token", "19:a@thread.v2", null, null, "m1", null,
+						"aWQ9LONGID123", folder.toString(), "pic"));
+		assertFalse(refused.getMessage().contains("aWQ9LONGID123"));
+		assertEquals("The pasted content is empty, so there is nothing to save.", refused.getMessage());
+		assertEquals(0, folder.toFile().list().length);
+	}
+
+	@Test
+	void aFailedDownloadKeepsItsStatusAndLosesTheAddress(@TempDir Path folder) {
+		servePastedContent(false);
+		http.when(() -> HttpHelperUtility.getRequestFileDownload(anyString(), any(), isNull(), isNull(), isNull(),
+				anyString(), anyString()))
+				.thenAnswer(call -> {
+					throw new prerna.security.HttpStatusException("GET request to " + call.getArgument(0)
+							+ " returned HTTP 500. Response body: boom", 500);
+				});
+
+		prerna.security.HttpStatusException failed = assertThrows(prerna.security.HttpStatusException.class,
+				() -> MicrosoftTeamsMessageHelper.downloadAttachment("token", "19:a@thread.v2", null, null, "m1", null,
+						"aWQ9LONGID123", folder.toString(), "pic"));
+		assertEquals(500, failed.getStatusCode());
+		assertTrue(failed.getMessage().contains("returned HTTP 500"));
+		assertFalse(failed.getMessage().contains("aWQ9LONGID123"));
+		assertFalse(failed.getMessage().contains("hostedContents"));
+		assertEquals(0, folder.toFile().list().length);
+	}
+
 	@Test
 	void readingAMessageListsThePastedImagesItShows() throws Exception {
 		servePastedContent(false);
@@ -196,6 +296,10 @@ class MicrosoftTeamsMessageHelperUnitTests {
 	// a message holding one pasted image, whose bytes run past the cap when oversized; Graph
 	// lists the image only under the message's own hostedContents
 	private void servePastedContent(boolean oversized) {
+		servePastedContent(oversized, "hello".getBytes(StandardCharsets.UTF_8));
+	}
+
+	private void servePastedContent(boolean oversized, byte[] bytes) {
 		http.when(() -> HttpHelperUtility.getRequest(anyString(), anyMap(), isNull(), isNull(), isNull()))
 				.thenAnswer(call -> call.<String>getArgument(0).endsWith("/hostedContents")
 						? GSON.toJson(Map.of("value", List.of(Map.of("id", "h1"))))
@@ -210,7 +314,7 @@ class MicrosoftTeamsMessageHelperUnitTests {
 				anyString(), anyString())).thenAnswer(call -> {
 					File file = new File(call.<String>getArgument(5), call.<String>getArgument(6));
 					try (RandomAccessFile out = new RandomAccessFile(file, "rw")) {
-						out.write("hello".getBytes(StandardCharsets.UTF_8));
+						out.write(bytes);
 						if (oversized) {
 							// sparse, so nothing that size is written
 							out.setLength(100L * 1024L * 1024L + 1);

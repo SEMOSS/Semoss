@@ -27,11 +27,17 @@
  *******************************************************************************/
 package prerna.io.connector.ms;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Element;
 import org.jsoup.nodes.Node;
@@ -44,6 +50,14 @@ import org.jsoup.nodes.TextNode;
 public final class MicrosoftMessageDisplay {
 
 	public static final int MAX_DISPLAY_CHARS = 128 * 1024;
+	/** The most pasted images listed for one message. */
+	public static final int MAX_HOSTED_IMAGES = 50;
+
+	private static final Logger classLogger = LogManager.getLogger(MicrosoftMessageDisplay.class);
+	// .../messages/<id>[/replies/<id>]/hostedContents/<id>/$value, as Teams writes it in a body
+	private static final Pattern HOSTED_IMAGE = Pattern.compile(
+			"/messages/([^/?#]+)(?:/replies/([^/?#]+))?/hostedContents/([^/?#]+)/(?:\\$|%24)value",
+			Pattern.CASE_INSENSITIVE);
 
 	private MicrosoftMessageDisplay() {
 	}
@@ -94,6 +108,71 @@ public final class MicrosoftMessageDisplay {
 		StringBuilder out = new StringBuilder();
 		append(root, out, false);
 		return out.toString().strip();
+	}
+
+	/**
+	 * The ids of the images pasted into a Teams message, read from its HTML body.
+	 *
+	 * <p>
+	 * A pasted image is hosted content, not an attachment: the body carries an
+	 * {@code <img>} that points at {@code .../messages/<id>/hostedContents/<id>/$value}.
+	 * Only an image that belongs to this very message is returned. A quoted or
+	 * forwarded one points at another message and could not be downloaded from this
+	 * one.
+	 * </p>
+	 *
+	 * @param message the message as Graph returned it
+	 * @return the decoded hosted content ids in the order they appear, without
+	 *         repeats and at most {@link #MAX_HOSTED_IMAGES}; empty when the body is
+	 *         not HTML, holds none, or cannot be read
+	 */
+	public static List<String> hostedImageIds(Map<String, Object> message) {
+		List<String> ids = new ArrayList<>();
+		try {
+			if (!(message.get("body") instanceof Map<?, ?> body)
+					|| !"html".equalsIgnoreCase(String.valueOf(body.get("contentType")))
+					|| !(body.get("content") instanceof String content) || !content.contains("hostedContents")) {
+				return ids;
+			}
+			String messageId = message.get("id") == null ? "" : message.get("id").toString();
+			String replyToId = message.get("replyToId") == null ? "" : message.get("replyToId").toString();
+			for (Element image : Jsoup.parse(content).select("img[src]")) {
+				Matcher address = HOSTED_IMAGE.matcher(image.attr("src"));
+				if (!address.find()) {
+					continue;
+				}
+				// a channel reply is addressed through the message it answers
+				boolean reply = address.group(2) != null;
+				String owner = decode(reply ? address.group(2) : address.group(1));
+				if (!owner.equals(messageId) || (reply && !replyToId.isEmpty() && !decode(address.group(1)).equals(replyToId))) {
+					continue;
+				}
+				String id = decode(address.group(3));
+				if (!id.isBlank() && !ids.contains(id)) {
+					ids.add(id);
+					if (ids.size() >= MAX_HOSTED_IMAGES) {
+						break;
+					}
+				}
+			}
+		} catch (RuntimeException e) {
+			// a body that cannot be read just has no images; it must never fail the listing
+			classLogger.warn("Could not read the pasted images of a Microsoft Teams message.", e);
+			ids.clear();
+		}
+		return ids;
+	}
+
+	/**
+	 * Percent-decodes one part of an address. A {@code +} stays a plus, because
+	 * these ids are base64 and it is part of them.
+	 */
+	private static String decode(String part) {
+		try {
+			return URLDecoder.decode(part.replace("+", "%2B"), StandardCharsets.UTF_8);
+		} catch (IllegalArgumentException e) {
+			return part;
+		}
 	}
 
 	private static void append(Node node, StringBuilder out, boolean pre) {

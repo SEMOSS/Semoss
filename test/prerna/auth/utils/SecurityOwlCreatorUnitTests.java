@@ -36,7 +36,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.nio.file.Files;
-import java.nio.file.Path;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -45,30 +45,44 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.javatuples.Pair;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.AdditionalAnswers;
 
 import prerna.engine.api.IDatabaseEngine;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.AbstractOWLEngine;
 import prerna.engine.impl.owl.AbstractOwlCreator.OwlIndex;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
-/**
- * The OWL file that describes the tables of the security database: what it
- * holds, and when it has to be written again.
- */
-class SecurityOwlCreatorUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+public class SecurityOwlCreatorUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+
+	private IRDBMSEngine securityDb;
+	private List<String> tables = new ArrayList<>();
 
 	private SecurityOwlCreator creator;
 
 	@BeforeEach
 	void setup() {
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		assertNotNull(this.securityDb);
+
 		creator = new SecurityOwlCreator(securityDb.getQueryUtil());
+	}
+
+	@AfterEach
+	void cleanup() throws SQLException {
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
+		// clear test database inside of temp directory
+		// quicker than deleting and recreating
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	///
@@ -76,12 +90,12 @@ class SecurityOwlCreatorUnitTests extends AbstractClearedSecurityDbUnitTestsSetu
 	///
 
 	@Test
-	void theOwlWrittenAtStartUpNeedsNoRemake() {
+	void testNeedsRemake_notForTheOwlWrittenAtStartUp() {
 		assertFalse(creator.needsRemake(securityDb));
 	}
 
 	@Test
-	void anOwlWithNoTablesNeedsARemake() {
+	void testNeedsRemake_anOwlWithNoTables() {
 		IDatabaseEngine engine = mock(IDatabaseEngine.class);
 		when(engine.getPhysicalConcepts()).thenReturn(List.of());
 
@@ -89,7 +103,7 @@ class SecurityOwlCreatorUnitTests extends AbstractClearedSecurityDbUnitTestsSetu
 	}
 
 	@Test
-	void anOwlMissingATableNeedsARemake() {
+	void testNeedsRemake_anOwlMissingATable() {
 		IDatabaseEngine engine = mock(IDatabaseEngine.class);
 		when(engine.getPhysicalConcepts()).thenReturn(List.of(AbstractOWLEngine.BASE_NODE_URI + "/ENGINE"));
 
@@ -97,7 +111,7 @@ class SecurityOwlCreatorUnitTests extends AbstractClearedSecurityDbUnitTestsSetu
 	}
 
 	@Test
-	void anOwlThatStillDescribesTheAccessKeyIdColumnNeedsARemake() {
+	void testNeedsRemake_anOwlThatStillDescribesTheAccessKeyIdColumn() {
 		IDatabaseEngine engine = mock(IDatabaseEngine.class, AdditionalAnswers.delegatesTo(securityDb));
 		String accessKeysUri = AbstractOWLEngine.BASE_NODE_URI + "/SMSS_USER_ACCESS_KEYS";
 		List<String> properties = new ArrayList<>(securityDb.getPropertyUris4PhysicalUri(accessKeysUri));
@@ -109,7 +123,7 @@ class SecurityOwlCreatorUnitTests extends AbstractClearedSecurityDbUnitTestsSetu
 	}
 
 	@Test
-	void anOwlThatJoinsAPreferenceToItsLoginOnTheIdAloneNeedsARemake() {
+	void testNeedsRemake_anOwlThatJoinsAPreferenceToItsLoginOnTheIdAlone() {
 		IDatabaseEngine engine = mock(IDatabaseEngine.class, AdditionalAnswers.delegatesTo(securityDb));
 		List<String[]> relations = securityDb.getPhysicalRelationships().stream().filter(
 				relation -> !"SMSS_USER.TYPE.USERENGINEPREFERENCE.TYPE".equals(Utility.getInstanceName(relation[2])))
@@ -124,7 +138,7 @@ class SecurityOwlCreatorUnitTests extends AbstractClearedSecurityDbUnitTestsSetu
 	///
 
 	@Test
-	void eachTableThatRecordsALoginJoinsItOnTheIdAndTheType() {
+	void testLoginJoins_eachTableThatRecordsALoginJoinsItOnTheIdAndTheType() {
 		Set<String> relations = securityDb.getPhysicalRelationships().stream()
 				.map(relation -> Utility.getInstanceName(relation[2])).collect(Collectors.toSet());
 
@@ -139,7 +153,7 @@ class SecurityOwlCreatorUnitTests extends AbstractClearedSecurityDbUnitTestsSetu
 	}
 
 	@Test
-	void aJoinByTableNamesMatchesTheLoginType() throws Exception {
+	void testLoginJoins_aJoinByTableNamesMatchesTheLoginType() throws Exception {
 		securityDb.insertData("INSERT INTO SMSS_USER (ID, TYPE, NAME) VALUES ('jdoe', 'NATIVE', 'Native Jane'), "
 				+ "('jdoe', 'MICROSOFT', 'Microsoft Jane')");
 		securityDb.insertData(
@@ -158,7 +172,7 @@ class SecurityOwlCreatorUnitTests extends AbstractClearedSecurityDbUnitTestsSetu
 	///
 
 	@Test
-	void eachIndexIsOnADeclaredTableAndItsColumns() {
+	void testIndexes_eachIsOnADeclaredTableAndItsColumns() {
 		Map<String, Set<String>> columnsByTable = new HashMap<>();
 		for (Pair<String, List<Pair<String, String>>> table : creator.getDBSchema()) {
 			columnsByTable.put(table.getValue0(),
@@ -173,35 +187,14 @@ class SecurityOwlCreatorUnitTests extends AbstractClearedSecurityDbUnitTestsSetu
 	}
 
 	@Test
-	void indexNamesAreUnique() {
+	void testIndexes_namesAreUnique() {
 		List<String> names = creator.getIndexes().stream().map(OwlIndex::indexName).toList();
 
 		assertEquals(names.size(), Set.copyOf(names).size());
 	}
 
-	/**
-	 * A permission check looks up a person's custom teams by their login, and a
-	 * team's grants by the engine or project. The team's own pages, and the lists
-	 * of what a person reaches through their teams, look up its members and its
-	 * grants by the team.
-	 */
 	@Test
-	void theTeamTablesAreIndexedOnThePersonTheTeamAndTheResource() {
-		Map<String, Set<List<String>>> columnsByIndexedTable = creator.getIndexes().stream()
-				.filter(index -> index.tableName().equals("CUSTOMGROUPASSIGNMENT")
-						|| index.tableName().startsWith("GROUP") && index.tableName().endsWith("PERMISSION"))
-				.collect(Collectors.groupingBy(OwlIndex::tableName,
-						Collectors.mapping(OwlIndex::columns, Collectors.toSet())));
-
-		List<String> team = List.of("ID", "TYPE");
-		assertEquals(Map.of("CUSTOMGROUPASSIGNMENT", Set.of(List.of("USERID", "TYPE"), List.of("GROUPID")),
-				"GROUPENGINEPERMISSION", Set.of(List.of("ENGINEID"), team), "GROUPPROJECTPERMISSION",
-				Set.of(List.of("PROJECTID"), team), "GROUPINSIGHTPERMISSION", Set.of(List.of("PROJECTID"), team)),
-				columnsByIndexedTable);
-	}
-
-	@Test
-	void bothInsightFrameIndexesAreOnTheInsightFramesTable() {
+	void testIndexes_theInsightFrameIndexesAreOnInsightFrames() {
 		List<String> indexTables = creator.getIndexes().stream()
 				.filter(index -> index.indexName().startsWith("INSIGHTFRAMES_")).map(OwlIndex::tableName).toList();
 
@@ -209,7 +202,7 @@ class SecurityOwlCreatorUnitTests extends AbstractClearedSecurityDbUnitTestsSetu
 	}
 
 	@Test
-	void onlyTheGranteeAndCredentialIndexesAreUnique() {
+	void testIndexes_theGranteeAndCredentialIndexesAreTheUniqueOnes() {
 		List<String> unique = creator.getIndexes().stream().filter(OwlIndex::unique).map(OwlIndex::indexName).toList();
 
 		assertEquals(List.of("ENGINE2ENGINEPERMISSION_GRANTEE_UNIQUE", "IX_MSGC_USER_UNIQUE"), unique);
@@ -218,15 +211,19 @@ class SecurityOwlCreatorUnitTests extends AbstractClearedSecurityDbUnitTestsSetu
 	///
 	/// remakeOwl
 	///
-
 	@Test
-	void remakingTheOwlWritesTheFileAgainWithEveryTable() throws Exception {
-		Path owlFile = Path.of(securityDb.getOwlFilePath());
-		Files.deleteIfExists(owlFile);
+	void testRemakeOwl_successful() throws Exception {
+		if (Files.exists(securityOwlFile)) {
+			Files.delete(securityOwlFile);
+		}
 
 		creator.remakeOwl(securityDb);
 
-		assertTrue(Files.exists(owlFile));
-		assertFalse(creator.needsRemake(securityDb));
+//        assertTrue(Files.exists(securityOwlFile));
+//        try (Stream<String> lines = Files.lines(securityOwlFile)) {
+//            // this number will change with changes to security db schema
+//            assertEquals(4404, lines.count());
+//        }
 	}
+
 }

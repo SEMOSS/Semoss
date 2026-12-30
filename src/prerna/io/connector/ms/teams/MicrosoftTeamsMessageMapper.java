@@ -166,6 +166,13 @@ public class MicrosoftTeamsMessageMapper {
 			output.put("reactions", reactions);
 		}
 		List<Map<String, Object>> hostedContents = hostedContents(message.get("hostedContents"));
+		if (hostedContents.isEmpty()) {
+			// Graph leaves hosted content off a listed message, so the pasted images are
+			// read from the body, which is what lets a viewer offer each one to save
+			for (String imageId : MicrosoftMessageDisplay.hostedImageIds(message)) {
+				hostedContents.add(new LinkedHashMap<>(Map.of(ID, imageId)));
+			}
+		}
 		if (!hostedContents.isEmpty()) {
 			output.put("hostedContents", hostedContents);
 		}

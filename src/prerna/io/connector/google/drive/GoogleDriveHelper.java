@@ -75,9 +75,7 @@ public class GoogleDriveHelper {
 	 *
 	 * @param accessToken OAuth access token for the Google user
 	 * @param fileName    target file name to assign in Google Drive
-	 * @param filePath    path of the file on the server. A path a caller sent is
-	 *                    resolved inside the insight folder before it is passed
-	 *                    here
+	 * @param filePath    local file path to upload
 	 * @return map containing upload result metadata, including {@code id} and
 	 *         {@code success}
 	 * @throws IllegalArgumentException if required inputs are missing or invalid
@@ -192,9 +190,7 @@ public class GoogleDriveHelper {
 	 *
 	 * @param accessToken OAuth access token for the Google user
 	 * @param fileId      Google Drive file ID
-	 * @param path        path on the server of the file to write, or of the folder
-	 *                    to write it in. A path a caller sent is resolved inside
-	 *                    the insight folder before it is passed here
+	 * @param path        local file path or destination directory
 	 * @param fileName    optional file name to use when {@code path} is a directory
 	 * @throws IllegalArgumentException if required inputs are missing or invalid
 	 * @throws IllegalStateException    if directory creation fails or downloaded

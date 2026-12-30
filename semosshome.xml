@@ -102,7 +102,7 @@
 			<directory>InsightCache</directory>
 			<outputDirectory>InsightCache</outputDirectory>
 			<includes>
-				<include>.gitkeep</include>
+				<include>CSV_Insights/</include>
 			</includes>
 		</fileSet>
 		<fileSet>
@@ -112,6 +112,10 @@
 		<fileSet>
 			<directory>rpa</directory>
 			<outputDirectory>rpa</outputDirectory>
+		</fileSet>
+		<fileSet>
+			<directory>GeoIp2Artifacts</directory>
+			<outputDirectory>GeoIp2Artifacts</outputDirectory>
 		</fileSet>
 		<fileSet>
 			<directory>emailTemplates</directory>

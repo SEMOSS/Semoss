@@ -50,7 +50,6 @@ import prerna.collaboration.CollaborationAgentTools;
 import prerna.collaboration.CollaborationPrompts;
 import prerna.collaboration.CollaborationRunMode;
 import prerna.collaboration.CollaborationUtils;
-import prerna.collaboration.CollaborationSkillShelf;
 import prerna.collaboration.CollaborationWikiUtils;
 import prerna.collaboration.WorkExecutiveEmailRoutine;
 import prerna.collaboration.WorkRoutinePreferences;
@@ -82,7 +81,6 @@ import prerna.reactor.agent.exceptions.AgentMaxTurnsException;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.agent.run.AgentRunActionStore;
 import prerna.reactor.agent.run.AgentRunConversation;
-import prerna.reactor.agent.run.AgentRunSteering;
 import prerna.reactor.agent.run.ChildRunCompletionService;
 import prerna.reactor.agent.run.DeferredAgentTools;
 import prerna.reactor.agent.run.HumanDelegationService;
@@ -291,8 +289,7 @@ public class SemossAgentHarness implements IAgentHarness {
 		// Microsoft 365 tools for every agent in a collaboration room, but a guest
 		if (!guest && CollaborationAgentTools.appliesTo(ctx.getRoom()) && !agentConfig.hasPptxWorkflow()) {
 			subAgentTools.addAll(CollaborationAgentTools.definitions(ctx.getRoom(), ctx.getInsight().getUser(),
-					ctx.getSpawnDepth() == AgentRunContext.ROOT_SPAWN_DEPTH,
-					CollaborationUtils.isMainTwinChat(ctx.getRoom(), agentConfig.getWorkspaceId())));
+					ctx.getSpawnDepth() == AgentRunContext.ROOT_SPAWN_DEPTH));
 		}
 		// Each change to a twin's shared files needs
 		// the owner's approval in their own chat.
@@ -361,7 +358,7 @@ public class SemossAgentHarness implements IAgentHarness {
 		// a toolbox replaces the built-in tools: LoadSkill is a built-in
 		// tool, and that toolbox brings its own way to find skills.
 		String availableSkillsBlock = emailReview || PlatformAgentTools.defaultToolsReplaced() ? ""
-				: buildAvailableSkillsPromptBlock(ctx, room, agentConfig.getWorkingDir());
+				: buildAvailableSkillsPromptBlock(agentConfig.getWorkingDir());
 		if (!availableSkillsBlock.isEmpty()) {
 			composed.append("\n\n").append(availableSkillsBlock);
 		}
@@ -417,8 +414,7 @@ public class SemossAgentHarness implements IAgentHarness {
 				composed.append("\n\n").append(ownerBlock);
 			}
 			// The owner's memories; null when their memory is off
-			String memoryBlock = BrainMemoryRecall.promptBlock(ctx.getInsight().getUser(), room,
-					BrainMemoryRecall.subject(room, ctx.getUserText()));
+			String memoryBlock = BrainMemoryRecall.promptBlock(ctx.getInsight().getUser(), room);
 			if (memoryBlock != null) {
 				composed.append("\n\n").append(memoryBlock);
 			}
@@ -426,7 +422,7 @@ public class SemossAgentHarness implements IAgentHarness {
 			// its index
 			if (memoryBlock != null || !CollaborationUtils.brainEnabled()) {
 				String wikiBlock = CollaborationWikiUtils.promptBlock(ctx.getInsight().getUser(),
-						CollaborationRunMode.isRoutine(room), BrainMemoryRecall.subject(room, ctx.getUserText()));
+						CollaborationRunMode.isRoutine(room));
 				if (wikiBlock != null && !wikiBlock.isBlank()) {
 					composed.append("\n\n").append(wikiBlock);
 				}
@@ -472,11 +468,6 @@ public class SemossAgentHarness implements IAgentHarness {
 		// Start the progress record (restored on a resume), read the system prompt once
 		// for the run, and start or restore the run's PPTX workflow
 		state.initializeProgress(ctx);
-		// A routine's unattended run reads no messages as it works, and its progress
-		// says so from the start
-		if (CollaborationRunMode.isRoutine(room)) {
-			state.progress().queue(false, 0);
-		}
 		try {
 			// Every model call of the run sends this system prompt
 			String systemPrompt = state.systemPrompt();
@@ -515,8 +506,6 @@ public class SemossAgentHarness implements IAgentHarness {
 					if (agentConfig.getFinishingTurns() > 0 && state.getIterations() >= ctx.getMaxTurns()) {
 						resumeParams.put("tool_choice", "none");
 					}
-					// What the person sent while the run was paused, when this call can read it
-					AgentRunSteering waiting = waitingMessages(ctx, state);
 					// Close the stream's open text and reasoning items, so this call's output gets
 					// its own
 					AgentRunStreamService.get().beginModelCall(ctx.getRunId());
@@ -525,13 +514,9 @@ public class SemossAgentHarness implements IAgentHarness {
 					// run's progress
 					state.progress().beginModel();
 					try {
-						resumeModelResponse = waiting == null
-								? room.continueAfterToolExecutionResultsWithRuntimeContext(resumeParams,
-										last.getParentMessageId(), ctx.getModelEngine(), ctx.getInsight(), systemPrompt,
-										state.runtimeContext())
-								: room.continueAfterToolExecutionResultsWithUserMessages(resumeParams,
-										last.getParentMessageId(), ctx.getModelEngine(), ctx.getInsight(), systemPrompt,
-										waiting);
+						resumeModelResponse = room.continueAfterToolExecutionResultsWithRuntimeContext(resumeParams,
+								last.getParentMessageId(), ctx.getModelEngine(), ctx.getInsight(), systemPrompt,
+								state.runtimeContext());
 					} finally {
 						state.progress().endModel();
 					}
@@ -1178,32 +1163,6 @@ public class SemossAgentHarness implements IAgentHarness {
 			total += tokens > 0 ? tokens : MessageUtils.toJson(message).length() / 4;
 		}
 		return (int) Math.min(Integer.MAX_VALUE, total);
-	}
-
-	/**
-	 * Looks, before a model call that follows tool results, for what the person
-	 * sent to the run's room while the run worked: the one point where the run can
-	 * read it, after its tools and before the model is asked again. The run's
-	 * progress then says how many messages wait and whether the run reads them as
-	 * it works.
-	 *
-	 * @param ctx   the run
-	 * @param state the run's loop state
-	 * @return the waiting messages when this call can read one of them; null when
-	 *         none waits, or they wait for the run to end
-	 */
-	static AgentRunSteering waitingMessages(AgentRunContext ctx, AgentLoopState state) {
-		// A routine's unattended run takes no messages, and neither does a PPTX
-		// workflow, whose steps the harness drives
-		boolean steerable = !CollaborationRunMode.isRoutine(ctx.getRoom()) && state.pptxWorkflow() == null;
-		AgentRunSteering waiting = AgentRunSteering.look(ctx.getRunId(), ctx.getRoom().getId(), ctx.getInsight(),
-				state.progress()::steersRead);
-		state.progress().queue(steerable, waiting == null ? 0 : waiting.count());
-		// With no tool round left the model can only answer, so what waits runs next,
-		// with rounds of its own
-		return waiting != null && waiting.hasSteer() && steerable && state.getIterations() < ctx.getMaxTurns()
-				? waiting
-				: null;
 	}
 
 	/**
@@ -2044,17 +2003,10 @@ public class SemossAgentHarness implements IAgentHarness {
 	 * {@link SemossHarnessPrompts#SYSTEM_PROMPT}, which is deliberately
 	 * domain-neutral and names no tools, and it ships only when at least one skill
 	 * is present.
-	 *
-	 * <p>
-	 * A Collaboration chat lists the owner's own skills only as far as they fit
-	 * ({@link CollaborationSkillShelf}); the block then says how many more there are
-	 * and how to find them.
 	 */
-	private static String buildAvailableSkillsPromptBlock(AgentRunContext ctx, Room room, String workingDir) {
+	private static String buildAvailableSkillsPromptBlock(String workingDir) {
 		// The same discovery the ListSkill tool uses
-		List<DiscoveredSkill> all = SkillScanner.scan(workingDir);
-		List<DiscoveredSkill> skills = CollaborationSkillShelf.shown(ctx.getInsight().getUser(), room,
-				ctx.getUserText(), all);
+		List<DiscoveredSkill> skills = SkillScanner.scan(workingDir);
 		logger.info("SemossAgentHarness: discovered {} skill(s) for available_skills block workingDir={}",
 				skills.size(), workingDir);
 		// No skills: no block
@@ -2086,13 +2038,9 @@ public class SemossAgentHarness implements IAgentHarness {
 				and follow what it says before writing anything. A description is all you get \
 				here; the actual patterns, parameters, and output shapes are only in the body. \
 				Loading a skill that turns out not to apply costs one tool call, so load it \
-				when unsure rather than guessing. \
+				when unsure rather than guessing. This list is already complete -- you do not \
+				need ListSkill to discover these.\
 				""");
-		int hidden = all.size() - skills.size();
-		sb.append(hidden == 0 ? "This list is already complete -- you do not need ListSkill to discover these."
-				: hidden + " more of the owner's skills are not listed here. When none above covers a recurring kind of "
-						+ "work, such as a report, write-up, or review, call ListSkill(query=\"<the kind of work>\") "
-						+ "before you start.");
 		return sb.toString();
 	}
 

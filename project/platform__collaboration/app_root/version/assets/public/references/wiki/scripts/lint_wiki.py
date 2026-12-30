@@ -38,11 +38,10 @@ PAGE_TYPES = (
 )
 DEFAULT_FOLDERS = {"concepts", "analyses", "references", "_archive"}
 TEMPLATE_LINE_CAPS = {"workstream": 150, "reference": 150, "decision": 120, "analysis": 200, "note": 150}
+DEFAULT_MAX_ACTIVE_PAGES = 40
 COLD_PAGE_DAYS = 90
 CUSTOM_TEMPLATE_LINE = re.compile(r"^\s*-\s*`([a-z0-9][a-z0-9-]*)`\s*(?:\(([^)]*)\))?\s*:\s*(.+?)\s*$")
 SCHEMA_CAP_LINE = re.compile(r"Active page cap\s*:\s*(\d+)", re.IGNORECASE)
-# Written into every schema.md while 40 was the default, so it is not a limit the owner chose.
-OLD_DEFAULT_CAP_LINE = "- Active page cap: 40 compiled pages."
 SCALAR_TIMESTAMP = re.compile(r"^(generated|updated)[ \t]*:[ \t]*(\S.*?)[ \t]*$", re.M)
 INLINE_SOURCES = re.compile(r"^sources[ \t]*:[ \t]*(\S.*?)[ \t]*$", re.M)
 SHA256 = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -64,10 +63,10 @@ def _parse_schema_overrides(root: Path) -> tuple[dict[str, tuple[str, int]], int
         return {}, None
     custom: dict[str, tuple[str, int]] = {}
     cap_override: int | None = None
-    m_cap = SCHEMA_CAP_LINE.search(text.replace(OLD_DEFAULT_CAP_LINE, ""))
+    m_cap = SCHEMA_CAP_LINE.search(text)
     if m_cap:
         try:
-            cap_override = max(5, int(m_cap.group(1)))
+            cap_override = max(5, min(200, int(m_cap.group(1))))
         except ValueError:
             cap_override = None
     in_custom = False
@@ -98,7 +97,7 @@ def _parse_schema_overrides(root: Path) -> tuple[dict[str, tuple[str, int]], int
     return custom, cap_override
 
 
-def _max_active_pages(schema_cap: int | None = None) -> int | None:
+def _max_active_pages(schema_cap: int | None = None) -> int:
     if schema_cap is not None:
         return schema_cap
     raw = os.environ.get("COLLAB_WIKI_MAX_PAGES", "").strip()
@@ -107,7 +106,7 @@ def _max_active_pages(schema_cap: int | None = None) -> int | None:
             return max(5, int(raw))
         except ValueError:
             pass
-    return None
+    return DEFAULT_MAX_ACTIVE_PAGES
 
 
 def _title_tokens(text: str) -> set[str]:
@@ -466,7 +465,7 @@ def lint(root: Path) -> list[Issue]:
         and not doc.rel.startswith(ARCHIVE_PREFIX)
     ]
     cap = _max_active_pages(schema_cap)
-    if cap is not None and len(active_concepts) > cap:
+    if len(active_concepts) > cap:
         issues.append(
             Issue(
                 "ERROR",
@@ -474,7 +473,7 @@ def lint(root: Path) -> list[Issue]:
                 f"active page count ({len(active_concepts)}) exceeds cap ({cap}); archive or merge stale pages",
             )
         )
-    elif cap is not None and len(active_concepts) >= int(cap * 0.8):
+    elif len(active_concepts) >= int(cap * 0.8):
         issues.append(
             Issue(
                 "WARNING",
@@ -492,7 +491,7 @@ def lint(root: Path) -> list[Issue]:
                 Issue(
                     "WARNING",
                     doc.rel,
-                    f"page has {line_count} lines (aim for {line_cap} in a {kind or 'page'}); compact it or split it if it covers two subjects",
+                    f"page has {line_count} lines (recommended cap for {kind or 'page'} is {line_cap}); compact sections",
                 )
             )
 

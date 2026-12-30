@@ -28,16 +28,13 @@
 package prerna.query.parsers;
 
 import org.apache.jena.rdf.model.impl.Util;
-import org.eclipse.rdf4j.model.datatypes.XMLDatatypeUtil;
+import org.openrdf.model.datatypes.XMLDatatypeUtil;
 
 /**
  * Reads the values of RDF literals into Java values.
  */
 public final class RdfLiteralParser {
 
-	/**
-	 * Not used, because every method is static.
-	 */
 	private RdfLiteralParser() {
 
 	}
@@ -63,8 +60,6 @@ public final class RdfLiteralParser {
 	 * @return the value of the literal
 	 */
 	public static Object getJenaValue(org.apache.jena.rdf.model.Literal literal) {
-		// Jena gives a Java value for a literal with a datatype, such as xsd:integer or
-		// xsd:boolean
 		Object value = literal.getValue();
 		if (value instanceof Number number) {
 			return number.doubleValue();
@@ -73,8 +68,6 @@ public final class RdfLiteralParser {
 			return bool;
 		}
 		String text = literal.getString();
-		// a plain literal is only a text, with or without a language, so the text is
-		// checked for a number or a boolean
 		if (Util.isSimpleString(literal) || Util.isLangString(literal)) {
 			if (readsAsDouble(text)) {
 				return Double.parseDouble(text);
