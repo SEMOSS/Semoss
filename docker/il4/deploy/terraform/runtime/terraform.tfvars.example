@@ -30,6 +30,8 @@ allowed_client_cidrs = ["10.20.0.0/16"]
 # private_route_table_ids = ["rtb-0123456789abcdef0"]
 # --- Or the VPC already has endpoints / a NAT: just limit egress to the VPC -------
 # task_egress_https_cidrs = ["10.20.0.0/16"]
+# With no NAT, also allow the S3 gateway endpoint (image layers): the prefix list com.amazonaws.<region>.s3
+# task_egress_prefix_list_ids = ["pl-0123456789abcdef0"]
 
 # --- Optional ---------------------------------------------------------------------
 # nlb_internal        = true                 # false = internet-facing; then set nlb_subnet_ids to public subnets
