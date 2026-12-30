@@ -43,7 +43,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
-import prerna.auth.utils.SecurityCatalogDependencyUtils;
+import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityModelMetadataUtils;
 import prerna.engine.api.IEngine;
@@ -58,9 +58,9 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.usertracking.AuditTargetType;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.Constants;
+import prerna.util.DIHelper;
 import prerna.util.EngineSyncUtility;
 import prerna.util.EngineUtility;
-import prerna.util.InternalUtility;
 import prerna.util.Utility;
 import prerna.util.ZipUtils;
 
@@ -85,10 +85,13 @@ public class ExportEngineReactor extends AbstractReactor {
 
 		// security
 		User user = this.insight.getUser();
-		boolean isOwner = SecurityEngineUtils.userIsOwner(user, engineId);
-		if (!isOwner) {
-			throw new IllegalArgumentException("Engine " + engineId
-					+ " does not exist or user does not have permissions to engine. User must be the owner to perform this function.");
+		boolean isAdmin = SecurityAdminUtils.userIsAdmin(user);
+		if (!isAdmin) {
+			boolean isOwner = SecurityEngineUtils.userIsOwner(user, engineId);
+			if (!isOwner) {
+				throw new IllegalArgumentException("Engine " + engineId
+						+ " does not exist or user does not have permissions to engine. User must be the owner to perform this function.");
+			}
 		}
 
 		IEngine engine = Utility.getEngine(engineId);
@@ -109,7 +112,7 @@ public class ExportEngineReactor extends AbstractReactor {
 		try {
 			if (lock != null) {
 				logger.info("Stopping the engine... ");
-				InternalUtility.removeLoadedEngine(engineId);
+				DIHelper.getInstance().removeEngineProperty(engineId);
 				try {
 					engine.close();
 					closed = true;
@@ -128,8 +131,7 @@ public class ExportEngineReactor extends AbstractReactor {
 			}
 			// the current metadata files are left out, since they are written again below
 			List<String> ignoreFiles = Arrays.asList(engineNameAndId + "/" + engineName + IEngine.METADATA_FILE_SUFFIX,
-					engineNameAndId + "/" + engineName + IEngine.MODEL_METADATA_FILE_SUFFIX,
-					engineNameAndId + "/" + engineName + IEngine.DEPENDENCIES_FILE_SUFFIX);
+					engineNameAndId + "/" + engineName + IEngine.MODEL_METADATA_FILE_SUFFIX);
 
 			// closing the archive writes its directory, so a close that fails fails the
 			// export instead of handing out a broken zip
@@ -140,13 +142,6 @@ public class ExportEngineReactor extends AbstractReactor {
 				ZipUtils.zipObjectToFile(zos, engineNameAndId,
 						outputDir + "/" + engineName + IEngine.METADATA_FILE_SUFFIX, engineMeta);
 				logger.info("Done zipping engine metadata...");
-
-				logger.info("Grabbing engine dependencies to write to temporary file to zip...");
-				List<Map<String, Object>> engineDependencies = SecurityCatalogDependencyUtils
-						.getDependencyDetails(engineId);
-				ZipUtils.zipObjectToFile(zos, engineNameAndId,
-						outputDir + "/" + engineName + IEngine.DEPENDENCIES_FILE_SUFFIX, engineDependencies);
-				logger.info("Done zipping engine dependencies...");
 
 				// zip up the model metadata so the MODELMETADATA values travel with the engine
 				if (IEngine.CATALOG_TYPE.MODEL == engine.getCatalogType()) {

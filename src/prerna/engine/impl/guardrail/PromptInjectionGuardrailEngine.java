@@ -33,6 +33,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -41,16 +42,16 @@ import com.google.gson.Gson;
 
 import prerna.ds.py.PyUtils;
 import prerna.engine.api.GuardrailTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.function.FunctionParameter;
+import prerna.engine.impl.model.AbstractPythonModelEngine;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.nounmeta.GuardrailNounMetadata;
 
 public class PromptInjectionGuardrailEngine extends AbstractPythonGuardrailReactorFunctionEngine {
 
-	private static final Logger classLogger = LogManager.getLogger(PromptInjectionGuardrailEngine.class);
+	private static final Logger classLogger = LogManager.getLogger(AbstractPythonModelEngine.class);
 
 	private static final String MODEL_NAME_KEY = "MODEL_NAME";
 	private static final String LABEL_DECISION_MAP_KEY = "LABEL_DECISION_MAP";
@@ -80,8 +81,8 @@ public class PromptInjectionGuardrailEngine extends AbstractPythonGuardrailReact
 	}
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		this.modelName = this.smssProp.getProperty(MODEL_NAME_KEY);
 		if (this.modelName == null || (this.modelName = this.modelName.trim()).isEmpty()) {
@@ -97,8 +98,8 @@ public class PromptInjectionGuardrailEngine extends AbstractPythonGuardrailReact
 			try {
 				this.defaultThreshold = Double.parseDouble(defaultThresholdStr);
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid default threshold value '{}'. Using the default of {}", defaultThresholdStr,
-						this.defaultThreshold, e);
+				classLogger.warn("Invalid default threshold value " + defaultThresholdStr
+						+ ". Revert to default value of " + this.defaultThreshold, e);
 			}
 		}
 
@@ -107,8 +108,8 @@ public class PromptInjectionGuardrailEngine extends AbstractPythonGuardrailReact
 			try {
 				this.defaultMaxLength = Integer.parseInt(defaultMaxLengthStr);
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid default maxLength value '{}'. Using the default of {}", defaultMaxLengthStr,
-						this.defaultMaxLength, e);
+				classLogger.warn("Invalid default maxLength value " + defaultMaxLengthStr
+						+ ". Revert to default value of " + this.defaultMaxLength, e);
 			}
 		}
 
@@ -121,9 +122,9 @@ public class PromptInjectionGuardrailEngine extends AbstractPythonGuardrailReact
 		if (trustRemoteCodeStr != null && !(trustRemoteCodeStr = trustRemoteCodeStr.trim()).isEmpty()) {
 			this.trustRemoteCode = Boolean.parseBoolean(trustRemoteCodeStr);
 			if (this.trustRemoteCode) {
-				classLogger.warn(
-						"Prompt injection guardrail engine {} is configured with TRUST_REMOTE_CODE=true. This executes model repository code at load time.",
-						SmssUtilities.getUniqueName(this.engineName, this.engineId));
+				classLogger.warn("Prompt injection guardrail engine "
+						+ SmssUtilities.getUniqueName(this.engineName, this.engineId)
+						+ " is configured with TRUST_REMOTE_CODE=true. This executes model repository code at load time.");
 			}
 		}
 
@@ -170,8 +171,7 @@ public class PromptInjectionGuardrailEngine extends AbstractPythonGuardrailReact
 
 		String script = "classifier.classify(" + PyUtils.determineStringType(prompt) + ", max_length="
 				+ PyUtils.determineStringType(maxLength) + ")";
-		Map<String, Object> predictions = (Map<String, Object>) pyTranslator.runDirectPyNoCancelTrace(null,
-				this.timeout, this.timeoutMessage, script);
+		Map<String, Object> predictions = (Map<String, Object>) pyTranslator.runDirectPyNoCancelTrace(script);
 
 		Map<String, Double> scoresByLabel = extractScoresByLabel(predictions);
 		DecisionResult decision = evaluate(scoresByLabel, this.labelDecisionMap, threshold, this.defaultDecision);
@@ -332,7 +332,7 @@ public class PromptInjectionGuardrailEngine extends AbstractPythonGuardrailReact
 
 				This guardrail runs a local Hugging Face text-classification model and evaluates its label scores using `LABEL_DECISION_MAP`. A label mapped to `BLOCK` fails when its score is at or above the threshold.
 
-				`MODEL_NAME` (the Hugging Face repository of the classifier to load) and `LABEL_DECISION_MAP` are required in the guardrail SMSS. Match the map keys to the exact labels produced by that model, for example `{"SAFE":"PASS","INJECTION":"BLOCK"}`. `DEFAULT_DECISION` (`BLOCK` or `PASS`) is used for unmapped or missing labels and defaults to `BLOCK`. Optional settings include `DEFAULT_THRESHOLD`, `DEFAULT_MAX_LENGTH`, `DEVICE`, `USE_CUDA`, and `TRUST_REMOTE_CODE`. Enable remote code only for a model repository you trust.
+				`MODEL_NAME` and `LABEL_DECISION_MAP` are required in the guardrail SMSS. Match the map keys to the exact labels produced by that model, for example `{"SAFE":"PASS","INJECTION":"BLOCK"}`. `DEFAULT_DECISION` (`BLOCK` or `PASS`) is used for unmapped or missing labels and defaults to `BLOCK`. Optional settings include `DEFAULT_THRESHOLD`, `DEFAULT_MAX_LENGTH`, `DEVICE`, `USE_CUDA`, and `TRUST_REMOTE_CODE`. Enable remote code only for a model repository you trust.
 
 				## Example: block injection attempts before model inference
 

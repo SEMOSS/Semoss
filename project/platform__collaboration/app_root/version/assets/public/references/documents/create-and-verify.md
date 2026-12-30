@@ -2,21 +2,13 @@
 
 ## Establish the deliverable
 
-Default format: a document meant for a person to read (report, summary, memo, brief,
-analysis write-up) is a Word `.docx`, not Markdown. Use Markdown only when the owner
-asks for it, when they have stated a format preference (in this request, the room, or
-their saved memory), or for the owner's wiki, notes, and internal working files.
-Spreadsheets are `.xlsx` and presentations `.pptx`.
-
 Use the requested audience, format, scope, filename, and source material. For ordinary
 layout choices, choose a readable design and continue. Ask only for a missing decision
 that changes the substance or prevents useful work. Preserve a supplied template and
 the owner's existing edits. Separate factual source content from analysis and proposals.
 
-Load the separate `python` skill for execution and package guidance. For Word work
-load `docx`, for Excel work load `xlsx`, and for presentation work load `pptx` when
-available. These skills cover native editing and format-specific verification.
-Use an installed format-appropriate library:
+Load the separate `python` skill for execution and package guidance. For presentation
+work, load `pptx` when it is available. Use an installed format-appropriate library:
 for example `python-docx` for Word, `openpyxl` for Excel, and an available PDF writer
 or conversion tool for PDF.
 Check availability rather than assuming a package, renderer, or converter is enabled.

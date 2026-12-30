@@ -61,11 +61,6 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 		// @formatter:off
 
 		// --- Owner and sources ---
-		// The owner's link to Microsoft 365. A data reset (BrainResetUtils) keeps these two tables,
-		// BRAIN_OWN_MAIL and BRAIN_PERSONA, and deletes the owner's rows in every other table.
-		// one row per owner: the Microsoft 365 mailbox their Brain reads (MS_USER_ID, MS_UPN),
-		// saved by each mail import. A Graph new-mail notification and the scheduled sync find the
-		// owner by MS_USER_ID, and the routines check it before they run
 		addTable("COLLAB_OWNER", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("MS_USER_ID", VARCHAR_255),
@@ -76,10 +71,6 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("ORG_DOMAINS_JSON", CLOB_DATATYPE_NAME),
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// one row per owner and source (email, calendar, teams). ENABLED is the owner's consent to
-		// read it: while it is off, the rules gate drops that source's messages without recording
-		// them. LAST_EVENT_AT is the last good read, and LAST_ERROR and REAUTH_NEEDED the last
-		// failure, so the owner sees each source as connected, needs_permission or off
 		addTable("SOURCE_CONNECTION", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("SOURCE", VARCHAR_50),
@@ -91,10 +82,7 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
 
-		// one row per background job of an owner's (KIND import, sync, classify, style, topic_map,
-		// topic_match, topic_resort or topic_watch): its step, progress, counts and outcome, so the
-		// page can poll it (CollaborationJobUtils). One job of a kind runs per owner at a time, and
-		// a row a server restart left running reads as failed
+		// background work (onboarding import, classify) so the page can poll and a restart is visible
 		addTable("COLLAB_JOB", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("JOB_ID", VARCHAR_50),
@@ -108,16 +96,10 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("STARTED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("FINISHED_AT", TIMESTAMP_DATATYPE_NAME)));
 
-		// Routines: one table per routine kind (WorkRoutine.Kind), all with the same columns. A row
-		// is one owner's routine: their settings (SETTINGS_JSON), whether they opted in (ENABLED),
-		// and its latest run (RUN_STATUS, STARTED_AT, FINISHED_AT, SUMMARY, ERROR, ERROR_CAUSE),
-		// with RUN_ID naming the Automation run in the scheduler database and ROOM_ID its room.
-		// LAST_DATE is the owner's local date of the latest run. Each row has its own scheduler
-		// job. System routines hold one row per owner. Custom routines also use ROUTINE_ID.
-		// Retired tables stay in the schema so Reset My Data still clears earlier results.
-		for (String routine : List.of("WORK_INBOX_ROUTINE", "WORK_EXECUTIVE_EMAIL_ROUTINE",
-				"WORK_AGENDA_ROUTINE", "WORK_EXPENSE_ROUTINE",
-				"WORK_EVENT_PLANNING_ROUTINE", "WORK_WIKI_ROUTINE", "WORK_CUSTOM_ROUTINE")) {
+		// one table per routine kind (WorkRoutine.Kind), same columns
+		// WORK_CUSTOM_ROUTINE holds many per owner, told apart by ROUTINE_ID (null in the others)
+		for (String routine : List.of("WORK_INBOX_ROUTINE", "WORK_AGENDA_ROUTINE", "WORK_EXPENSE_ROUTINE",
+				"WORK_EVENT_PLANNING_ROUTINE", "WORK_CUSTOM_ROUTINE")) {
 			addTable(routine, Arrays.asList(
 					OWNER_ID, OWNER_TYPE,
 					Pair.with("ROUTINE_ID", VARCHAR_50),
@@ -135,28 +117,8 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 					Pair.with("ERROR_CAUSE", VARCHAR_20),
 					Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
 		}
-		// a custom routine its owner offered to another person (WorkRoutineShare). OWNER_ID and
-		// OWNER_TYPE are the sharer, as on every table, so their data reset ends their offers;
-		// RECIPIENT_ID and RECIPIENT_TYPE are the person named. The row points at the sharer's
-		// routine and holds no copy of it: the recipient reads it through the row until they add it
-		// (ADDED_AT), which saves a routine of their own. DOCUMENTS says the routine's reference
-		// documents are copied with it. SHARE_ID is all the recipient's calls name
-		addTable("WORK_ROUTINE_SHARE", Arrays.asList(
-				OWNER_ID, OWNER_TYPE,
-				Pair.with("ROUTINE_ID", VARCHAR_50),
-				Pair.with("SHARE_ID", VARCHAR_50),
-				Pair.with("RECIPIENT_ID", VARCHAR_255),
-				Pair.with("RECIPIENT_TYPE", VARCHAR_50),
-				Pair.with("DOCUMENTS", BOOLEAN_DATATYPE_NAME),
-				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("ADDED_AT", TIMESTAMP_DATATYPE_NAME)));
 
 		// --- Brain: you ---
-		// What Brain knows about the owner and how they set it up, one row per owner in each table.
-		// who the owner is and how they write, made on first read from their login's name, email
-		// and time zone. The assistant prompt introduces the owner from it, and drafts use the
-		// confirmed writing style. ROLE_STATE and STYLE_STATE say where a value came from: learned
-		// (Brain's proposal), confirmed (learned, then accepted) or you (typed by the owner)
 		addTable("BRAIN_PROFILE", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("DISPLAY_NAME", VARCHAR_255),
@@ -170,19 +132,8 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("STYLE_SUMMARY", CLOB_DATATYPE_NAME),
 				Pair.with("STYLE_STATE", VARCHAR_20),
 				Pair.with("STYLE_EXAMPLES_JSON", CLOB_DATATYPE_NAME),
-				// audience variants the owner agreed, {internal, external} each {summary, examples}
-				Pair.with("STYLE_VARIANTS_JSON", CLOB_DATATYPE_NAME),
-				// the learned proposal waiting for the owner's review; never used when drafting
-				Pair.with("STYLE_PENDING_JSON", CLOB_DATATYPE_NAME),
-				Pair.with("STYLE_LEARNED_AT", TIMESTAMP_DATATYPE_NAME),
-				// what the owner wrote about their work at onboarding, one area per line; it seeds their topics
-				Pair.with("WORK_CONTEXT", CLOB_DATATYPE_NAME),
 				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// the owner's Brain settings, made on first read. Brain files a thread under its best topic
-		// at FILE_AT confidence or more and asks the owner at ASK_AT or more (0 to 100, defaults 85
-		// and 40 from BrainProfileUtils). VERSION goes up on each save, and a save made against an
-		// older VERSION is refused. The other columns hold the owner's choices for memory, drafts,
-		// skills, sync, topic watch and setup
+		// no topic cap; FILE_AT 85 and ASK_AT 40 defaults are set by the service
 		addTable("BRAIN_SETTINGS", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("FILE_AT", INTEGER_DATATYPE_NAME),
@@ -194,55 +145,13 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				// the Outlook folder drafts are left in; null means the mailbox's own Drafts
 				Pair.with("DRAFT_FOLDER_ID", VARCHAR_255),
 				Pair.with("DRAFT_FOLDER_NAME", VARCHAR_255),
-				// how drafts look: font (null is Aptos 12pt) and the signature copied from sent mail; null on is on
-				Pair.with("DRAFT_FONT", VARCHAR_255),
-				Pair.with("DRAFT_FONT_SIZE", INTEGER_DATATYPE_NAME),
-				Pair.with("DRAFT_SIGNATURE_HTML", CLOB_DATATYPE_NAME),
-				Pair.with("DRAFT_SIGNATURE_ON", BOOLEAN_DATATYPE_NAME),
 				// ids of the owner's own Collaboration skills staged in their assistant chats
 				Pair.with("ASSISTANT_SKILLS_JSON", CLOB_DATATYPE_NAME),
 				// minutes between scheduled syncs of the owner's mail while the app is closed (BrainSync); 0 is off,
 				// null the default 15
 				Pair.with("SYNC_EVERY_MINUTES", INTEGER_DATATYPE_NAME),
-				// hours between looks for new topics in incoming mail (BrainTopicSuggest.watch); 0 is off, null the
-				// instance's COLLAB_TOPIC_WATCH_HOURS
-				Pair.with("TOPIC_WATCH_HOURS", INTEGER_DATATYPE_NAME),
-				// hours between checks of the owner's Digital Twins against what they were copied from
-				// (WorkTwinUpdates.watch); 0 is off, null the default 24
-				Pair.with("TWIN_CHECK_HOURS", INTEGER_DATATYPE_NAME),
-				// when the owner finished setup (Open Work) or skipped the rest of it; null sends them back to it,
-				// unless their import is from before this column (BrainConnection)
-				Pair.with("SETUP_DONE_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// the owner's persona, one row per owner (WorkTwinPersona): how they sound, how they decide
-		// and what is left to them, in eight short sections (BRIEF_JSON). The Digital Twins they share
-		// answer with it and their own Digital Twin thinks and writes with it. There is a persona while a section
-		// holds text. INTERVIEW_JSON is the working state of the interview that writes it and never
-		// reaches a prompt. OFF_TWINS_JSON lists the twins (project ids) the owner switched the
-		// persona off for; a twin not listed uses it. ASSISTANT_OFF is true once they switched it off
-		// for their own Digital Twin, which uses it until then. TWIN_NAME and TWIN_IMAGE are what
-		// they call their own Digital Twin and the picture they chose for it, a base64 PNG
-		// (WorkMainTwin); empty means the default name and their Microsoft photo. The full pictures
-		// and scenes (WorkTwinStudio) are separate from their small thumbnail and from the progress
-		// of the scenes so neither startup nor a poll has to read them. A data reset keeps the row
-		// and clears the interview
-		addTable("BRAIN_PERSONA", Arrays.asList(
-				OWNER_ID, OWNER_TYPE,
-				Pair.with("BRIEF_JSON", CLOB_DATATYPE_NAME),
-				Pair.with("INTERVIEW_JSON", CLOB_DATATYPE_NAME),
-				Pair.with("OFF_TWINS_JSON", CLOB_DATATYPE_NAME),
-				Pair.with("ASSISTANT_OFF", BOOLEAN_DATATYPE_NAME),
-				Pair.with("TWIN_NAME", VARCHAR_255),
-				Pair.with("TWIN_IMAGE", CLOB_DATATYPE_NAME),
-				Pair.with("TWIN_STUDIO", CLOB_DATATYPE_NAME),
-				Pair.with("TWIN_STUDIO_STATE", VARCHAR_255),
-				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// the owner's topic setup at onboarding: one resumable draft per owner, which a topic_map
-		// job builds. DRAFT_JSON holds only topic profiles and bounded evidence metadata; REVISION
-		// goes up on each edit, and an edit made against an older revision is refused. Applying it
-		// saves the topics, records APPLIED_REVISION and the receipt (RESULT_JSON), and starts the
-		// classify job that files threads under them (FILING_JOB_ID, a COLLAB_JOB)
+		// One resumable topic-review draft per owner; only profiles and bounded evidence metadata.
 		addTable("BRAIN_TOPIC_REVIEW", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("REVIEW_ID", VARCHAR_50),
@@ -255,10 +164,6 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
 
 		// --- Brain: people ---
-		// The people the owner corresponds with and the organizations they belong to.
-		// an organization the owner works with: KIND client, internal or other, with its email
-		// domains (DOMAINS_JSON) and color. People and topics belong to one by ACCOUNT_ID, and
-		// topic suggestions match outside senders to an account by domain
 		addTable("BRAIN_ACCOUNT", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("ACCOUNT_ID", VARCHAR_50),
@@ -269,12 +174,6 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("STATUS", VARCHAR_20),
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// a person the owner corresponds with, made by the mail import from an address (EMAIL_NORM,
-		// lowercased); the owner is one too, with RELATIONSHIP self. It holds what the Microsoft
-		// directory says (DIRECTORY_ID, name, title, department, company), the relationship
-		// (colleague, external, automated and so on) and who set it (RELATIONSHIP_STATE: suggested
-		// by Brain's rules, directory, or confirmed by the owner), VIP, and STRENGTH (0 to 100) and
-		// LAST_CONTACT_AT from the stored headers. Its other addresses are in BRAIN_PERSON_ADDRESS
 		addTable("BRAIN_PERSON", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("PERSON_ID", VARCHAR_50),
@@ -300,9 +199,6 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("FOLLOW_REASON", VARCHAR_255),
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// an address a person is known by, one row each (KIND email, VALUE_NORM lowercased). Each
-		// address belongs to one BRAIN_PERSON, and the owner's aliases all point at their own row;
-		// the import and the rules gate find a sender's person here
 		addTable("BRAIN_PERSON_ADDRESS", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("PERSON_ID", VARCHAR_50),
@@ -311,18 +207,12 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME)));
 
 		// --- Brain: topics ---
-		// A topic is something the owner's work is about; threads, chats, folders, files, people
-		// and work items link to it by TOPIC_ID.
-		// one topic: its name, KIND (client, internal, event or personal), and the description and
-		// keywords the classifier matches threads against. STATUS is suggested (Brain proposed it,
-		// ORIGIN brain, with SUGGEST_REASON), active, dormant (30 days with no activity or owner
-		// edit) or archived. Topics are flat and group by ACCOUNT_ID
+		// flat topics grouped by ACCOUNT_ID
 		addTable("BRAIN_TOPIC", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("TOPIC_ID", VARCHAR_50),
 				Pair.with("NAME", VARCHAR_255),
-				// defaults to the name, so as wide as NAME
-				Pair.with("SHORT_NAME", VARCHAR_255),
+				Pair.with("SHORT_NAME", VARCHAR_50),
 				Pair.with("KIND", VARCHAR_20),
 				Pair.with("ACCOUNT_ID", VARCHAR_50),
 				Pair.with("DESCRIPTION", CLOB_DATATYPE_NAME),
@@ -336,10 +226,7 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("LAST_ACTIVITY_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// a note on a topic: its text, KIND, STATE, resolution and where it came from (ORIGIN,
-		// SOURCE_REF). At startup BrainMemoryMigration moves each row of KIND note into
-		// BRAIN_MEMORY, linked to its topic; rows follow their topic through a merge and go with it
-		// on a delete
+		// topic goals; topic notes moved to BRAIN_MEMORY (topic links)
 		addTable("BRAIN_TOPIC_NOTE", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("NOTE_ID", VARCHAR_50),
@@ -352,10 +239,6 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("SOURCE_REF", VARCHAR_255),
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// who is in a topic, one row per topic and person: STATE member, suggested (Brain proposes
-		// them, with a REASON) or removed (so they are not proposed again), with their role in it
-		// and a topic-only VIP flag. The classifier files a thread under a topic that has people
-		// only when one of them is on the thread
 		addTable("BRAIN_TOPIC_PERSON", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("TOPIC_ID", VARCHAR_50),
@@ -369,9 +252,7 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("CHANGED_AT", TIMESTAMP_DATATYPE_NAME),
 				// VIP in this topic only; read for members (BrainRulesGate.standing)
 				Pair.with("IS_VIP", BOOLEAN_DATATYPE_NAME)));
-		// a chat's topics, one row per assistant chat room and topic: linked, suggested (a soft
-		// tag) or dismissed (not suggested again in that chat). The owner picks them or the
-		// assistant tags them as the owner works; only linked topics apply to the chat
+		// a chat's topics: linked, suggested (a soft tag) or dismissed (not suggested again)
 		addTable("BRAIN_TOPIC_ROOM", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("ROOM_ID", VARCHAR_50),
@@ -379,8 +260,7 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("STATE", VARCHAR_20),
 				Pair.with("ORIGIN", VARCHAR_20),
 				Pair.with("CHANGED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// Outlook folders a topic stands for, one row per topic and folder (a BRAIN_MAIL_FOLDER
-		// id): mail in one of them is filed under the topic, unless two topics share the folder
+		// Outlook folders a topic stands for; mail in one of them is filed under the topic
 		addTable("BRAIN_TOPIC_FOLDER", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("TOPIC_ID", VARCHAR_50),
@@ -388,31 +268,7 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				// outlook when onboarding found it from the folder, you when the owner linked it
 				Pair.with("ORIGIN", VARCHAR_20),
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// OneDrive and Teams files the owner linked to a topic, by the ids Microsoft 365 keeps for
-		// them, never a copy: the topic page opens the file where it lives, and the assistant is
-		// told of it in the topic's brief
-		addTable("BRAIN_TOPIC_FILE", Arrays.asList(
-				OWNER_ID, OWNER_TYPE,
-				Pair.with("TOPIC_ID", VARCHAR_50),
-				Pair.with("DRIVE_ID", VARCHAR_255),
-				Pair.with("ITEM_ID", VARCHAR_255),
-				// as Microsoft 365 had them when the file was linked
-				Pair.with("NAME", VARCHAR_255),
-				Pair.with("WEB_URL", CLOB_DATATYPE_NAME),
-				// onedrive or teams: the app the owner picked the file in
-				Pair.with("SOURCE", VARCHAR_20),
-				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// mail Collaboration sent the owner (KIND routine or notice), by the key the import gives
-		// it, so the import skips it. A data reset keeps these rows, so a later import skips it too
-		addTable("BRAIN_OWN_MAIL", Arrays.asList(
-				OWNER_ID, OWNER_TYPE,
-				Pair.with("MESSAGE_KEY", VARCHAR_50),
-				Pair.with("KIND", VARCHAR_20),
-				Pair.with("SENT_AT", TIMESTAMP_DATATYPE_NAME)));
-		// the owner's Outlook folder tree, one row per folder, saved whole each time it is read
-		// again (after 12 hours, or sooner when mail turns up in a folder it does not know). KIND
-		// is inbox, sentitems, archive or scheduled (system folders mail is read from), custom
-		// (one the owner made) or skipped (any other system folder and all under it; not imported)
+		// the owner's Outlook folder tree; KIND is inbox, sentitems, archive, custom (one the owner made) or skipped
 		addTable("BRAIN_MAIL_FOLDER", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("FOLDER_ID", VARCHAR_255),
@@ -427,11 +283,7 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
 
 		// --- Brain: threads ---
-		// A thread is one conversation; its topics, people, messages and chats link by THREAD_ID.
-		// one conversation, an email conversation or a Teams chat, found by THREAD_KEY
-		// (source:conversationId): its subject, the MUTED and AUTOMATED flags, the summary Brain
-		// wrote and its message count. Topics and participants live in the link tables below (one
-		// IS_PRIMARY topic per thread), and its messages in BRAIN_MESSAGE
+		// topics and participants live in the link tables; one IS_PRIMARY topic per thread
 		addTable("BRAIN_THREAD", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("THREAD_ID", VARCHAR_50),
@@ -443,7 +295,7 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				// the owner said this thread is not automated; no later run may flag it again
 				Pair.with("AUTOMATED_OVERRIDE", BOOLEAN_DATATYPE_NAME),
 				Pair.with("ROOM_ID", VARCHAR_50),
-				// unused: nothing reads or writes it, since a thread's goals are its topics' goals
+				// retired: topic goals replace the thread goal; nothing reads or writes it
 				Pair.with("GOAL", CLOB_DATATYPE_NAME),
 				Pair.with("SUMMARY", CLOB_DATATYPE_NAME),
 				// the newest message the summary and generated steps were made from, and when
@@ -451,13 +303,7 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("SUMMARY_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("MESSAGE_COUNT", INTEGER_DATATYPE_NAME),
 				Pair.with("LAST_MESSAGE_AT", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
-				// sort attempts that failed in a row; a thread is tried again on each sync until it succeeds or
-				// has failed BrainThreadClassifier.SORT_TRIES times
-				Pair.with("SORT_FAILS", INTEGER_DATATYPE_NAME)));
-		// a thread's topics, one row per thread and topic. SOURCE is confirmed (Brain filed it),
-		// suggested (Brain asks the owner) or you (the owner filed it), with the CONFIDENCE and
-		// classifier signals behind it; one link per thread is IS_PRIMARY
+				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME)));
 		addTable("BRAIN_THREAD_TOPIC", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("THREAD_ID", VARCHAR_50),
@@ -469,19 +315,13 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("CLASSIFIER_VERSION", VARCHAR_50),
 				Pair.with("CHANGED_BY", VARCHAR_255),
 				Pair.with("CHANGED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// a topic the owner said a thread does not belong to, one row per thread and topic. The
-		// classifier and a re-sort never file the thread there again, and a rejected thread left
-		// with no topic is one of the classifier's examples of mail with no topic
+		// Relationship-level rejections protect explicit corrections from later automatic filing.
 		addTable("BRAIN_THREAD_TOPIC_REJECTION", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("THREAD_ID", VARCHAR_50),
 				Pair.with("TOPIC_ID", VARCHAR_50),
 				Pair.with("CHANGED_BY", VARCHAR_255),
 				Pair.with("CHANGED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// a person on a thread, one row per thread and person: their roles (ROLES_JSON from, to,
-		// cc) and whether what they write reaches Brain and the assistant (INCLUDED). EXCLUDED_BY
-		// is you (the owner took them out) or rule (EXCLUDED_RULE_ID, a BRAIN_RULE); HIDDEN_COUNT
-		// counts their messages a rule kept out
 		addTable("BRAIN_THREAD_PARTICIPANT", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("THREAD_ID", VARCHAR_50),
@@ -496,16 +336,13 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("LAST_SEEN_AT", TIMESTAMP_DATATYPE_NAME)));
 		// a conversation Outlook started for a reply (an outside mail client, a subject a gateway tagged) that
 		// belongs to the thread of the email it answers; THREAD_KEY is source:conversationId as on BRAIN_THREAD
-		// the import files the rest of that conversation under THREAD_ID
 		addTable("BRAIN_THREAD_ALIAS", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("THREAD_KEY", VARCHAR_255),
 				Pair.with("THREAD_ID", VARCHAR_50),
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// a chat's email threads, one row per chat room and thread: linked, or removed (not added
-		// back). A chat opened from a thread includes it; the owner adds and removes others.
-		// SEEN_REF is the newest email of the thread the chat's assistant has been given, so later
-		// ones are new to the chat
+		// a chat's email threads: linked, or removed (not added back); SEEN_REF is the newest email of the
+		// thread the chat's assistant has been given, so later ones are new to the chat
 		addTable("BRAIN_THREAD_ROOM", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("ROOM_ID", VARCHAR_50),
@@ -515,10 +352,7 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("SEEN_REF", VARCHAR_255),
 				Pair.with("SEEN_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("CHANGED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// one imported message (an email or a Teams message), by MESSAGE_KEY (an id made from the
-		// source's message id): its thread, sender, folder, time, Outlook flags and the rules
-		// gate's DECISION (ingested, never, excluded or muted) with the RULE_ID behind it. Metadata
-		// and gate decision only, never a message body; a body is read from the source when needed
+		// metadata and gate decision only, never a message body
 		addTable("BRAIN_MESSAGE", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("MESSAGE_KEY", VARCHAR_50),
@@ -544,16 +378,11 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("FLAGGED", BOOLEAN_DATATYPE_NAME),
 				Pair.with("IMPORTANCE", VARCHAR_20),
 				Pair.with("ATTACHMENTS", BOOLEAN_DATATYPE_NAME),
-				// A sync interrupted before the after-import steps leaves them for the next sync.
+				// imported by a sync, a chat's pull or the webhook, and still owed its after-import steps (reply
+				// cards, the expense review): a run cut off before them leaves it to the next sync; null when nothing is owed
 				Pair.with("SYNC_PENDING", BOOLEAN_DATATYPE_NAME)));
 
 		// --- Brain: control ---
-		// The owner's say over Brain: keep-out rules, the questions Brain asks, and a change log.
-		// one of the owner's keep-out rules, which the rules gate applies to each message before
-		// any body is read. KIND never_sender, never_domain, never_folder or never_keyword keeps
-		// matching mail off every thread; exclude_topic, exclude_channel or exclude_everywhere
-		// hides a person on the threads it covers; mute_sender mutes. VALUE, TOPIC_ID, PERSON_ID
-		// and CHANNEL say what it covers; a deleted rule keeps its row, with DISABLED_AT set
 		addTable("BRAIN_RULE", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("RULE_ID", VARCHAR_50),
@@ -566,10 +395,6 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("CREATED_BY", VARCHAR_255),
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("DISABLED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// one question Brain asks the owner in the review queue: KIND new_topic, topic_choice,
-		// add_person or unassigned, about a thread, person or topic (REF_TYPE, REF_ID), with its
-		// text and actions in DETAIL_JSON. STATUS is open, accepted or dismissed, and the owner's
-		// answer is kept in RESOLUTION_JSON
 		addTable("BRAIN_REVIEW", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("REVIEW_ID", VARCHAR_50),
@@ -582,9 +407,6 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("RESOLVED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("RESOLVED_BY", VARCHAR_20),
 				Pair.with("RESOLUTION_JSON", CLOB_DATATYPE_NAME)));
-		// a log of the owner's changes to Brain, one row per change: a topic delete, merge or undo,
-		// or a thread's not-automated correction, with the field, old and new value, ACTOR and
-		// time. A topic delete or merge also saves the rows it touched, so Undo can put them back
 		addTable("BRAIN_CHANGE", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("CHANGE_ID", VARCHAR_50),
@@ -599,11 +421,7 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("SNAPSHOT_JSON", CLOB_DATATYPE_NAME)));
 
 		// --- Brain: memory ---
-		// What the assistant remembers for the owner across chats and threads.
-		// one statement the assistant keeps across threads, a preference or a fact (KIND). STATE is
-		// active (recalled), suggested (waits for the owner), superseded or dismissed; ORIGIN is
-		// you, assistant (Remember in a chat) or brain (the review of finished chats). Links in
-		// BRAIN_MEMORY_LINK say who or what it is about
+		// one statement the assistant keeps across threads; links say who or what it is about
 		addTable("BRAIN_MEMORY", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("MEMORY_ID", VARCHAR_50),
@@ -628,18 +446,14 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("CONFIRMED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// what a memory is about, one row per memory and person, topic, account or thread
-		// (REF_TYPE, REF_ID); a memory without links applies everywhere
+		// person, topic, account, or thread; a memory without links applies everywhere
 		addTable("BRAIN_MEMORY_LINK", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("MEMORY_ID", VARCHAR_50),
 				Pair.with("REF_TYPE", VARCHAR_20),
 				Pair.with("REF_ID", VARCHAR_50),
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// how far the review of finished chats has read each assistant room, one row per room: the
-		// last message read, the outcome and when. STATUS is waiting until the chat is quiet, running, done or failed;
-		// a waiting or failed row outlives a restart and is picked up when the owner next uses the assistant, and
-		// FAILURES counts failures in a row. Style learning samples the recently read rooms
+		// how far the review of finished chats has read each assistant room
 		addTable("BRAIN_MEMORY_SCAN", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("ROOM_ID", VARCHAR_50),
@@ -647,41 +461,9 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("LAST_MESSAGE_ID", VARCHAR_255),
 				Pair.with("STATUS", VARCHAR_20),
 				Pair.with("ERROR", CLOB_DATATYPE_NAME),
-				Pair.with("FAILURES", INTEGER_DATATYPE_NAME),
 				Pair.with("SCANNED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// what the assistant learned from the owner's chats, one row per change (CollaborationLearning):
-		// a memory, or one line of a skill or note (KIND memory, skill or note). TARGET_ID is the memory
-		// id, the skill's project id or the note's path; TEXT the line it wrote, OLD_TEXT the line that
-		// replaced, EVIDENCE the owner's words behind it, MEMORY_ID the memory a skill's or note's line
-		// came from. SCOPE says when a memory is needed again: everything, or one job or subject, which
-		// TARGET_NAME names. STATUS is applied, suggested (a change to a skill the owner wrote waits for
-		// them), undone or dismissed. ACTION sort only gives a memory saved in the chat its scope
-		addTable("COLLAB_LEARNING", Arrays.asList(
-				OWNER_ID, OWNER_TYPE,
-				Pair.with("LEARNING_ID", VARCHAR_50),
-				Pair.with("ROOM_ID", VARCHAR_50),
-				Pair.with("MESSAGE_ID", VARCHAR_255),
-				Pair.with("KIND", VARCHAR_20),
-				Pair.with("ACTION", VARCHAR_20),
-				Pair.with("STATUS", VARCHAR_20),
-				Pair.with("TARGET_ID", VARCHAR_255),
-				Pair.with("TARGET_NAME", VARCHAR_255),
-				Pair.with("DESCRIPTION", CLOB_DATATYPE_NAME),
-				Pair.with("TEXT", CLOB_DATATYPE_NAME),
-				Pair.with("OLD_TEXT", CLOB_DATATYPE_NAME),
-				Pair.with("EVIDENCE", CLOB_DATATYPE_NAME),
-				Pair.with("SCOPE", VARCHAR_20),
-				Pair.with("MEMORY_ID", VARCHAR_50),
-				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
+
 		// --- Work ---
-		// What needs the owner: queue items raised from threads (WORK_ITEM) and thread workspace
-		// steps (WORK_THREAD_STEP). Work items themselves are Microsoft To Do tasks (WorkTodo).
-		// one Work queue item: something a thread asks of the owner (ASK_TYPE reply, approve,
-		// attend, review or errand), something they wait on (waiting_on), or an fyi. Brain's
-		// classifier raises it from a thread's newest message, or the owner or the assistant adds
-		// it. STATUS is open, waiting, snoozed, done or dismissed; the queue views (needs_me,
-		// waiting, suggested, done_today) read it, and WORK_ITEM_HISTORY logs its changes
 		addTable("WORK_ITEM", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("ITEM_ID", VARCHAR_50),
@@ -717,9 +499,6 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("CLOSED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// a WORK_ITEM's change log, one row per field an update changed (FIELD created for a new
-		// item): the old and new value, who changed it (you, brain or assistant) and why. Brain
-		// leaves alone a field the owner set, and a sync reports from it what new mail did
 		addTable("WORK_ITEM_HISTORY", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("HISTORY_ID", VARCHAR_50),
@@ -732,9 +511,7 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("REASON", CLOB_DATATYPE_NAME),
 				// rows written by one update share a CHANGE_ID
 				Pair.with("CHANGE_ID", VARCHAR_50)));
-		// one row per open workspace tab: the thread the owner has open and the chat room behind it
-		// (ROOM_ID; the room lives in the inference logs database). Pinned tabs list first, then
-		// the most recently active; closing a tab removes the row and keeps the room
+		// one row per open workspace tab
 		addTable("WORK_OPEN_ROOM", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("THREAD_ID", VARCHAR_50),
@@ -742,9 +519,7 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("OPENED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("LAST_ACTIVE_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("PINNED", BOOLEAN_DATATYPE_NAME)));
-		// one step in a thread's workspace: a single thing to do (KIND reply, task, waiting_on,
-		// errand or approve) and whose it is (STEP_OWNER_ID, a BRAIN_PERSON). Work items and their
-		// steps are Microsoft To Do tasks now (WorkTodo), not rows here
+		// a thread workspace's checklist and "what we know" lines
 		addTable("WORK_THREAD_STEP", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("STEP_ID", VARCHAR_50),
@@ -759,13 +534,9 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				// brain when thread insights made it; EDITED once the owner changes its text, owner, due or kind
 				Pair.with("ORIGIN", VARCHAR_20),
 				Pair.with("EDITED", BOOLEAN_DATATYPE_NAME),
-				// when the owner last changed its status or whose it is: mail older than that does not undo it
-				Pair.with("OWNER_SET_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// a fact noted on a thread: its text, who said it (FROM_LABEL, SOURCE_PERSON_ID) and a
-		// STATUS. At startup BrainMemoryMigration moves each row into BRAIN_MEMORY, linked to its
-		// thread, and deletes it here
+		// replaced by BRAIN_MEMORY (thread links); kept one release so BrainMemoryMigration can move old rows
 		addTable("WORK_THREAD_FACT", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("FACT_ID", VARCHAR_50),
@@ -776,23 +547,6 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("SOURCE_PERSON_ID", VARCHAR_50),
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
-		// one row per copy in an owner's Digital Twin that a check can compare with what it was copied
-		// from (WorkTwinUpdates): COPY_ID names the twin (PROJECT_ID) and the copy's path. COPIED_AT is
-		// when the copy was last known current: the file's time when a check first saw it, then each
-		// Update. CHANGE_KIND is what the last check found, changed, gone or duplicate, null when
-		// nothing; SOURCE_AT is the source's newest change that finding is about. STATUS is open while
-		// it waits for the owner and dismissed once they kept the copy as it is. DETAIL_JSON holds the
-		// copy's path, kind, item key and drive, and what the page says of the change
-		addTable("WORK_TWIN_COPY", Arrays.asList(
-				OWNER_ID, OWNER_TYPE,
-				Pair.with("COPY_ID", VARCHAR_50),
-				Pair.with("PROJECT_ID", VARCHAR_50),
-				Pair.with("COPIED_AT", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("CHANGE_KIND", VARCHAR_20),
-				Pair.with("SOURCE_AT", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("STATUS", VARCHAR_20),
-				Pair.with("DETAIL_JSON", CLOB_DATATYPE_NAME),
-				Pair.with("FOUND_AT", TIMESTAMP_DATATYPE_NAME)));
 		// @formatter:on
 	}
 }

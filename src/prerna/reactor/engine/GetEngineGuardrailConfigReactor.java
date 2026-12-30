@@ -60,7 +60,6 @@ import prerna.engine.impl.model.responses.AbstractModelEngineResponse;
 import prerna.engine.impl.pipeline.EngineProxyFactory;
 import prerna.engine.impl.pipeline.GuardrailHitLimit;
 import prerna.logging.IgnoreEngineLogging;
-import prerna.reactor.ReactorDefinition;
 import prerna.reactor.interceptor.GenericGuardrailInputReactor;
 import prerna.reactor.interceptor.GenericGuardrailOutputReactor;
 import prerna.reactor.interceptor.PipelineReactorUtils;
@@ -95,8 +94,8 @@ public class GetEngineGuardrailConfigReactor extends AbstractEngineGuardrailConf
 	 * user content. Everything else follows alphabetically.
 	 */
 	private static final List<String> METHOD_DISPLAY_ORDER = Arrays.asList("askRoom", "embeddings",
-			"multiModalEmbeddings", "rerank", "execQuery", "insertData", "executeInTransaction", "nearestNeighbor",
-			"addDocument", "execute");
+			"multiModalEmbeddings", "execQuery", "insertData", "executeInTransaction", "nearestNeighbor", "addDocument",
+			"execute");
 
 	/**
 	 * The interceptable methods of each set of interfaces an engine proxy
@@ -115,7 +114,7 @@ public class GetEngineGuardrailConfigReactor extends AbstractEngineGuardrailConf
 		User user = this.insight.getUser();
 		IEngine engine = loadEditableEngine(engineId);
 
-		String pipelineValue = engine.getPipelineFile();
+		String pipelineValue = engine.getSmssProp().getProperty(IEngine.PIPELINE);
 		boolean configured = pipelineValue != null && !pipelineValue.trim().isEmpty();
 
 		Map<String, Object> response = new HashMap<>();
@@ -420,9 +419,15 @@ public class GetEngineGuardrailConfigReactor extends AbstractEngineGuardrailConf
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Returns the guardrail pipeline configuration (pipeline.json contents) for an engine of any type but a guardrail, along with name and type details for every referenced guardrail engine and the list of the engine's methods a pipeline can intercept. Requires edit access to the engine.")
-				.key(ReactorKeysEnum.ENGINE, "The id of the engine");
+	public String getReactorDescription() {
+		return "Returns the guardrail pipeline configuration (pipeline.json contents) for an engine of any type but a guardrail, along with name and type details for every referenced guardrail engine and the list of the engine's methods a pipeline can intercept. Requires edit access to the engine.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.ENGINE.getKey())) {
+			return "The id of the engine";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

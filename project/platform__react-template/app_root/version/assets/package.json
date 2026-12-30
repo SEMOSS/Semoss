@@ -11,7 +11,7 @@
 	},
 	"keywords": [],
 	"author": "",
-	"packageManager": "pnpm@11.29.0",
+	"packageManager": "pnpm@10.10.0",
 	"devDependencies": {
 		"@biomejs/biome": "2.5.12"
 	}

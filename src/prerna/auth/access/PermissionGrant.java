@@ -29,15 +29,9 @@ package prerna.auth.access;
 
 /**
  * The access a subject has, or will have: a level, an optional end date, and
- * for a model engine an optional usage limit, {@link #getUsageLimit()}. An
- * {@code OWNER} has no end date.
- *
- * <p>
- * In a permission batch sent as JSON, a field left out is one the grant does
- * not give, so a change keeps what the subject has, while an {@code endDate} or
- * a {@code usageLimit} of null takes away the one there is
- * ({@code SecurityAccessPermissionBatchUtils.readBatches}).
- * </p>
+ * for a model engine an optional usage limit, {@link #getUsageLimit()}. In
+ * JSON, a {@code usageLimit} of null is the same as leaving it out: no limit
+ * defined.
  *
  * <p>
  * For a model's public use and its total the grant carries only
@@ -50,18 +44,17 @@ public class PermissionGrant {
 	/** {@code OWNER}, {@code EDIT} or {@code READ_ONLY} */
 	private String level;
 	/**
-	 * When the access ends, as an ISO date and time with a zone, or null or blank
-	 * for never. With {@code keepingEndDates()}, a change where it is null keeps
-	 * the end date the person or team has, and one where it is blank removes it.
+	 * When the access ends, as an ISO date and time with a zone, or null for never
 	 */
 	private String endDate;
 	/** A model engine's usage limit, or null for no limit defined */
 	private ModelUsageLimit usageLimit;
 	/**
-	 * Whether the usage limit was given, null included. It is transient, so it is
-	 * not a field of the JSON: reading a batch sets it when the grant has a
-	 * {@code usageLimit}. With {@code keepingModelLimits()}, a change that does not
-	 * give one keeps the current limit.
+	 * Whether the usage limit was given, null included, by a Java caller; not sent
+	 * or read as JSON. It is transient so Gson skips it, which is why a batch read
+	 * from JSON cannot tell a null {@code usageLimit} from one left out. With
+	 * {@code keepingModelLimits()}, a change that gives neither keeps the current
+	 * limit.
 	 */
 	private transient boolean usageLimitGiven;
 
@@ -73,7 +66,8 @@ public class PermissionGrant {
 	 * Creates a grant with a level and an end date, and no usage limit given.
 	 *
 	 * @param level   {@code OWNER}, {@code EDIT} or {@code READ_ONLY}
-	 * @param endDate when the access ends, as {@link #getEndDate()} gives it
+	 * @param endDate when the access ends, as an ISO date and time with a zone, or
+	 *                null for never
 	 */
 	public PermissionGrant(String level, String endDate) {
 		this.level = level;
@@ -93,9 +87,10 @@ public class PermissionGrant {
 	}
 
 	/**
-	 * Whether the usage limit was set, through
+	 * Whether a Java caller set the usage limit, through
 	 * {@link #withUsageLimit(ModelUsageLimit)} or
-	 * {@link #setUsageLimit(ModelUsageLimit)}.
+	 * {@link #setUsageLimit(ModelUsageLimit)}; always false for a grant read from
+	 * JSON.
 	 *
 	 * @return whether the usage limit was given, null included, so a change that
 	 *         keeps the current limit when none is given sets this one
@@ -122,13 +117,6 @@ public class PermissionGrant {
 		return level;
 	}
 
-	/**
-	 * When the access ends.
-	 *
-	 * @return an ISO date and time with a zone, or null or blank for never; with
-	 *         {@code keepingEndDates()}, a change where it is null keeps the end
-	 *         date the person or team has
-	 */
 	public String getEndDate() {
 		return endDate;
 	}

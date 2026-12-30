@@ -37,7 +37,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -50,7 +49,6 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -59,17 +57,16 @@ import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
-import prerna.auth.utils.CatalogAdminSettings;
-import prerna.auth.utils.CatalogAdminSettings.Operation;
-import prerna.auth.utils.CatalogTypes;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteProjectRunner;
+import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.engine.impl.InsightAdministrator;
@@ -84,8 +81,8 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
+import prerna.util.DIHelper;
 import prerna.util.InsightsRDBMSUtils;
-import prerna.util.InternalUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
@@ -113,19 +110,6 @@ public final class ProjectHelper {
 	private static final String[] DEPENDENCIES_FILE_EXTENSIONS = { ".js", ".jsx", ".java", ".env", ".py", ".ts", ".tsx",
 			".json" };
 
-	/**
-	 * The insights database files a project folder can hold: the H2 database and
-	 * its trace file, and the SQLite database.
-	 */
-	public static final List<String> INSIGHTS_DATABASE_FILES = List.of("insights_database.mv.db",
-			"insights_database.trace.db", "insights_database.sqlite");
-
-	// "format:1" in the MVStore header is H2 1.4; 2.x writes format:2 or later
-	private static final Pattern H2_V1_HEADER = Pattern.compile("^H:2,.*\\bformat:1\\b");
-
-	// projects whose legacy insights db was recreated and still needs a push
-	private static final Set<String> RECREATED_LEGACY_INSIGHTS = ConcurrentHashMap.newKeySet();
-
 	private ProjectHelper() {
 
 	}
@@ -145,36 +129,16 @@ public final class ProjectHelper {
 	 */
 	public static IProject generateNewProject(String projectName, IProject.PROJECT_TYPE projectType, boolean global,
 			String gitProvider, String gitCloneUrl, User user, Logger logger) {
-		return generateNewProject(projectName, projectType, global, gitProvider, gitCloneUrl, null, user, logger);
-	}
-
-	/**
-	 * Create a project with a new random id, pointing its MCP at an external MCP
-	 * server from the start. See
-	 * {@link #generateNewProject(String, String, IProject.PROJECT_TYPE, boolean, String, String, ProjectRemoteMCP.ExternalServer, User, Logger)}.
-	 *
-	 * @param projectName the project name
-	 * @param projectType the project type
-	 * @param global      whether the project is public (PROJECT.GLOBAL)
-	 * @param gitProvider the git provider written to the smss, or null
-	 * @param gitCloneUrl the git clone URL written to the smss, or null
-	 * @param externalMcp the external MCP server written to the smss, or null for
-	 *                    the project's own MCP
-	 * @param user        the signed in user, who becomes the owner
-	 * @param logger      the logger for progress messages
-	 * @return the opened project
-	 */
-	public static IProject generateNewProject(String projectName, IProject.PROJECT_TYPE projectType, boolean global,
-			String gitProvider, String gitCloneUrl, ProjectRemoteMCP.ExternalServer externalMcp, User user,
-			Logger logger) {
 		String projectId = UUID.randomUUID().toString();
-		return generateNewProject(projectId, projectName, projectType, global, gitProvider, gitCloneUrl, externalMcp,
-				user, logger);
+		return generateNewProject(projectId, projectName, projectType, global, gitProvider, gitCloneUrl, user, logger);
 	}
 
 	/**
-	 * Create a project that uses its own MCP. See
-	 * {@link #generateNewProject(String, String, IProject.PROJECT_TYPE, boolean, String, String, ProjectRemoteMCP.ExternalServer, User, Logger)}.
+	 * Create a project: check that the user may create it, write and open its smss,
+	 * push it to the cluster when clustered, and register it in the security
+	 * database with the user as owner under each of their logins. When a step after
+	 * the checks fails, the partly created project is removed before the error is
+	 * thrown.
 	 *
 	 * @param projectId   the project id
 	 * @param projectName the project name
@@ -185,45 +149,15 @@ public final class ProjectHelper {
 	 * @param user        the signed in user, who becomes the owner
 	 * @param logger      the logger for progress messages
 	 * @return the opened project
+	 * @throws IllegalArgumentException when the project name is null or empty
+	 * @throws SemossPixelException     when there is no signed in user, the user is
+	 *                                  anonymous, not a publisher or not an admin
+	 *                                  where those are required, a project folder
+	 *                                  with the name already exists, or creating
+	 *                                  the project fails
 	 */
 	public static IProject generateNewProject(String projectId, String projectName, IProject.PROJECT_TYPE projectType,
 			boolean global, String gitProvider, String gitCloneUrl, User user, Logger logger) {
-		return generateNewProject(projectId, projectName, projectType, global, gitProvider, gitCloneUrl, null, user,
-				logger);
-	}
-
-	/**
-	 * Create a project: check that the user may create it, and may point it at the
-	 * external MCP server when one is given, write and open its smss, push it to
-	 * the cluster when clustered, and register it in the security database with the
-	 * user as owner under each of their logins. The external MCP server goes into
-	 * the smss as it is first written, so the project is created with it or not at
-	 * all. When a step after the checks fails, the partly created project is
-	 * removed before the error is thrown.
-	 *
-	 * @param projectId   the project id
-	 * @param projectName the project name
-	 * @param projectType the project type
-	 * @param global      whether the project is public (PROJECT.GLOBAL)
-	 * @param gitProvider the git provider written to the smss, or null
-	 * @param gitCloneUrl the git clone URL written to the smss, or null
-	 * @param externalMcp the external MCP server written to the smss, or null for
-	 *                    the project's own MCP
-	 * @param user        the signed in user, who becomes the owner
-	 * @param logger      the logger for progress messages
-	 * @return the opened project
-	 * @throws IllegalArgumentException when the project name is null or empty, or
-	 *                                  an engine already has the project id
-	 * @throws SemossPixelException     when there is no signed in user, the user is
-	 *                                  not a publisher or not an admin where those
-	 *                                  are required, including for the external MCP
-	 *                                  server, a project folder with the name
-	 *                                  already exists, or creating the project
-	 *                                  fails
-	 */
-	public static IProject generateNewProject(String projectId, String projectName, IProject.PROJECT_TYPE projectType,
-			boolean global, String gitProvider, String gitCloneUrl, ProjectRemoteMCP.ExternalServer externalMcp,
-			User user, Logger logger) {
 		if (projectName == null || projectName.isEmpty()) {
 			throw new IllegalArgumentException("Need to provide a name for the project");
 		}
@@ -236,20 +170,19 @@ public final class ProjectHelper {
 			throw err;
 		}
 
+		// throw error if user is anonymous
+		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
+			AbstractReactor.throwAnonymousUserError();
+		}
+
 		// throw error is user doesn't have rights to publish new apps
 		if (AbstractSecurityUtils.adminSetPublisher() && !SecurityQueryUtils.userIsPublisher(user)) {
 			AbstractReactor.throwUserNotPublisherError();
 		}
 
-		if (CatalogAdminSettings.adminOnly(projectType, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (AbstractSecurityUtils.adminOnlyProjectAdd(projectType) && !SecurityAdminUtils.userIsAdmin(user)) {
 			AbstractReactor.throwFunctionalityOnlyExposedForAdminsError();
 		}
-		// The external MCP server is checked with the user's other rights, before the
-		// project folder or smss exists, so a refused server leaves nothing behind
-		if (externalMcp != null) {
-			ProjectRemoteMCP.requireUserCanSet(user, externalMcp.endpoint(), null);
-		}
-		AbstractSecurityUtils.requireNoEngineWithId(projectId);
 
 		File newProjectFolder;
 		try {
@@ -272,8 +205,14 @@ public final class ProjectHelper {
 			// Add database into DIHelper so that the web watcher doesn't try to load as
 			// well
 			tempSmss = SmssUtilities.createTemporaryProjectSmss(projectId, projectName, projectType, gitProvider,
-					gitCloneUrl, null, externalMcp == null ? Map.of() : externalMcp.smssValues());
-			InternalUtility.registerNewProject(projectId, project, tempSmss.getAbsolutePath());
+					gitCloneUrl, null);
+			DIHelper.getInstance().setProjectProperty(projectId + "_" + Constants.STORE, tempSmss.getAbsolutePath());
+
+			// Only at end do we add to DIHelper
+			DIHelper.getInstance().setProjectProperty(projectId, project);
+			String projects = (String) DIHelper.getInstance().getProjectProperty(Constants.PROJECTS);
+			projects = projects + ";" + projectId;
+			DIHelper.getInstance().setProjectProperty(Constants.PROJECTS, projects);
 
 			// Rename .temp to .smss
 			smssFile = new File(tempSmss.getAbsolutePath().replace(".temp", ".smss"));
@@ -283,20 +222,21 @@ public final class ProjectHelper {
 			// Update engine smss file location
 			project.open(smssFile.getAbsolutePath());
 			logger.info("Finished creating project");
-			InternalUtility.setProjectSmssPath(projectId, smssFile.getAbsolutePath());
-
-			// before the cluster push: the push re-opens the project, and a project that
-			// is not registered yet is then registered with no creator and not global
-			SecurityProjectUtils.addProject(projectId, global, user);
-			addedToSecurity = true;
-			if (user != null) {
-				SecurityProjectUtils.addProjectOwner(user, projectId);
-			}
+			DIHelper.getInstance().setProjectProperty(projectId + "_" + Constants.STORE, smssFile.getAbsolutePath());
 
 			if (ClusterUtil.IS_CLUSTER) {
 				logger.info("Syncing project for cloud backup");
 				ClusterUtil.pushProject(projectId);
 				pushedToCluster = true;
+			}
+
+			SecurityProjectUtils.addProject(projectId, global, user);
+			addedToSecurity = true;
+			if (user != null) {
+				List<AuthProvider> logins = user.getLogins();
+				for (AuthProvider ap : logins) {
+					SecurityProjectUtils.addProjectOwner(user, projectId, user.getAccessToken(ap).getId());
+				}
 			}
 
 			return project;
@@ -307,8 +247,7 @@ public final class ProjectHelper {
 					NounMetadata.getErrorNounMessage("An error occurred creating the new project"));
 		} finally {
 			if (error) {
-				cleanUpFailedProject(user, project, projectId, smssFile, newProjectFolder, pushedToCluster,
-						addedToSecurity);
+				cleanUpFailedProject(project, projectId, smssFile, newProjectFolder, pushedToCluster, addedToSecurity);
 			}
 
 			// always delete temp smss
@@ -324,7 +263,6 @@ public final class ProjectHelper {
 	 * smss and project folder, and delete its security rows and cluster copy when
 	 * it got that far. Each step logs its own failure so the rest still run.
 	 *
-	 * @param user            the signed in user creating the project
 	 * @param project         the project being created
 	 * @param projectId       the project id
 	 * @param smssFile        the project smss, or null when it was not written
@@ -332,8 +270,8 @@ public final class ProjectHelper {
 	 * @param pushedToCluster whether the project was pushed to the cluster
 	 * @param addedToSecurity whether the project was added to the security database
 	 */
-	private static void cleanUpFailedProject(User user, IProject project, String projectId, File smssFile,
-			File projectFolder, boolean pushedToCluster, boolean addedToSecurity) {
+	private static void cleanUpFailedProject(IProject project, String projectId, File smssFile, File projectFolder,
+			boolean pushedToCluster, boolean addedToSecurity) {
 		try {
 			project.close();
 		} catch (Exception e) {
@@ -360,7 +298,7 @@ public final class ProjectHelper {
 
 		if (addedToSecurity) {
 			try {
-				SecurityProjectUtils.deleteProject(user, projectId);
+				SecurityProjectUtils.deleteProject(projectId);
 			} catch (Exception e) {
 				classLogger.error("Failed to delete the security rows for project {} after it could not be created: {}",
 						projectId, e.getMessage(), e);
@@ -391,136 +329,6 @@ public final class ProjectHelper {
 		RdbmsTypeEnum rdbmsInsightsType = RdbmsTypeEnum.getEnumFromStringOrThrow(rdbmsInsightsTypeStr);
 		String insightDatabaseLoc = SmssUtilities.getInsightsRdbmsFile(mainEngineProp).getAbsolutePath();
 		return loadInsightsDatabase(projectId, rdbmsInsightsType, insightDatabaseLoc, logger);
-	}
-
-	/**
-	 * An H2 1.x insights file (which H2 2.x cannot open) of a project that is not
-	 * an INSIGHTS project and has no saved insights (.mosfet) is renamed to
-	 * {@code <file>.h2v1} so the load recreates it empty. The migration utility
-	 * migrates every other project the same way.
-	 *
-	 * @param smssProp     the project smss properties
-	 * @param insightsFile the project's insights database file
-	 * @param logger       the logger for the rename notice
-	 * @return true when the file was set aside
-	 */
-	public static boolean setAsideLegacyInsightsDatabase(Properties smssProp, File insightsFile, Logger logger) {
-		String projectType = smssProp.getProperty(Constants.PROJECT_ENUM_TYPE, "").trim();
-		// INSIGHTS, blank or missing (the SEMOSS default) keep their insights: migrate
-		// them instead
-		if (insightsFile == null || !insightsFile.isFile() || projectType.isEmpty()
-				|| IProject.PROJECT_TYPE.INSIGHTS.name().equalsIgnoreCase(projectType)
-				|| RdbmsTypeEnum.SQLITE.getLabel()
-						.equalsIgnoreCase(smssProp.getProperty(Constants.RDBMS_INSIGHTS_TYPE, "H2_DB").trim())) {
-			return false;
-		}
-		Path source = insightsFile.toPath();
-		try {
-			if (hasSavedInsights(source.getParent())) {
-				return false;
-			}
-			// The MVStore header is a short line of text at the start of the file. ISO
-			// 8859-1 maps each byte to one character, so any binary bytes read after the
-			// header still decode
-			byte[] header = new byte[512];
-			int read;
-			try (java.io.InputStream in = Files.newInputStream(source)) {
-				read = in.readNBytes(header, 0, header.length);
-			}
-			if (!H2_V1_HEADER.matcher(new String(header, 0, read, StandardCharsets.ISO_8859_1)).find()) {
-				return false;
-			}
-			Path target = source.resolveSibling(source.getFileName() + ".h2v1");
-			Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
-			String projectId = smssProp.getProperty(Constants.PROJECT);
-			if (projectId != null) {
-				RECREATED_LEGACY_INSIGHTS.add(projectId);
-			}
-			logger.warn(
-					"{} project {} had an H2 1.x insights database and no saved insights; moved it to {}"
-							+ " and recreating it",
-					Utility.cleanLogString(projectType), Utility.cleanLogString(projectId),
-					Utility.cleanLogString(target.getFileName().toString()));
-			return true;
-		} catch (IOException e) {
-			// leave the file; the normal open reports the real error
-			logger.warn("Unable to check or move the insights database {}", Utility.cleanLogString(source.toString()),
-					e);
-			return false;
-		}
-	}
-
-	// every saved insight has a .mosfet file under app_root/version/<insightId>/
-	private static boolean hasSavedInsights(Path projectFolder) throws IOException {
-		Path version = projectFolder.resolve(Constants.APP_ROOT_FOLDER).resolve(Constants.VERSION_FOLDER);
-		if (!Files.isDirectory(version)) {
-			return false;
-		}
-		try (Stream<Path> files = Files.walk(version)) {
-			// A .mosfet file under a .git folder does not count
-			return files.anyMatch(path -> path.getFileName().toString().endsWith(".mosfet")
-					&& !path.toString().contains(File.separator + ".git" + File.separator));
-		}
-	}
-
-	/**
-	 * @param projectId the project id
-	 * @return true once if this project's legacy insights db was recreated and must
-	 *         be pushed to storage
-	 */
-	public static boolean consumeRecreatedLegacyInsights(String projectId) {
-		return projectId != null && RECREATED_LEGACY_INSIGHTS.remove(projectId);
-	}
-
-	/**
-	 * Delete the {@link #INSIGHTS_DATABASE_FILES} in a project's folder, for a
-	 * project that never opens an insights database: a user asset project, or a
-	 * project whose type does not hold insights. In a cluster their copies in cloud
-	 * storage are deleted too, on a virtual thread, since the project may still be
-	 * opening inside a pull that holds the project's sync lock. A failure is logged
-	 * rather than thrown, since the project opens without the files.
-	 *
-	 * @param smssProp the project smss properties
-	 */
-	static void deleteInsightsDatabase(Properties smssProp) {
-		String projectId = smssProp.getProperty(Constants.PROJECT);
-		File projectFolder;
-		try {
-			projectFolder = new File(Utility.getBaseFolder() + File.separator + Constants.PROJECT_FOLDER,
-					SmssUtilities.getUniqueName(smssProp.getProperty(Constants.PROJECT_ALIAS), projectId));
-		} catch (IllegalArgumentException e) {
-			classLogger.error("Failed to find the folder of project {} to delete its unused insights database",
-					projectId, e);
-			return;
-		}
-
-		boolean deleted = false;
-		for (String fileName : INSIGHTS_DATABASE_FILES) {
-			File insightsFile = new File(projectFolder, fileName);
-			if (!insightsFile.isFile()) {
-				continue;
-			}
-			try {
-				Files.delete(insightsFile.toPath());
-				deleted = true;
-				classLogger.info("Deleted the unused insights database file {} of project {}",
-						Utility.cleanLogString(insightsFile.getAbsolutePath()), projectId);
-			} catch (IOException e) {
-				classLogger.error("Failed to delete the unused insights database file {} of project {}",
-						Utility.cleanLogString(insightsFile.getAbsolutePath()), projectId, e);
-			}
-		}
-
-		if (deleted && ClusterUtil.IS_CLUSTER) {
-			Thread.ofVirtual().name("delete-insights-db-" + projectId).start(() -> {
-				try {
-					ClusterUtil.deleteInsightsDB(projectId);
-				} catch (RuntimeException e) {
-					classLogger.warn("The unused insights database of project {} is still in cloud storage,"
-							+ " until the next full push of the project", projectId);
-				}
-			});
-		}
 	}
 
 	/**
@@ -557,8 +365,6 @@ public final class ProjectHelper {
 			insightSmssProp.put(Constants.USERNAME, "");
 			insightSmssProp.put(Constants.PASSWORD, "");
 		} else {
-			// An H2 url names the database without the .mv.db extension, which H2 adds
-			// to find the file
 			connURL = rdbmsInsightsType.getUrlPrefix() + ":nio:" + insightDatabaseLoc.replace(".mv.db", "");
 			insightSmssProp.put(Constants.USERNAME, "sa");
 			insightSmssProp.put(Constants.PASSWORD, "");
@@ -615,8 +421,6 @@ public final class ProjectHelper {
 					// TEMPORARY CHECK! - added 01/29/2022
 					if (!allCols.contains(InsightAdministrator.CACHE_MINUTES_COL.toUpperCase())
 							&& !allCols.contains(InsightAdministrator.CACHE_MINUTES_COL.toLowerCase())) {
-						// A database that accepts ADD COLUMN IF NOT EXISTS gets that form; the
-						// others get a plain ADD COLUMN, here and for each column below
 						if (queryUtil.allowIfExistsModifyColumnSyntax()) {
 							insightsRdbms.insertData(queryUtil.alterTableAddColumnIfNotExists(
 									InsightAdministrator.TABLE_NAME, InsightAdministrator.CACHE_MINUTES_COL, "INT"));
@@ -741,7 +545,7 @@ public final class ProjectHelper {
 		// extract engineIds from project including project_dependencies.json
 		Map<String, Map<String, Object>> uuidToFiles = ProjectHelper.countUuidsInProjectFolder(projectFolder);
 		// process engineIds and set project dependencies
-		Map<String, Object> engineInfo = ProjectHelper.splitKnownAndUnknownIds(uuidToFiles.keySet());
+		Map<String, Object> engineInfo = ProjectHelper.validateProjectDependencies(uuidToFiles.keySet());
 		Map<String, Map<String, String>> successMap = (Map<String, Map<String, String>>) engineInfo.get("success");
 		Set<String> failedSet = (Set<String>) engineInfo.get("failed");
 
@@ -791,8 +595,6 @@ public final class ProjectHelper {
 		Pattern UUID_PATTERN = Pattern.compile(UUID_PATTERN_STRING);
 		String folderPath = finalProjectFolderF.getAbsolutePath();
 
-		// Bytes that are not valid UTF-8 become replacement characters, so a file
-		// in another encoding is still searched instead of failing the read
 		CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPLACE)
 				.onUnmappableCharacter(CodingErrorAction.REPLACE);
 
@@ -817,8 +619,6 @@ public final class ProjectHelper {
 					Map<String, Integer> localCountMap = new HashMap<>();
 
 					lines.forEach(line -> {
-						// Splitting on every character but letters, digits and hyphens leaves a
-						// UUID inside quotes, a path or json as a token of its own
 						String[] tokens = line.split(TOKEN_SPLIT_REGEX);
 						for (String token : tokens) {
 							Matcher matcher = UUID_PATTERN.matcher(token.trim());
@@ -863,32 +663,29 @@ public final class ProjectHelper {
 	}
 
 	/**
-	 * Split ids into the engines and projects in the security database and the
-	 * rest. Reads the security database alone, so nothing is loaded or pulled, and
-	 * reads the types of the ids together ({@link CatalogTypes#readTypesOf}).
+	 * Split ids into those in the engine table and those that are not.
 	 *
 	 * @param engineIds the ids to check
-	 * @return a "success" map from engine or project id to its engineType (its own
-	 *         engine type or project type) and engineName, and a "failed" set of
-	 *         the ids that are neither
+	 * @return a "success" map from engine id to its engineType and engineName, and
+	 *         a "failed" set of the ids that are not engines
 	 */
-	private static Map<String, Object> splitKnownAndUnknownIds(Collection<String> engineIds) {
+	private static Map<String, Object> validateProjectDependencies(Collection<String> engineIds) {
 		Map<String, Map<String, String>> success = new HashMap<>();
 		Set<String> failed = new HashSet<>();
 
-		Map<String, String> catalogTypeById = CatalogTypes.readTypesOf(engineIds);
 		for (String engineId : engineIds) {
-			String catalogType = catalogTypeById.get(engineId);
-			if (catalogType == null) {
+			if (SecurityEngineUtils.containsEngineId(engineId)) {
+				IEngine.CATALOG_TYPE engineType = SecurityEngineUtils.getEngineType(engineId);
+				String engineName = SecurityEngineUtils.getEngineAliasForId(engineId);
+
+				Map<String, String> engineInfo = new HashMap<>();
+				engineInfo.put("engineType", engineType.toString());
+				engineInfo.put("engineName", engineName);
+
+				success.put(engineId, engineInfo);
+			} else {
 				failed.add(engineId);
-				continue;
 			}
-			String name = CatalogTypes.isProjectType(catalogType) ? SecurityProjectUtils.getProjectAliasForId(engineId)
-					: SecurityEngineUtils.getEngineAliasForId(engineId);
-			Map<String, String> engineInfo = new HashMap<>();
-			engineInfo.put("engineType", catalogType);
-			engineInfo.put("engineName", name);
-			success.put(engineId, engineInfo);
 		}
 
 		// build final result map to return
@@ -919,7 +716,7 @@ public final class ProjectHelper {
 				user, logger);
 		Map<String, Object> metadata = new HashMap<>();
 		metadata.put("tag", ModelInferenceLogsUtils.WORKSPACE_PROJECT_TAG);
-		SecurityProjectUtils.updateProjectMetadata(user, projectId, metadata);
+		SecurityProjectUtils.updateProjectMetadata(projectId, metadata);
 		return project;
 	}
 
@@ -943,7 +740,7 @@ public final class ProjectHelper {
 				gitCloneUrl, user, logger);
 		Map<String, Object> metadata = new HashMap<>();
 		metadata.put("tag", SKILL_PROJECT_TAG);
-		SecurityProjectUtils.updateProjectMetadata(user, projectId, metadata);
+		SecurityProjectUtils.updateProjectMetadata(projectId, metadata);
 		return project;
 	}
 

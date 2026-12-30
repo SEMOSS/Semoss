@@ -33,13 +33,13 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.UUID;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.engine.api.IModelEngine;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.function.FunctionParameter;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
@@ -80,8 +80,8 @@ public abstract class PromptGuardrailEngine extends AbstractGuardrailReactorFunc
 	}
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		this.modelEngineId = getRequiredSmssProperty(MODEL_ENGINE_ID_KEY);
 		configurePromptGuardrail();
@@ -119,17 +119,12 @@ public abstract class PromptGuardrailEngine extends AbstractGuardrailReactorFunc
 			return new GuardrailNounMetadata(this.judgeErrorVerdict.passes(), textToJudge, details);
 		}
 
-		String verdict = classification.toUpperCase();
-		boolean namesVerdict = verdict.contains("SAFE");
-		boolean pass = namesVerdict ? !verdict.contains("UNSAFE") : this.judgeErrorVerdict.passes();
+		boolean pass = !classification.toUpperCase().contains("UNSAFE");
 		classLogger.info("{}: classification='{}', pass={}", getClass().getSimpleName(), classification, pass);
 
 		Map<String, Object> details = new HashMap<>();
 		details.put("classification", classification);
 		details.put("modelEngineId", this.modelEngineId);
-		if (!namesVerdict) {
-			details.put("judgeErrorVerdict", this.judgeErrorVerdict.name());
-		}
 
 		String returnPrompt = pass || this.blockedMessage == null ? textToJudge : this.blockedMessage;
 		return new GuardrailNounMetadata(pass, returnPrompt, details);
@@ -146,8 +141,8 @@ public abstract class PromptGuardrailEngine extends AbstractGuardrailReactorFunc
 	}
 
 	/**
-	 * The verdict when the judge call fails, or its answer names neither SAFE nor
-	 * UNSAFE, and the SMSS sets no {@code JUDGE_ERROR_VERDICT}.
+	 * The verdict when the judge call fails and the SMSS sets no
+	 * {@code JUDGE_ERROR_VERDICT}.
 	 *
 	 * @return BLOCK, unless a guardrail lets calls through by default
 	 */

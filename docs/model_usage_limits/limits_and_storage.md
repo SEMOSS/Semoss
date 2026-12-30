@@ -48,22 +48,22 @@ its factories:
 | Factory | Source | `type` | `engineId` | `subjectId` / `subjectType` |
 | --- | --- | --- | --- | --- |
 | `direct(engineId, userId, type)` | Direct Limit | `USER` | the model | user id / login type |
-| `allModels(userId, type)` | User's General Limit | `USER` | null | user id / login type |
+| `allModels(userId, type)` | User's Total Model Limit | `USER` | null | user id / login type |
 | `team(engineId, teamId, teamType)` | Team Limit | `TEAM` | the model | team id / team type |
 | `teamTotal(teamId, teamType)` | Team Total (ceiling) | `TEAM` | null | team id / team type |
 | `publicUse(engineId)` | Public Use Limit | `PUBLIC` | the model | null / null |
-| `grantee(engineId, granteeEngineId, granteeEngineType)` | App Limit for an app, Engine Limit for an engine | `ENGINE` | the model | the app's or engine's id / its catalog type, `PROJECT` for an app |
 | `modelTotal(engineId)` | Model Total (ceiling) | `MODEL` | the model | null / null |
 | `platform()` | General Platform Limit | `PLATFORM` | null | null / null |
 
 `isDirect()` is a `USER` key with a model. `isCeiling()` is the Model Total and
 the Team Total.
 
-**Direct Limits and login types.** A grant in `ENGINEPERMISSION` keeps the user
-id and login type, and its Direct Limit keeps the same login type: the change's
-subject type, or else the one login type `SMSS_USER` has for that user id. The
-first admin's grants and limits, given before their first sign in, keep a null
-type until that sign in gives them its login type.
+**Direct Limits and login types.** A grant in `ENGINEPERMISSION` keeps only the
+user id, but its Direct Limit keeps the login type: the change's subject type,
+or else the one login type `SMSS_USER` has for that user id. When the login type
+is not known, the limit is stored with a null type and applies to that user id
+on any login. At startup, untyped Direct Limits get a type wherever the user id
+has a single login.
 
 ## Tables
 
@@ -83,10 +83,8 @@ The inference logs' `MESSAGE` table records each call's usage with
 `USER_TYPE`, the source billed (`BILLED_SOURCE_TYPE`, `BILLED_SUBJECT_ID`,
 `BILLED_SUBJECT_TYPE`) and `COST_MICROS`, with indexes on
 `(USER_ID, AGENT_ID, DATE_CREATED)` and
-`(BILLED_SOURCE_TYPE, BILLED_SUBJECT_ID, AGENT_ID, DATE_CREATED)`.
-`LOGGED_BEFORE_COST` marks a row logged before calls recorded their cost
-([cost and prices](cost_and_prices.md)). `MESSAGE` rows fill cold counters
-([enforcement](enforcement.md#filling-a-counter-from-the-logs)).
+`(BILLED_SOURCE_TYPE, BILLED_SUBJECT_ID, AGENT_ID, DATE_CREATED)`. These rows
+fill cold counters ([enforcement](enforcement.md#filling-a-counter-from-the-logs)).
 
 ## Reading and writing: `SecurityModelUsageLimitUtils`
 
@@ -102,6 +100,7 @@ Every read and write of a limit goes through
 | `setPlatformDefault(adminUtils, ...)`, `setTeamTotal(adminUtils, ...)` | Admin writes, with `SecurityAdminUtils` as proof of an admin |
 | `setLimit(connection, key, limit, by)` | Package-private write, in the caller's transaction |
 | `readJson(json)`, `normalize(limit)`, `findProblem(limit, key, costLimitsAvailable)`, `requireValid(...)` | Parsing and validation |
+| `version()` | The change version the guard caches paths by |
 
 **Writes go through permission batches.** `setLimit` is package-private, so a
 limit on a grant is written only by
@@ -109,19 +108,19 @@ limit on a grant is written only by
 in the same transaction as the grant it belongs to (see
 [who sets limits](who_sets_limits.md)). `setLimit` deletes every row of the key
 and inserts one new row with its rules, keeping who first added the limit. A
-`null` limit deletes the key and writes nothing.
+`null` limit deletes the key and writes nothing. Writing a typed Direct Limit
+also replaces that user's untyped one.
 
-**The change version.** Each server keeps a counter in memory,
-[AccessChangeVersion](../../src/prerna/auth/utils/AccessChangeVersion.java). A
-write commits first, then calls `AccessChangeVersion.markChanged()`, which moves
-the version. The guard caches each person's path under the version it was read
-at and reads it again as soon as the version differs, so a change applies on the
-next call on that server. Other servers of a cluster read it within 30 seconds,
-when their cached path expires.
+**The change version.** Each server keeps a counter in memory. A write commits
+first, then calls `markChanged()`, which moves the version. The guard caches
+each person's path under the version it was read at and reads it again as soon
+as the version differs, so a change applies on the next call on that server.
+Other servers of a cluster read it within 30 seconds, when their cached path
+expires.
 
-**Finding a Direct Limit.** `findDirectLimit` looks up the limit kept with the
-login type asked. With no type asked, it returns the untyped limit, or the only
-Direct Limit the user id has. When the user id has typed limits on several
+**Finding a Direct Limit.** `findDirectLimit` looks up the typed limit first,
+then the untyped one. With no type asked, it returns the untyped limit, or the
+only Direct Limit the user id has. When the user id has typed limits on several
 logins and none is untyped, it returns null, since it cannot tell which one
 applies.
 
@@ -142,7 +141,7 @@ problem as an `IllegalArgumentException`.
 | Every rule has a metric, a window and counts | "Each rule needs a metric, a window and whose use it counts" |
 | A window length is in range | "A minute window is 1 to 59 minutes long ..." |
 | Amounts are 1 or more | "Each rule's amount is 1 or more" |
-| `SHARED` only on a team, an app, an engine, public use and the Model Total | "Only a team, an app, an engine, public use and a model's total can have shared rules" |
+| `SHARED` only on a team, public use and the Model Total | "Only a team, public use and a model's total can have shared rules" |
 | A ceiling has shared rules only | "... has shared rules only" |
 | Cost on a model needs known prices | "This model has no known prices, so its limits cannot count cost" |
 | One rule per metric, window, length and counts | "A limit has only one rule for each metric, window and whose use it counts" |
@@ -150,3 +149,13 @@ problem as an `IllegalArgumentException`.
 Limits across all models (`engineId` null) can always have cost rules; they
 count only the models with known prices
 ([cost and prices](cost_and_prices.md#where-cost-counts)).
+
+## Column migration
+
+[ModelUsageLimitColumnMigration](../../src/prerna/auth/utils/ModelUsageLimitColumnMigration.java)
+runs at startup on a security database that still has the earlier limit
+columns on `ENGINEPERMISSION` and `SMSS_USER`. It copies each row's limit into
+`MODELUSAGELIMIT` as one `EACH_PERSON` rule (an `ALL_TIME` frequency becomes
+`YEAR`), in one transaction that locks the rows so two servers starting together
+copy once, then drops the columns. A limit already set on a key is kept and not
+overwritten by the copy.

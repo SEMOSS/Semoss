@@ -275,7 +275,7 @@ public final class BrainMemoryUtils {
 					insertLinks(conn, ownerId, ownerType, id, about, now);
 				}
 				if (accept) {
-					supersede(conn, ownerId, ownerType, current, now);
+					supersede(conn, ownerId, ownerType, current.replacesId(), now);
 				}
 			});
 			return toMap(find(ownerId, ownerType, id), null);
@@ -357,7 +357,7 @@ public final class BrainMemoryUtils {
 				case ACCEPT -> {
 					require(SUGGESTED.equals(state), "Only a suggestion can be accepted");
 					setState(conn, ownerId, ownerType, memory, ACTIVE, true, now);
-					supersede(conn, ownerId, ownerType, memory, now);
+					supersede(conn, ownerId, ownerType, memory.replacesId(), now);
 				}
 				case CONFIRM -> {
 					require(ACTIVE.equals(state), "Only an active memory can be confirmed");
@@ -374,7 +374,7 @@ public final class BrainMemoryUtils {
 				case RESTORE -> {
 					require(DISMISSED.equals(state), "Only a dismissed memory can be restored");
 					setState(conn, ownerId, ownerType, memory, ACTIVE, false, now);
-					supersede(conn, ownerId, ownerType, memory, now);
+					supersede(conn, ownerId, ownerType, memory.replacesId(), now);
 				}
 				case REOPEN -> {
 					// the owner's Undo of Keep: back to a suggestion, and what it replaced comes back
@@ -389,7 +389,7 @@ public final class BrainMemoryUtils {
 				}
 				case UNCONFIRM -> {
 					require(ACTIVE.equals(state) && !BrainProfileUtils.YOU.equals(memory.origin()),
-							"Only a memory your Digital Twin saved can be unconfirmed");
+							"Only a memory the assistant saved can be unconfirmed");
 					CollaborationDbUtils.update(conn, "UPDATE BRAIN_MEMORY SET CONFIRMED = ?, CONFIRMED_AT = ?, "
 							+ "UPDATED_AT = ?" + OWNED + " AND MEMORY_ID = ?", false, null, now, ownerId, ownerType,
 							memory.id());
@@ -402,28 +402,6 @@ public final class BrainMemoryUtils {
 		result.put("memory", toMap(find(ownerId, ownerType, memoryId), null));
 		result.put("restored", restored[0] == null ? null : toMap(find(ownerId, ownerType, restored[0]), null));
 		return result;
-	}
-
-	/** Keeps a memory in every prompt. What wrote it, and whether the owner confirmed it, stay as they are. */
-	static void pin(String ownerId, String ownerType, String memoryId) {
-		CollaborationDbUtils.update(
-				"UPDATE BRAIN_MEMORY SET PINNED = ? WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND MEMORY_ID = ?", true, ownerId,
-				ownerType, memoryId);
-	}
-
-	/** Takes a memory out of use because a skill or note says it now. */
-	static void moveAway(String ownerId, String ownerType, String memoryId) {
-		changeState(ownerId, ownerType, memoryId, ACTIVE, SUPERSEDED);
-	}
-
-	/** Back in use after moveAway. */
-	static void moveBack(String ownerId, String ownerType, String memoryId) {
-		changeState(ownerId, ownerType, memoryId, SUPERSEDED, ACTIVE);
-	}
-
-	private static void changeState(String ownerId, String ownerType, String memoryId, String from, String to) {
-		CollaborationDbUtils.update("UPDATE BRAIN_MEMORY SET STATE = ?, UPDATED_AT = ?" + OWNED
-				+ " AND MEMORY_ID = ? AND STATE = ?", to, CollaborationDbUtils.now(), ownerId, ownerType, memoryId, from);
 	}
 
 	// ---- assistant: Remember, Forget, SearchMemories ----
@@ -471,12 +449,12 @@ public final class BrainMemoryUtils {
 						about.isEmpty() ? target.about() : about);
 				CollaborationDbUtils.inTransaction(conn -> {
 					insert(conn, ownerId, ownerType, created);
-					supersede(conn, ownerId, ownerType, created, now);
+					supersede(conn, ownerId, ownerType, target.id(), now);
 				});
 				return toolResult(ownerId, ownerType, UPDATED, "Saved; it replaces the older memory.",
 						find(ownerId, ownerType, created.id()), find(ownerId, ownerType, target.id()), null);
 			}
-			Memory same = identical(load(ownerId, ownerType, Set.of(ACTIVE, SUGGESTED, DISMISSED)), text, about);
+			Memory same = alike(load(ownerId, ownerType, Set.of(ACTIVE, SUGGESTED, DISMISSED)), text, about);
 			if (same != null && ACTIVE.equals(same.state())) {
 				return toolResult(ownerId, ownerType, EXISTS, "Already remembered; nothing changed.", same, null,
 						null);
@@ -484,7 +462,7 @@ public final class BrainMemoryUtils {
 			if (same != null && SUGGESTED.equals(same.state())) {
 				CollaborationDbUtils.inTransaction(conn -> {
 					setState(conn, ownerId, ownerType, same, ACTIVE, false, now);
-					supersede(conn, ownerId, ownerType, same, now);
+					supersede(conn, ownerId, ownerType, same.replacesId(), now);
 				});
 				return toolResult(ownerId, ownerType, SAVED,
 						"Saved. It was waiting as a suggestion; it is now in use, and the owner can undo it.",
@@ -547,13 +525,6 @@ public final class BrainMemoryUtils {
 		List<Memory> ranked = query == null || query.isBlank() ? memories : rank(memories, query, names);
 		if (query == null || query.isBlank()) {
 			ranked.sort(Comparator.comparing(Memory::updatedAt, Comparator.nullsLast(Comparator.reverseOrder())));
-		} else {
-			// a job asked for by its name comes first, whatever the memory's own words
-			Map<String, String> jobs = CollaborationLearning.jobs(ownerId, ownerType);
-			Set<Memory> found = new LinkedHashSet<>(memories.stream()
-					.filter(memory -> CollaborationLearning.sameName(jobs.get(memory.id()), query)).toList());
-			found.addAll(ranked);
-			ranked = new ArrayList<>(found);
 		}
 		int max = Math.min(Math.max(limit == null ? SEARCH_LIMIT : limit, 1), MAX_SEARCH_LIMIT);
 		List<Map<String, Object>> items = new ArrayList<>();
@@ -569,50 +540,29 @@ public final class BrainMemoryUtils {
 		return result;
 	}
 
-	/** One memory the review of a chat proposes; refs and replaces are already resolved and checked. */
+	/** One memory the review of a finished chat proposes; refs and replaces are already resolved and checked. */
 	record Suggestion(String kind, String text, List<Ref> about, String replacesId, String messageId) {
 	}
 
 	/**
-	 * Saves what the review of a chat learned, as Remember does in a chat. A new memory, or a correction of one the
-	 * assistant learned, is in use right away and stays unconfirmed. A correction of a memory the owner wrote or
-	 * confirmed waits as a suggestion, which nothing uses until they keep it. One that says what a memory already
-	 * says, a pending suggestion, or one the owner turned down is skipped.
+	 * Saves the review's proposals as suggestions, which nothing uses until the owner accepts them. One that says
+	 * what a memory already says, a pending suggestion, or one the owner turned down is skipped.
 	 */
-	static List<Memory> learn(String ownerId, String ownerType, List<Suggestion> suggestions, String threadId,
+	static List<Memory> suggest(String ownerId, String ownerType, List<Suggestion> suggestions, String threadId,
 			String roomId) {
 		List<Memory> created = new ArrayList<>();
 		Timestamp now = CollaborationDbUtils.now();
 		synchronized (CollaborationDbUtils.ownerLock(LOCK, ownerId, ownerType)) {
 			List<Memory> known = new ArrayList<>(load(ownerId, ownerType, Set.of(ACTIVE, SUGGESTED, DISMISSED)));
 			for (Suggestion suggestion : suggestions) {
-				// only a memory still in use can be corrected; otherwise this is a new memory
-				Memory target = known.stream()
-						.filter(m -> m.id().equals(suggestion.replacesId()) && ACTIVE.equals(m.state())).findFirst()
-						.orElse(null);
-				// a correction keeps the old links unless it names its own
-				List<Ref> about = target != null && suggestion.about().isEmpty() ? target.about() : suggestion.about();
-				// a correction is alike the memory it replaces; only the others can make it a repeat
-				List<Memory> others = known.stream().filter(m -> m != target).toList();
-				if (alike(others, suggestion.text(), about) != null
-						|| (target != null && identical(List.of(target), suggestion.text(), about) != null)) {
+				if (alike(known, suggestion.text(), suggestion.about()) != null) {
 					continue;
 				}
-				boolean ask = target != null && target.ownerWrote();
-				Memory memory = new Memory(newId(ownerId, ownerType), suggestion.kind(), suggestion.text(),
-						ask ? SUGGESTED : ACTIVE, WorkThreadInsights.BRAIN, false, target != null && target.pinned(),
-						target == null ? null : target.id(), null,
+				Memory memory = new Memory(newId(ownerId, ownerType), suggestion.kind(), suggestion.text(), SUGGESTED,
+						WorkThreadInsights.BRAIN, false, false, suggestion.replacesId(), null,
 						new Source(FROM_CHAT_REVIEW, threadId, roomId, suggestion.messageId(), null, null), now, now,
-						null, about);
-				CollaborationDbUtils.inTransaction(conn -> {
-					insert(conn, ownerId, ownerType, memory);
-					if (!ask) {
-						supersede(conn, ownerId, ownerType, memory, now);
-					}
-				});
-				if (!ask) {
-					known.remove(target);
-				}
+						null, suggestion.about());
+				CollaborationDbUtils.inTransaction(conn -> insert(conn, ownerId, ownerType, memory));
 				known.add(memory);
 				created.add(memory);
 			}
@@ -866,17 +816,6 @@ public final class BrainMemoryUtils {
 		return null;
 	}
 
-	/** The memory with the same words and a link in common, or neither linked; "on March 5" is not "on March 3". */
-	static Memory identical(List<Memory> memories, String text, List<Ref> about) {
-		String said = words(text);
-		for (Memory memory : memories) {
-			if (!said.isEmpty() && said.equals(words(memory.text())) && sameScope(memory.about(), about)) {
-				return memory;
-			}
-		}
-		return null;
-	}
-
 	private static boolean sameScope(List<Ref> a, List<Ref> b) {
 		if (a.isEmpty() || b.isEmpty()) {
 			return true;
@@ -933,7 +872,7 @@ public final class BrainMemoryUtils {
 
 	static Set<String> terms(String text) {
 		Set<String> terms = new LinkedHashSet<>();
-		String norm = words(text);
+		String norm = text == null ? "" : text.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
 		if (norm.isEmpty()) {
 			return terms;
 		}
@@ -946,10 +885,6 @@ public final class BrainMemoryUtils {
 			}
 		}
 		return terms;
-	}
-
-	private static String words(String text) {
-		return text == null ? "" : text.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
 	}
 
 	// ---- validation ----
@@ -1127,39 +1062,13 @@ public final class BrainMemoryUtils {
 		}
 	}
 
-	// the memory a newer one replaced steps aside; when another replacement already took its place, that one steps
-	// aside instead and the newer one records it, so one version stays in use and an undo brings back the one it displaced
-	private static void supersede(Connection conn, String ownerId, String ownerType, Memory newer, Timestamp now)
+	// the memory a newer one replaced steps aside
+	private static void supersede(Connection conn, String ownerId, String ownerType, String memoryId, Timestamp now)
 			throws SQLException {
-		String inUse = inUse(conn, ownerId, ownerType, newer.replacesId(), newer.id());
-		if (inUse == null) {
-			return;
+		if (memoryId != null) {
+			CollaborationDbUtils.update(conn, "UPDATE BRAIN_MEMORY SET STATE = ?, UPDATED_AT = ?" + OWNED
+					+ " AND MEMORY_ID = ? AND STATE = ?", SUPERSEDED, now, ownerId, ownerType, memoryId, ACTIVE);
 		}
-		CollaborationDbUtils.update(conn, "UPDATE BRAIN_MEMORY SET STATE = ?, UPDATED_AT = ?" + OWNED
-				+ " AND MEMORY_ID = ? AND STATE = ?", SUPERSEDED, now, ownerId, ownerType, inUse, ACTIVE);
-		if (!inUse.equals(newer.replacesId())) {
-			CollaborationDbUtils.update(conn, "UPDATE BRAIN_MEMORY SET REPLACES_ID = ?" + OWNED + " AND MEMORY_ID = ?",
-					inUse, ownerId, ownerType, newer.id());
-		}
-	}
-
-	// the version of memoryId in use: itself, or the newer memory that replaced it; null when none is
-	private static String inUse(Connection conn, String ownerId, String ownerType, String memoryId, String newerId) {
-		Set<String> seen = new HashSet<>();
-		for (String id = memoryId; id != null && seen.add(id);) {
-			String at = id;
-			// active sorts before superseded, so a replacement in use comes first
-			List<String[]> rows = CollaborationDbUtils.query(conn, "SELECT MEMORY_ID, STATE FROM BRAIN_MEMORY" + OWNED
-					+ " AND (MEMORY_ID = ? OR REPLACES_ID = ?) AND MEMORY_ID <> ? AND STATE IN (?, ?) ORDER BY STATE",
-					rs -> new String[] { rs.getString(1), rs.getString(2) }, ownerId, ownerType, at, at, newerId, ACTIVE,
-					SUPERSEDED);
-			String state = rows.stream().filter(row -> row[0].equals(at)).map(row -> row[1]).findFirst().orElse(null);
-			if (!SUPERSEDED.equals(state)) {
-				return ACTIVE.equals(state) ? at : null;
-			}
-			id = rows.stream().filter(row -> !row[0].equals(at)).map(row -> row[0]).findFirst().orElse(null);
-		}
-		return null;
 	}
 
 	// and comes back when the newer one goes
