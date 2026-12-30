@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.reactor.export;
 
+import java.io.IOException;
 import java.util.List;
 
 import org.apache.logging.log4j.LogManager;
@@ -84,19 +85,34 @@ public class QueryRowCountReactor extends AbstractReactor {
 		if (frame == null) {
 			throw new IllegalArgumentException("Query Struct is of type " + qs.getQsType() + " but no frame is set");
 		}
-		long numRows = 0;
-		try (IRawSelectWrapper iterator = frame.query(qs)) {
+		IRawSelectWrapper iterator = null;
+		try {
+			iterator = frame.query(qs);
 			long start = System.currentTimeMillis();
 			logger.info("Query Row Count : Executing query on frame {}", frame.getName());
-			numRows = iterator.getNumRows();
+			long numRows = iterator.getNumRows();
 			long end = System.currentTimeMillis();
 			logger.info("Query Row Count : Frame {} execution time = {}ms", frame.getName(), (end - start));
+			return new NounMetadata(numRows, PixelDataType.CONST_INT, PixelOperationType.QUERY_ROW_COUNT);
 		} catch (Exception e) {
 			classLogger.error("Error counting query rows on frame {}", frame.getName(), e);
-			throw new IllegalArgumentException(
-					"Error occurred retrieving the count of the query with message " + e.getMessage(), e);
+			if (iterator == null) {
+				throw new IllegalArgumentException(
+						"Error occurred retrieving the query with message " + e.getMessage());
+			} else {
+				throw new IllegalArgumentException(
+						"Error occurred retrieving the count of the query with message " + e.getMessage());
+			}
+		} finally {
+			if (iterator != null) {
+				try {
+					iterator.close();
+				} catch (IOException e) {
+					classLogger.error("Failed to close the iterator after counting query rows on frame {}",
+							frame.getName(), e);
+				}
+			}
 		}
-		return new NounMetadata(numRows, PixelDataType.CONST_INT, PixelOperationType.QUERY_ROW_COUNT);
 	}
 
 	/**
@@ -110,19 +126,34 @@ public class QueryRowCountReactor extends AbstractReactor {
 		if (engine == null) {
 			throw new IllegalArgumentException("Query Struct is of type " + qs.getQsType() + " but no engine is set");
 		}
-		long numRows = 0;
-		try (IRawSelectWrapper iterator = WrapperManager.getInstance().getRawWrapper(engine, qs, true)) {
+		IRawSelectWrapper iterator = null;
+		try {
+			iterator = WrapperManager.getInstance().getRawWrapper(engine, qs, true);
 			long start = System.currentTimeMillis();
 			logger.info("Query Row Count : Executing query on engine {}", engine.getEngineId());
-			numRows = iterator.getNumRows();
+			long numRows = iterator.getNumRows();
 			long end = System.currentTimeMillis();
 			logger.info("Query Row Count : Engine {} execution time = {}ms", engine.getEngineId(), (end - start));
+			return new NounMetadata(numRows, PixelDataType.CONST_INT, PixelOperationType.QUERY_ROW_COUNT);
 		} catch (Exception e) {
 			classLogger.error("Error counting query rows on engine {}", engine.getEngineId(), e);
-			throw new IllegalArgumentException(
-					"Error occurred retrieving the count of the query with message " + e.getMessage(), e);
+			if (iterator == null) {
+				throw new IllegalArgumentException(
+						"Error occurred retrieving the query with message " + e.getMessage());
+			} else {
+				throw new IllegalArgumentException(
+						"Error occurred retrieving the count of the query with message " + e.getMessage());
+			}
+		} finally {
+			if (iterator != null) {
+				try {
+					iterator.close();
+				} catch (IOException e) {
+					classLogger.error("Failed to close the iterator after counting query rows on engine {}",
+							engine.getEngineId(), e);
+				}
+			}
 		}
-		return new NounMetadata(numRows, PixelDataType.CONST_INT, PixelOperationType.QUERY_ROW_COUNT);
 	}
 
 	/**

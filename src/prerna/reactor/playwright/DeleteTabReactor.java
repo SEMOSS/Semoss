@@ -31,19 +31,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-
 import com.microsoft.playwright.Page;
 
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 public class DeleteTabReactor extends AbstractReactor {
-
-	private static final Logger classLogger = LogManager.getLogger(DeleteTabReactor.class);
 
 	public DeleteTabReactor() {
 		this.keysToGet = new String[] { "sessionId", "tabId" };
@@ -91,7 +85,7 @@ public class DeleteTabReactor extends AbstractReactor {
 			try {
 				page.close();
 			} catch (Exception e) {
-				classLogger.warn("Failed to close page for tab {}; continuing with tab removal", tabId, e);
+				// ignore close errors
 			}
 		}
 
@@ -109,10 +103,18 @@ public class DeleteTabReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Deletes a specific tab within a Playwright session, including its history and associated page.")
-				.key("sessionId", "The id of the session to delete the playwright opened tab")
-				.key("tabId", "The id of the tab in the session that you want to delete");
+	public String getReactorDescription() {
+		return "Deletes a specific tab within a Playwright session, including its history and associated page.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals("sessionId")) {
+			return "The id of the session to delete the playwright opened tab";
+		} else if (key.equals("tabId")) {
+			return "The id of the tab in the session that you want to delete";
+		}
+
+		return super.getDescriptionForKey(key);
 	}
 }

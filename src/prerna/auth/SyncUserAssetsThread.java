@@ -31,14 +31,13 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Map;
 
+import javax.servlet.http.HttpSession;
+
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import jakarta.servlet.http.HttpSession;
 import prerna.cluster.util.ClusterUtil;
-import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.util.Constants;
-import prerna.util.InternalUtility;
 
 public class SyncUserAssetsThread implements Runnable {
 
@@ -97,18 +96,7 @@ public class SyncUserAssetsThread implements Runnable {
 			if (assetIds != null) {
 				for (String assetAppId : assetIds) {
 					try {
-						// a project that cannot be opened on this server has nothing to back
-						// up, and what stopped it from opening is in the log already
-						if (InternalUtility.getUserAssetProject(assetAppId) == null) {
-							classLogger.warn("Skipped the backup of user asset project {} to cloud storage, "
-									+ "as it could not be opened on this server", assetAppId);
-							continue;
-						}
 						ClusterUtil.pushUserAsset(assetAppId);
-					} catch (SemossPixelException e) {
-						// the pull or push that failed is in the log with its cause already
-						classLogger.warn("User asset project {} was not backed up to cloud storage: {}", assetAppId,
-								e.getMessage());
 					} catch (Exception e) {
 						classLogger.error("Failed to push user asset app {} to cloud storage", assetAppId, e);
 					}

@@ -30,7 +30,6 @@ package prerna.util;
 import java.util.List;
 
 import prerna.auth.utils.SecurityOwlCreator;
-import prerna.collaboration.CollaborationOwlCreator;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsOwlCreator;
 import prerna.engine.impl.owl.AbstractOwlCreator;
@@ -63,7 +62,7 @@ public class SystemDatabaseSchemaUtils {
 	 *         backed by an OWL creator)
 	 */
 	public static boolean isSystemDatabase(String databaseId) {
-		return databaseId != null && SystemDefaultEngines.getDatabasesWithGeneratedOwl().contains(databaseId);
+		return databaseId != null && SystemDefaultDatabases.getDatabasesWithGeneratedOwl().contains(databaseId);
 	}
 
 	/**
@@ -71,31 +70,27 @@ public class SystemDatabaseSchemaUtils {
 	 * per column - for a system default database, sourced from that engine's OWL
 	 * creator.
 	 *
-	 * @param databaseId one of the {@link SystemDefaultEngines} ids
+	 * @param databaseId one of the {@link SystemDefaultDatabases} ids
 	 * @return the flattened table/column/datatype schema
 	 * @throws IllegalArgumentException if the id is not a system default database
 	 */
 	public static List<OwlColumn> getSystemDatabaseSchema(String databaseId) {
 		if (!isSystemDatabase(databaseId)) {
 			throw new IllegalArgumentException("'" + databaseId + "' is not a system default database. Valid ids are: "
-					+ SystemDefaultEngines.getDatabasesWithGeneratedOwl());
+					+ SystemDefaultDatabases.getDatabasesWithGeneratedOwl());
 		}
 
 		IRDBMSEngine engine = SystemEngineRegistry.getSystemEngine(databaseId);
-		if (engine == null) {
-			throw new IllegalStateException("System database '" + databaseId + "' is not loaded");
-		}
 		AbstractSqlQueryUtil queryUtil = engine.getQueryUtil();
 
 		AbstractOwlCreator owlCreator = switch (databaseId) {
 		case Constants.SECURITY_DB -> new SecurityOwlCreator(queryUtil);
 		case Constants.LOCAL_MASTER_DB -> new LocalMasterOwlCreator(queryUtil);
-		case Constants.SCHEDULER_DB -> new SchedulerOwlCreator(queryUtil);
+		case Constants.SCHEDULER_DB -> new SchedulerOwlCreator();
 		case Constants.THEMING_DB -> new ThemeOwlCreator(queryUtil);
 		case Constants.USER_TRACKING_DB -> new UserTrackingOwlCreator(queryUtil);
 		case Constants.PROMPT_DB -> new PromptOwlCreator(queryUtil);
 		case Constants.NOTIFICATION_DB -> new NotificationOwlCreator(queryUtil);
-		case Constants.COLLABORATION_DB -> new CollaborationOwlCreator(queryUtil);
 		case Constants.AUDIT_LOGS_DB -> new AuditLogsDbOwlCreator(queryUtil);
 		case Constants.MODEL_INFERENCE_LOGS_DB -> new ModelInferenceLogsOwlCreator(queryUtil);
 		default ->

@@ -37,43 +37,96 @@ import org.apache.logging.log4j.Logger;
 import org.nustaq.serialization.FSTObjectInput;
 import org.nustaq.serialization.FSTObjectOutput;
 
-public final class FstUtil {
+public class FstUtil {
 
 	private static final Logger classLogger = LogManager.getLogger(FstUtil.class);
-	private static final int LENGTH_PREFIX_SIZE = Integer.BYTES;
-
-	private FstUtil() {
-		throw new IllegalStateException("Utility class");
-	}
 
 	public static byte[] serialize(Object input) {
-		ByteArrayOutputStream outputBytes = new ByteArrayOutputStream();
-		try (FSTObjectOutput output = new FSTObjectOutput(outputBytes)) {
-			output.writeObject(input);
+		ByteArrayOutputStream baos = null;
+		FSTObjectOutput fo = null;
+		try {
+			// write it back
+			baos = new ByteArrayOutputStream();
+			// FST
+			fo = new FSTObjectOutput(baos);
+			fo.writeObject(input);
+			fo.close();
+			byte[] retArr = baos.toByteArray();
+			return retArr;
 		} catch (IOException e) {
-			classLogger.error("Failed to serialize object with FST", e);
-			return null;
+			classLogger.error(Constants.STACKTRACE, e);
+		} finally {
+			if (fo != null) {
+				try {
+					fo.close();
+				} catch (IOException e) {
+					classLogger.error(Constants.STACKTRACE, e);
+				}
+			}
+			if (baos != null) {
+				try {
+					baos.close();
+				} catch (IOException e) {
+					classLogger.error(Constants.STACKTRACE, e);
+				}
+			}
 		}
-		return outputBytes.toByteArray();
+		return null;
 	}
 
 	public static Object deserialize(byte[] data) {
-		try (FSTObjectInput input = new FSTObjectInput(new ByteArrayInputStream(data))) {
-			return input.readObject();
+		ByteArrayInputStream bais = null;
+		FSTObjectInput fi = null;
+		try {
+			bais = new ByteArrayInputStream(data);
+			fi = new FSTObjectInput(bais);
+			Object object = fi.readObject();
+			return object;
 		} catch (Exception e) {
-			classLogger.error("Failed to deserialize FST data", e);
-			return null;
+			classLogger.error(Constants.STACKTRACE, e);
+		} finally {
+			if (fi != null) {
+				try {
+					fi.close();
+				} catch (IOException e) {
+					classLogger.error(Constants.STACKTRACE, e);
+				}
+			}
+			if (bais != null) {
+				try {
+					bais.close();
+				} catch (IOException e) {
+					classLogger.error(Constants.STACKTRACE, e);
+				}
+			}
 		}
+		return null;
 	}
 
 	public static byte[] packBytes(Object obj) {
-		byte[] serialized = serialize(obj);
-		if (serialized == null) {
-			return null;
+		byte[] psBytes = FstUtil.serialize(obj);
+
+		if (psBytes == null) {
+			return psBytes;
+		}
+		// get the length
+		int length = psBytes.length;
+
+		// make this into array
+		byte[] lenBytes = ByteBuffer.allocate(4).putInt(length).array();
+
+		// pack both of these
+		byte[] finalByte = new byte[psBytes.length + lenBytes.length];
+
+		for (int lenIndex = 0; lenIndex < lenBytes.length; lenIndex++) {
+			finalByte[lenIndex] = lenBytes[lenIndex];
 		}
 
-		return ByteBuffer.allocate(LENGTH_PREFIX_SIZE + serialized.length).putInt(serialized.length).put(serialized)
-				.array();
+		for (int lenIndex = 0; lenIndex < psBytes.length; lenIndex++) {
+			finalByte[lenIndex + lenBytes.length] = psBytes[lenIndex];
+		}
+
+		return finalByte;
 	}
 
 }
