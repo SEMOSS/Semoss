@@ -35,7 +35,6 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IModelEngine;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -66,7 +65,7 @@ public class VisionReactor extends AbstractReactor {
 
 		// We do NOT want to decode base64 encoded images
 		if (image.startsWith("http")) {
-			image = Utility.decodeURIComponentWhenEncoded(image);
+			image = Utility.decodeURIComponent(image);
 		}
 
 		Map<String, Object> paramMap = getMap();
@@ -74,6 +73,7 @@ public class VisionReactor extends AbstractReactor {
 		if (paramMap == null) {
 			paramMap = new HashMap<String, Object>();
 		}
+
 		paramMap.put("image_url", image);
 
 		Map<String, Object> output = modelEngine.ask(prompt, null, this.insight, paramMap).toMap();
@@ -100,11 +100,18 @@ public class VisionReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("This method is used to run a vision task with an Image-Text-to-Text model")
-				.key(ReactorKeysEnum.COMMAND, "This is the vision prompt to execute against the model")
-				.key(ReactorKeysEnum.IMAGE, "The image URL or base64 string for the vision task.");
+	public String getReactorDescription() {
+		return "This method is used to run a vision task with an Image-Text-to-Text model";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.COMMAND.getKey())) {
+			return "This is the vision prompt to execute against the model";
+		} else if (key.equals(ReactorKeysEnum.IMAGE.getKey())) {
+			return "The image URL or base64 string for the vision task.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

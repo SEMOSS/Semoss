@@ -30,17 +30,11 @@ package prerna.reactor.playwright;
 import java.util.HashMap;
 import java.util.Map;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 public class CheckNetworkIdleReactor extends AbstractReactor {
-
-	private static final Logger classLogger = LogManager.getLogger(CheckNetworkIdleReactor.class);
 
 	private static final long DEFAULT_QUIET_MS = 500;
 
@@ -64,8 +58,8 @@ public class CheckNetworkIdleReactor extends AbstractReactor {
 		if (quietRaw != null) {
 			try {
 				quietMillis = Long.parseLong(quietRaw);
-			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid quietMillis value '{}'; using default of {} ms", quietRaw, DEFAULT_QUIET_MS);
+			} catch (NumberFormatException ignore) {
+				// use default
 			}
 		}
 
@@ -88,11 +82,17 @@ public class CheckNetworkIdleReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Checks if the network activity for a specific Playwright session tab is idle.")
-				.key("quietMillis", key -> key.type(Integer.class).description(
-						"How many milliseconds the tab must go with no requests in flight and no network activity to count as idle; defaults to 500."))
-				.key("sessionId", "The id for the current session").key("tabId", "the tab id for the current session ");
+	public String getReactorDescription() {
+		return "Checks if the network activity for a specific Playwright session tab is idle.";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals("sessionId")) {
+			return "The id for the current session";
+		} else if (key.equals("tabId")) {
+			return "the tab id for the current session ";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

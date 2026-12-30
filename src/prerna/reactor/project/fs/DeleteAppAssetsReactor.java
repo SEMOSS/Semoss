@@ -29,9 +29,7 @@ package prerna.reactor.project.fs;
 
 import java.io.File;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -39,13 +37,12 @@ import org.eclipse.jgit.api.Git;
 
 import prerna.auth.AccessToken;
 import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.EngineUtility;
@@ -66,7 +63,12 @@ public class DeleteAppAssetsReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
+
 		User user = this.insight.getUser();
+		// check if user is logged in
+		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
+			throwAnonymousUserError();
+		}
 
 		String projectId = this.keyValue.get(this.keysToGet[0]);
 		if (!SecurityProjectUtils.userCanEditProject(user, projectId)) {
@@ -134,27 +136,23 @@ public class DeleteAppAssetsReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Delete a single or multiple files in the projects assets folder")
-				.key(ReactorKeysEnum.PROJECT, "The unique id for the project/app")
-				.key(ReactorKeysEnum.FILE_PATH,
-						"""
-								Names of the file(s) to delete. This relative path should assume the prefix of '/version/assets/' and not include the prefix in the string value.
-								If no value passed in, all files in '/version/assets/' will be deleted.";
-								""")
-				.key(ReactorKeysEnum.COMMENT_KEY,
-						"Comment to add while removing the files within the git repository for the project");
+	public String getReactorDescription() {
+		return "Delete a single or multiple files in the projects assets folder";
 	}
 
 	@Override
-	public Map<String, String> getMcpToolMetadata() {
-		Map<String, String> meta = new HashMap<>();
-		// default to auto execution for reactors
-		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
-		// sidebar to view default json for reactor input+output
-		meta.put(MCPUtility.UI_DISPLAY_LOCATION, MCPUtility.MCPDisplayOption.SIDEBAR.getValue());
-		return meta;
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.PROJECT.getKey())) {
+			return "The unique id for the project/app";
+		} else if (key.equals(ReactorKeysEnum.FILE_PATH.getKey())) {
+			return """
+					Names of the file(s) to delete. This relative path should assume the prefix of '/version/assets/' and not include the prefix in the string value.
+					If no value passed in, all files in '/version/assets/' will be deleted.";
+					""";
+		} else if (key.equals(ReactorKeysEnum.COMMENT_KEY.getKey())) {
+			return "Comment to add while removing the files within the git repository for the project";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

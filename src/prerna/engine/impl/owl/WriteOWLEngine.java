@@ -35,22 +35,23 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.Semaphore;
 
 import org.apache.jena.vocabulary.OWL;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.eclipse.rdf4j.model.vocabulary.RDF;
-import org.eclipse.rdf4j.model.vocabulary.RDFS;
+import org.openrdf.model.vocabulary.RDF;
+import org.openrdf.model.vocabulary.RDFS;
 
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IHeadersDataRow;
 import prerna.engine.api.IRDFDatabase;
 import prerna.engine.api.IRawSelectWrapper;
-import prerna.engine.impl.rdf.RDFFileRDF4JEngine;
+import prerna.engine.impl.rdf.RDFFileSesameEngine;
 import prerna.masterdatabase.utility.MetadataUtility;
 import prerna.query.querystruct.AbstractQueryStruct;
 import prerna.query.querystruct.SelectQueryStruct;
@@ -64,107 +65,48 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
 
-/**
- * Changes the OWL metadata of a database: adds, removes and renames concepts,
- * properties and relations. {@link AbstractOWLEngine} explains how they are
- * named and stored.
- * <p>
- * Each change is made on the triples in memory. {@link #export()} writes them
- * to the OWL file. Only the metadata changes, the tables and data of the
- * database stay as they are.
- * <p>
- * Get the writer from {@link OWLEngineFactory#getWriteOWL()} and close it when
- * the work is done, because it holds a lock. The same object is given to the
- * next caller, so its maps of known concepts, properties and relations live as
- * long as the database is open.
- */
 public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 
 	private static final Logger classLogger = LogManager.getLogger(WriteOWLEngine.class);
 
-	/** Format of the time that is stored with each export. */
-	private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss");
+//	private final SimpleDateFormat DATE_FORMATTER = new SimpleDateFormat("yyyy:MM:dd HH:mm:ss");
+	private final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss");
+	// hashtable of concepts
+	protected Hashtable<String, String> conceptHash = new Hashtable<String, String>();
+	// hashtable of relationships
+	protected Hashtable<String, String> relationHash = new Hashtable<String, String>();
+	// hashtable of properties
+	protected Hashtable<String, String> propHash = new Hashtable<String, String>();
+	// set of conceptual names
+	protected Set<String> pixelNames = new HashSet<String>();
 
-	// predicates whose object is a literal value rather than a URI
-	private static final Set<String> LITERAL_PREDICATES = new HashSet<>();
-	static {
-		LITERAL_PREDICATES.add(RDFS.LABEL.toString());
-		LITERAL_PREDICATES.add(OWL.sameAs.toString());
-		LITERAL_PREDICATES.add(RDFS.COMMENT.toString());
-		LITERAL_PREDICATES.add(SEMOSS_URI_PREFIX + DEFAULT_PROP_CLASS + "/UNIQUE");
-		LITERAL_PREDICATES.add(CONCEPTUAL_RELATION_URI);
-		LITERAL_PREDICATES.add(RDFS.DOMAIN.toString());
-	}
-	/** The known concepts: table name to physical URI. */
-	protected Map<String, String> conceptHash = new HashMap<>();
-	/**
-	 * The known relations. The key is the from table, the to table and the name of
-	 * the relation, joined without a separator. The value is the URI of the
-	 * relation.
-	 */
-	protected Map<String, String> relationHash = new HashMap<>();
-	/** The known properties: {@code TABLE%COLUMN} to physical URI. */
-	protected Map<String, String> propHash = new HashMap<>();
-	/** The pixel names of the concepts that this object added or renamed. */
-	protected Set<String> pixelNames = new HashSet<>();
-
-	// guards all writes to the shared OWL; reentrant and owner-aware, so close()
-	// can safely no-op when the current thread does not hold it
-	private final ReentrantLock writeLock;
-	/**
-	 * The type of the database, which decides how the URI of a property is built.
-	 */
+	private final Semaphore writeSemaphore;
 	private IDatabaseEngine.DATABASE_TYPE dbType = IDatabaseEngine.DATABASE_TYPE.RDBMS;
 
-	/**
-	 * Creates a writer and reads the existing concepts, properties and relations. A
-	 * null lock is refused with a {@link NullPointerException}.
-	 *
-	 * @param writeLock      the lock that the caller holds while it uses the writer
-	 * @param baseDataEngine the engine that holds the triples of the OWL file
-	 * @param dbType         the type of the database that the metadata belongs to
-	 * @param engineId       the id of the database
-	 * @param engineName     the name of the database
-	 */
-	public WriteOWLEngine(ReentrantLock writeLock, RDFFileRDF4JEngine baseDataEngine,
+	public WriteOWLEngine(Semaphore writeSemaphore, RDFFileSesameEngine baseDataEngine,
 			IDatabaseEngine.DATABASE_TYPE dbType, String engineId, String engineName) {
 		super(baseDataEngine, engineId, engineName);
 		this.dbType = dbType;
 
-		if (writeLock == null) {
-			throw new NullPointerException("Cannot have a null write lock");
+		if (writeSemaphore == null) {
+			throw new NullPointerException("Cannot have a null semaphore");
 		}
 
 		loadDatabaseValues();
 
-		this.writeLock = writeLock;
+		this.writeSemaphore = writeSemaphore;
 	}
 
-	/**
-	 * Releases the write lock, so that the next thread can get the writer. The
-	 * triples stay loaded and changes are not written to the file. Call
-	 * {@link #export()} before.
-	 */
 	@Override
 	public void close() throws IOException {
-		// only unlock if this thread actually holds the lock; a stray/double close()
-		// then becomes a no-op instead of throwing IllegalMonitorStateException
-		if (this.writeLock.isHeldByCurrentThread()) {
-			this.writeLock.unlock();
-		}
+		this.writeSemaphore.release();
 	}
 
-	/**
-	 * Reads the concepts, properties and relations from the triples and replaces
-	 * the maps of known names with them.
-	 */
 	protected void loadDatabaseValues() {
-		Map<String, String> conceptHash = new HashMap<>();
-		Map<String, String> propHash = new HashMap<>();
-		Map<String, String> relationHash = new HashMap<>();
+		Hashtable<String, String> conceptHash = new Hashtable<>();
+		Hashtable<String, String> propHash = new Hashtable<>();
+		Hashtable<String, String> relationHash = new Hashtable<>();
 
-		// The property URIs of these types end with COLUMN/TABLE, so the column is the
-		// part before the last one. For the other types the last part is used.
 		boolean isRdbms = (this.dbType == IDatabaseEngine.DATABASE_TYPE.RDBMS
 				|| this.dbType == IDatabaseEngine.DATABASE_TYPE.IMPALA);
 
@@ -184,19 +126,28 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 					propName = Utility.getInstanceName(p);
 				}
 
-				// the key has the same form as in addProp: TABLE%COLUMN
 				propHash.put(tableName + "%" + propName, p);
 			}
 		}
 
 		List<String[]> rels = this.getPhysicalRelationships();
 		for (String[] r : rels) {
-			// key must match addRelation/removeRelation: fromTable + toTable + predicate
-			String startT = Utility.getInstanceName(r[0]);
-			String endT = Utility.getInstanceName(r[1]);
-			String pred = Utility.getInstanceName(r[2]);
+			String startT = null;
+			String startC = null;
+			String endT = null;
+			String endC = null;
+			String pred = null;
 
-			relationHash.put(startT + endT + pred, r[2]);
+			startT = Utility.getInstanceName(r[0]);
+			endT = Utility.getInstanceName(r[1]);
+			pred = Utility.getInstanceName(r[2]);
+
+			if (isRdbms) {
+				startC = Utility.getClassName(r[0]);
+				endC = Utility.getClassName(r[1]);
+			}
+
+			relationHash.put(startT + startC + endT + endC + pred, r[2]);
 		}
 
 		setConceptHash(conceptHash);
@@ -205,10 +156,8 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 	}
 
 	/**
-	 * Replaces the OWL file with an empty one and loads it. This removes all
-	 * triples and clears the maps of known concepts, properties and relations.
-	 *
-	 * @throws Exception if the file cannot be written or loaded
+	 * @throws Exception
+	 * 
 	 */
 	public void createEmptyOWLFile() throws Exception {
 		this.baseDataEngine.close();
@@ -220,10 +169,8 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 	}
 
 	/**
-	 * Reads the OWL file from disk again. Changes that were not exported are lost.
-	 * The maps of known concepts, properties and relations keep their content.
-	 *
-	 * @throws Exception if the file cannot be loaded
+	 * 
+	 * @throws Exception
 	 */
 	public void reloadOWLFile() throws Exception {
 		this.baseDataEngine.reloadFile();
@@ -233,25 +180,27 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 	 * Adding into the OWL
 	 */
 
-	// ADDING CONCEPTS INTO THE OWL
+	/////////////////// ADDING CONCEPTS INTO THE OWL //////////////////
 
 	/**
-	 * Adds a concept, unless a concept with this name is already known.
-	 *
-	 * @param tableName  the name of the table or, in an RDF database, of the type
-	 *                   of node
-	 * @param dataType   the data type of the concept, or null for a concept that
-	 *                   has none, such as a table of a relational database
-	 * @param conceptual the conceptual name, or null to use the table name
-	 * @return the physical URI of the concept
+	 * Add a concept to the OWL If RDF : a concept has a data type (String) If RDBMS
+	 * : this will represent a table and not have a datatype
+	 * 
+	 * @param tableName
+	 * @param dataType
+	 * @param conceptual
+	 * @return
 	 */
 	public String addConcept(String tableName, String dataType, String conceptual) {
-		// an RDF upload adds the same concept many times, so the triples are only
-		// created the first time
+		// since RDF uses this multiple times, don't create it each time and just store
+		// it in a hash to send back
 		if (!conceptHash.containsKey(tableName)) {
 			// here is the logic to create the physical uri for the concept
 			// the base URI for the concept will be the baseNodeURI
 			String subject = BASE_NODE_URI + "/" + tableName;
+
+			// now lets start to add the triples
+			// lets add the triples pertaining to those numbered above
 
 			// 1) adding the physical URI concept as a subClassOf the baseNodeURI
 			this.addToBaseEngine(subject, RDFS.SUBCLASSOF.stringValue(), BASE_NODE_URI);
@@ -262,15 +211,12 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 				String typeObject = "TYPE:" + dataType;
 				this.addToBaseEngine(subject, RDFS.CLASS.stringValue(), typeObject);
 			}
-			// in these types of databases a concept is only the table and holds no data of
-			// its own
 			if (MetadataUtility.ignoreConceptData(this.dbType)) {
 				// add an ignore data tag so we can easily query
 				this.addToBaseEngine(subject, RDFS.DOMAIN.toString(), "noData", false);
 			}
 
 			// 3) now lets add the physical URI to the pixel name URI
-			// takes out the characters that cannot be used in a pixel
 			String pixelName = Utility.cleanVariableString(tableName);
 			pixelNames.add(pixelName);
 			String pixelUri = BASE_NODE_URI + "/" + pixelName;
@@ -289,56 +235,48 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 		return conceptHash.get(tableName);
 	}
 
-	/**
-	 * Adds a concept with the table name as its conceptual name, unless a concept
-	 * with this name is already known.
-	 *
-	 * @param tableName the name of the table or type of node
-	 * @param dataType  the data type of the concept, or null for a concept that has
-	 *                  none
-	 * @return the physical URI of the concept
-	 */
 	public String addConcept(String tableName, String dataType) {
 		return addConcept(tableName, dataType, null);
 	}
 
-	/**
-	 * Adds a concept of the type STRING with its own name as the conceptual name,
-	 * unless a concept with this name is already known.
-	 *
-	 * @param concept the name of the concept
-	 * @return the physical URI of the concept
-	 */
 	public String addConcept(String concept) {
 		return addConcept(concept, "STRING", null);
 	}
 
-	// ADDING RELATIONSHIP INTO THE OWL
+	////////////////////////////////// END ADDING CONCEPTS INTO THE OWL
+	////////////////////////////////// //////////////////////////////////
+
+	////////////////////////////////// ADDING RELATIONSHIP INTO THE OWL
+	////////////////////////////////// //////////////////////////////////
 
 	/**
-	 * Adds a relation between two concepts, unless it is already known. A concept
-	 * that is not known yet is added too.
-	 *
-	 * @param fromTable the name of the concept where the relation starts
-	 * @param toTable   the name of the concept where the relation ends
-	 * @param predicate the name of the relation. In a relational database it must
-	 *                  be {@code fromTable.fromColumn.toTable.toColumn}.
-	 * @return the URI of the relation
+	 * Add a relationship between two concepts In RDBMS : the predicate must be
+	 * fromTable.fromColumn.toTable.toColumn
+	 * 
+	 * @param fromTable
+	 * @param toTable
+	 * @param predicate
+	 * @return
 	 */
 	public String addRelation(String fromTable, String toTable, String predicate) {
-		// an RDF upload adds the same relation many times, so the triples are only
-		// created the first time
+		// since RDF uses this multiple times, don't create it each time and just store
+		// it in a hash to send back
 		if (!relationHash.containsKey(fromTable + toTable + predicate)) {
 
-			// Gets the physical URI of both concepts, and adds a concept that is not known
-			// yet. The first null means no data type, so a concept that needs one must be
-			// added before this call.
+			// need to make sure both the fromConcept and the toConcept are already defined
+			// as concepts
+			// TODO: this works for RDBMS even though it only takes in the concept names
+			// because we usually perform
+			// the addConcept call before... this is really just intended to retrieve the
 			String fromConceptURI = addConcept(fromTable, null, null);
 			String toConceptURI = addConcept(toTable, null, null);
 
 			// create the base relationship uri
 			String baseRelationURI = SEMOSS_URI_PREFIX + DEFAULT_RELATION_CLASS;
 			String predicateSubject = baseRelationURI + "/" + predicate;
+
+			// now lets start to add the triples
+			// lets add the triples pertaining to those numbered above
 
 			// 1) now add the physical relationship URI
 			this.addToBaseEngine(predicateSubject, RDFS.SUBPROPERTYOF.stringValue(), baseRelationURI);
@@ -352,21 +290,21 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 		return relationHash.get(fromTable + toTable + predicate);
 	}
 
-	// ADDING PROPERTIES TO CONCEPTS IN THE OWL
+	////////////////////////////////// END ADDING RELATIONSHIP INTO THE OWL
+	////////////////////////////////// //////////////////////////////////
+
+	////////////////////////////////// ADDING PROPERTIES TO CONCEPTS IN THE OWL
+	////////////////////////////////// //////////////////////////////////
 
 	/**
-	 * Adds a property to a concept, unless it is already known. A concept that is
-	 * not known yet is added too.
-	 *
-	 * @param tableName    the name of the concept that the property belongs to
-	 * @param propertyCol  the name of the property, which is the column name in a
-	 *                     relational database
-	 * @param dataType     the data type of the property
-	 * @param adtlDataType the additional data type, or null or empty when there is
-	 *                     none
-	 * @param conceptual   the conceptual name, or null to use the name of the
-	 *                     property
-	 * @return the physical URI of the property
+	 * Add a property to a given concept
+	 * 
+	 * @param tableName
+	 * @param propertyCol
+	 * @param dataType
+	 * @param adtlDataType
+	 * @param conceptual
+	 * @return
 	 */
 	public String addProp(String tableName, String propertyCol, String dataType, String adtlDataType,
 			String conceptual) {
@@ -376,13 +314,14 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 			// create the property URI
 			String property = null;
 			if (IRDFDatabase.isRDFDbType(this.dbType)) {
-				// In an RDF database the URI does not have the table in it, because the queries
-				// that are written for these databases use this short form. A property with the
-				// same name on two concepts has one URI that both concepts share.
+				// THIS IS BECAUSE OF LEGACY QUERIES!!!
 				property = BASE_PROPERTY_URI + "/" + propertyCol;
 			} else {
 				property = BASE_PROPERTY_URI + "/" + propertyCol + "/" + tableName;
 			}
+
+			// now lets start to add the triples
+			// lets add the triples pertaining to those numbered above
 
 			// 1) adding the property as type of base property URI
 			this.addToBaseEngine(property, RDF.TYPE.stringValue(), BASE_PROPERTY_URI);
@@ -401,13 +340,12 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 			}
 
 			// 5) now lets add the physical URI to the pixel name URI
-			// the pixel URI always ends with COLUMN/TABLE, also in an RDF database
 			String pixelName = Utility.cleanVariableString(propertyCol);
 			String pixelFullName = pixelName + "/" + Utility.cleanVariableString(tableName);
 			String pixelUri = BASE_PROPERTY_URI + "/" + pixelFullName;
 			this.addToBaseEngine(property, PIXEL_RELATION_URI, pixelUri);
 
-			// 6) let us add the original column name as the conceptual name
+			// 5) let us add the original table name as the conceptual name
 			if (conceptual == null) {
 				conceptual = propertyCol;
 			}
@@ -422,42 +360,32 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 	}
 
 	/**
-	 * Adds a property to a concept with its own name as the conceptual name, unless
-	 * it is already known. A concept that is not known yet is added too.
-	 *
-	 * @param tableName    the name of the concept that the property belongs to
-	 * @param propertyCol  the name of the property, which is the column name in a
-	 *                     relational database
-	 * @param dataType     the data type of the property
-	 * @param adtlDataType the additional data type, or null or empty when there is
-	 *                     none
-	 * @return the physical URI of the property
+	 * This method will add a property onto a concept in the OWL file There are some
+	 * differences based on how the information is used based on if it is a RDF
+	 * engine or a RDBMS engine
+	 * 
+	 * @param tableName    For RDF: This is the name of the concept For RDBMS: This
+	 *                     is the name of the table where the concept exists. If the
+	 *                     concept doesn't exist, it is assumed the column name of
+	 *                     the concept is the same as the table name
+	 * @param propertyCol  This will be the name of the property
+	 * @param dataType     The dataType for the property
+	 * @param adtlDataType Additional data type for the property
+	 * @return Returns the physical URI for the node
 	 */
 	public String addProp(String tableName, String propertyCol, String dataType, String adtlDataType) {
 		return addProp(tableName, propertyCol, dataType, adtlDataType, null);
 	}
 
-	/**
-	 * Adds a property without an additional data type to a concept, unless it is
-	 * already known. A concept that is not known yet is added too.
-	 *
-	 * @param tableName   the name of the concept that the property belongs to
-	 * @param propertyCol the name of the property, which is the column name in a
-	 *                    relational database
-	 * @param dataType    the data type of the property
-	 * @return the physical URI of the property
-	 */
 	public String addProp(String tableName, String propertyCol, String dataType) {
 		return addProp(tableName, propertyCol, dataType, null, null);
 	}
 
 	/**
-	 * Counts the distinct values of every column and stores the counts in the OWL
-	 * file. This runs one query on the database for each column. A column whose
-	 * query fails is logged and skipped. An error while the file is written is
-	 * logged too.
-	 *
-	 * @param queryEngine the database that holds the data
+	 * This method will calculate the unique values in each column/property and add
+	 * it to the owl file.
+	 * 
+	 * @param queryEngine
 	 */
 	public void addUniqueCounts(IDatabaseEngine queryEngine) {
 		String uniqueCountProp = SEMOSS_URI_PREFIX + DEFAULT_PROP_CLASS + "/UNIQUE";
@@ -466,7 +394,6 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 		for (String pixelConcept : pixelConcepts) {
 			List<String> pSelectors = queryEngine.getPixelSelectors(pixelConcept);
 			for (String selectorPixel : pSelectors) {
-				// builds a query that counts the distinct values of one column
 				SelectQueryStruct qs = new SelectQueryStruct();
 				QueryFunctionSelector newSelector = new QueryFunctionSelector();
 				newSelector.setFunction(QueryFunctionHelper.UNIQUE_COUNT);
@@ -476,16 +403,25 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 				qs.addSelector(newSelector);
 				qs.setQsType(AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE);
 
-				try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(queryEngine, qs)) {
+				IRawSelectWrapper it = null;
+				try {
+					it = WrapperManager.getInstance().getRawWrapper(queryEngine, qs);
 					if (!it.hasNext()) {
 						continue;
 					}
 					long uniqueRows = ((Number) it.next().getValues()[0]).longValue();
-					// the count is stored on the physical URI, but the selector is a pixel name
 					String propertyPhysicalUri = queryEngine.getPhysicalUriFromPixelSelector(selectorPixel);
 					this.addToBaseEngine(propertyPhysicalUri, uniqueCountProp, uniqueRows, false);
 				} catch (Exception e) {
 					classLogger.error("Error calculating unique count for selector {}", selectorPixel, e);
+				} finally {
+					if (it != null) {
+						try {
+							it.close();
+						} catch (IOException e) {
+							classLogger.error("Failed to close wrapper while adding unique counts", e);
+						}
+					}
 				}
 			}
 		}
@@ -498,15 +434,9 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 		}
 	}
 
-	// ADDITIONAL METHODS TO INSERT INTO THE OWL
+	////////////////////////////////// END ADDING PROPERTIES TO CONCEPTS INTO THE
+	////////////////////////////////// OWL //////////////////////////////////
 
-	/**
-	 * Stores the name of the primary key column of a table. A table that is not
-	 * known yet is added.
-	 *
-	 * @param tableName  the name of the table
-	 * @param columnName the name of its primary key column
-	 */
 	public void addLegacyPrimKey(String tableName, String columnName) {
 		String physicalUri = conceptHash.get(tableName);
 		if (physicalUri == null) {
@@ -515,13 +445,16 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 		this.addToBaseEngine(physicalUri, LEGACY_PRIM_KEY_URI, columnName, false);
 	}
 
+	////////////////////////////////// ADDITIONAL METHODS TO INSERT INTO THE OWL
+	////////////////////////////////// //////////////////////////////////
+
 	/**
-	 * Declares a concept as a subclass of another concept. This is meant for RDF
-	 * databases. A concept that is not known yet is added with the data type
-	 * STRING.
-	 *
-	 * @param childType  the name of the concept that is the subclass
-	 * @param parentType the name of the concept that is the parent
+	 * Have one class a subclass of another class This code is really intended for
+	 * RDF databases... not sure what use it will have to utilize this within an
+	 * RDBMS
+	 * 
+	 * @param childType  The child concept node
+	 * @param parentType The parent concept node
 	 */
 	public void addSubclass(String childType, String parentType) {
 		String childURI = addConcept(childType);
@@ -529,29 +462,36 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 		this.addToBaseEngine(childURI, RDFS.SUBCLASSOF.stringValue(), parentURI);
 	}
 
+	////////////////////////////////// END ADDITIONAL METHODS TO INSERT INTO THE OWL
+	////////////////////////////////// //////////////////////////////////
+
 	/*
 	 * REMOVING FROM THE OWL
 	 */
 
+	////////////////////////////////// REMOVING CONCEPTS FROM THE OWL
+	////////////////////////////////// //////////////////////////////////
 	/**
-	 * Removes a concept from the metadata, together with its relations, its
-	 * properties and all triples that start or end at it. Throws an
-	 * {@link IllegalArgumentException} when there is no such concept.
-	 *
-	 * @param tableName the pixel name of the concept or table to remove
-	 * @return the value true with a success message
+	 * Remove a concept from the OWL If RDF : a concept has a data type (String) If
+	 * RDBMS : this will represent a table and not have a datatype
+	 * 
+	 * @param appId      id of app
+	 * @param tableName  name of concept/table
+	 * @param dataType   data type of column values
+	 * @param conceptual
+	 * @return
 	 */
 	public NounMetadata removeConcept(String tableName) {
 		long start = System.currentTimeMillis();
 
+		// create the physical uri for the concept
+		// the base URI for the concept will be the baseNodeURI
 		String conceptPhysical = this.getPhysicalUriFromPixelSelector(tableName);
 
 		// remove relationships to node
 		List<String[]> fkRelationships = getPhysicalRelationships(this.baseDataEngine);
 		classLogger.info("Removing relationships for concept='{}'", tableName);
 		for (String[] relations : fkRelationships) {
-			// the relation is named fromTable.fromColumn.toTable.toColumn, so the table
-			// names are at the even positions
 			String instanceName = Utility.getInstanceName(relations[2]);
 			String[] tablesAndPrimaryKeys = instanceName.split("\\.");
 
@@ -559,19 +499,17 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 				String key = tablesAndPrimaryKeys[i];
 
 				if (tableName.equalsIgnoreCase(key)) {
-					// remove the link between the two concepts, and then the declaration of the
-					// relation
 					this.baseDataEngine
 							.removeStatement(new Object[] { relations[0], relations[2], relations[1], true });
-					this.baseDataEngine.removeStatement(
-							new Object[] { relations[2], RDFS.SUBPROPERTYOF.toString(), BASE_RELATION_URI, true });
+					this.baseDataEngine.removeStatement(new Object[] { relations[2], RDFS.SUBPROPERTYOF.toString(),
+							"http://semoss.org/ontologies/Relation", true });
 				}
 			}
 		}
 
 		List<String> properties = this.getPropertyUris4PhysicalUri(conceptPhysical);
 		for (String prop : properties) {
-			// for a property URI that ends with COLUMN/TABLE, the class name is the column
+			// pixel URI is always column/table
 			String columnName = Utility.getClassName(prop);
 			removeProp(tableName, columnName);
 		}
@@ -579,13 +517,14 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 		boolean hasTriple = false;
 
 		classLogger.info("Removing downstream triples for concept='{}'", tableName);
-		// Downstream means the triples that start at the concept, so the concept is the
-		// subject ?s. The braces keep the variable names local, because the next block
-		// uses them again.
+		// now repeat for the node itself
+		// remove everything downstream of the node
 		{
 			String query = "select ?s ?p ?o where { bind(<" + conceptPhysical + "> as ?s) {?s ?p ?o} }";
 
-			try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine, query)) {
+			IRawSelectWrapper it = null;
+			try {
+				it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine, query);
 				while (it.hasNext()) {
 					hasTriple = true;
 					IHeadersDataRow headerRows = it.next();
@@ -593,16 +532,26 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 				}
 			} catch (Exception e) {
 				classLogger.error("Error removing downstream triples for concept {}", tableName, e);
+			} finally {
+				if (it != null) {
+					try {
+						it.close();
+					} catch (IOException e) {
+						classLogger.error("Failed to close wrapper while removing downstream triples for concept {}",
+								tableName, e);
+					}
+				}
 			}
 		}
 
 		classLogger.info("Removing upstream triples for concept='{}'", tableName);
-		// upstream means the triples that end at the concept, so the concept is the
-		// object ?o
+		// repeat for upstream of the node
 		{
 			String query = "select ?s ?p ?o where { bind(<" + conceptPhysical + "> as ?o) {?s ?p ?o} }";
 
-			try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine, query)) {
+			IRawSelectWrapper it = null;
+			try {
+				it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine, query);
 				while (it.hasNext()) {
 					hasTriple = true;
 					IHeadersDataRow headerRows = it.next();
@@ -610,10 +559,18 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 				}
 			} catch (Exception e) {
 				classLogger.error("Error removing upstream triples for concept {}", tableName, e);
+			} finally {
+				if (it != null) {
+					try {
+						it.close();
+					} catch (IOException e) {
+						classLogger.error("Failed to close wrapper while removing upstream triples for concept {}",
+								tableName, e);
+					}
+				}
 			}
 		}
 
-		// the queries found nothing, so the concept is not part of the metadata
 		if (!hasTriple) {
 			throw new IllegalArgumentException("Cannot find concept in existing metadata to remove");
 		}
@@ -630,17 +587,20 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 		return noun;
 	}
 
+	////////////////////////////////// END REMOVING CONCEPTS FROM THE OWL
+	////////////////////////////////// //////////////////////////////////
+
+	////////////////////////////////// REMOVING RELATIONSHIPS FROM THE OWL
+	////////////////////////////////// //////////////////////////////////
+
 	/**
-	 * Removes a relation between two concepts.
-	 *
-	 * @param fromTable the name of the concept where the relation starts
-	 * @param toTable   the name of the concept where the relation ends
-	 * @param predicate the name of the relation. In a relational database it is
-	 *                  {@code fromTable.fromColumn.toTable.toColumn}.
+	 * Remove an added predicate joining two tables together
+	 * 
+	 * @param fromTable
+	 * @param toTable
+	 * @param predicate
 	 */
 	public void removeRelation(String fromTable, String toTable, String predicate) {
-		// addConcept returns the physical URI, and adds the concept when it is not
-		// known yet
 		String fromConceptURI = addConcept(fromTable, null, null);
 		String toConceptURI = addConcept(toTable, null, null);
 
@@ -648,51 +608,69 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 		String baseRelationURI = SEMOSS_URI_PREFIX + DEFAULT_RELATION_CLASS;
 		String predicateSubject = baseRelationURI + "/" + predicate;
 
-		// 1) remove the declaration of the relation
+		// now lets start to add the triples
+		// lets add the triples pertaining to those numbered above
+
+		// 1) now add the physical relationship URI
 		this.removeFromBaseEngine(predicateSubject, RDFS.SUBPROPERTYOF.stringValue(), baseRelationURI);
 
-		// 2) remove the link between the two concepts
+		// 2) now add the relationship between the two nodes
 		this.removeFromBaseEngine(fromConceptURI, predicateSubject, toConceptURI);
 
-		// forget the relation, so that it can be added again
+		// lastly, store it in the hash for future use
 		relationHash.remove(fromTable + toTable + predicate);
 	}
 
+	////////////////////////////////// END REMOVING RELATIONSHIPS FROM THE OWL
+	////////////////////////////////// //////////////////////////////////
+
+	////////////////////////////////// REMOVING PROPERTIES FROM THE OWL
+	////////////////////////////////// //////////////////////////////////
+
 	/**
-	 * Removes a property from the metadata, together with all triples that start or
-	 * end at it. In an RDF database all concepts that have a property with this
-	 * name share its URI, so it is removed from all of them.
-	 *
-	 * @param tableName   the name of the concept that the property belongs to
-	 * @param propertyCol the name of the property, which is the column name in a
-	 *                    relational database
-	 * @return the value true with a success message
+	 * This method will remove a property from a concept in the OWL file There are
+	 * some differences based on how the information is used based on if it is a RDF
+	 * engine or a RDBMS engine
+	 * 
+	 * @param tableName
+	 * @param propertyCol
+	 * @return
+	 * @return
 	 */
 	public NounMetadata removeProp(String tableName, String propertyCol) {
 		long start = System.currentTimeMillis();
 		// create the property URI
 		String property = null;
 		if (IRDFDatabase.isRDFDbType(this.dbType)) {
-			// the URI does not have the table in it in an RDF database, see addProp
+			// THIS IS BECAUSE OF LEGACY QUERIES!!!
 			property = BASE_PROPERTY_URI + "/" + propertyCol;
 		} else {
 			property = BASE_PROPERTY_URI + "/" + propertyCol + "/" + tableName;
 		}
 
-		// Downstream means the triples that start at the property, upstream means the
-		// triples that end at it. The braces keep the variable names local.
 		{
 			classLogger.info("Removing downstream of property ='{}/{}'", propertyCol, tableName);
 			// remove everything downstream of the property
 			String downstreamQuery = "select ?s ?p ?o where { bind(<" + property + "> as ?s) " + "{?s ?p ?o} }";
-			try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine,
-					downstreamQuery)) {
+			IRawSelectWrapper it = null;
+			try {
+				it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine, downstreamQuery);
 				while (it.hasNext()) {
 					IHeadersDataRow headerRows = it.next();
 					executeRemoveQuery(headerRows, this.baseDataEngine);
 				}
 			} catch (Exception e) {
 				classLogger.error("Error removing downstream triples for property {}/{}", propertyCol, tableName, e);
+			} finally {
+				if (it != null) {
+					try {
+						it.close();
+					} catch (IOException e) {
+						classLogger.error(
+								"Failed to close wrapper while removing downstream triples for property {}/{}",
+								propertyCol, tableName, e);
+					}
+				}
 			}
 		}
 
@@ -700,14 +678,24 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 			classLogger.info("Removing upstream of property ='{}/{}'", propertyCol, tableName);
 			// repeat for upstream of the property
 			String upstreamQuery = "select ?s ?p ?o where { bind(<" + property + "> as ?o) {?s ?p ?o} }";
-			try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine,
-					upstreamQuery)) {
+			IRawSelectWrapper it = null;
+			try {
+				it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine, upstreamQuery);
 				while (it.hasNext()) {
 					IHeadersDataRow headerRows = it.next();
 					executeRemoveQuery(headerRows, this.baseDataEngine);
 				}
 			} catch (Exception e) {
 				classLogger.error("Error removing upstream triples for property {}/{}", propertyCol, tableName, e);
+			} finally {
+				if (it != null) {
+					try {
+						it.close();
+					} catch (IOException e) {
+						classLogger.error("Failed to close wrapper while removing upstream triples for property {}/{}",
+								propertyCol, tableName, e);
+					}
+				}
 			}
 		}
 
@@ -723,52 +711,49 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 		return noun;
 	}
 
+	////////////////////////////////////////////////////////////////////////////////////////////////
+
+	// rename things
+
 	/**
-	 * Renames a concept in the metadata. Its URI changes, and so do the URIs of its
-	 * properties and relations, because the table name is part of them. The
-	 * conceptual name stays the same. Throws an {@link IllegalArgumentException}
-	 * when there is no such concept.
-	 *
-	 * @param oldConceptName    the existing pixel name of the concept
-	 * @param newConceptName    the new name, which is used in all URIs
-	 * @param newConceptualName not used by this method
-	 * @return the value true with a success message
+	 * Rename an old concept name to a new name
+	 * 
+	 * @param appId
+	 * @param oldConceptName
+	 * @param newConceptName
+	 * @return
 	 */
 	public NounMetadata renameConcept(String oldConceptName, String newConceptName, String newConceptualName) {
-		// A URI cannot be edited, so each triple that uses it is replaced. The queries
-		// below only collect the triples to delete and the triples to add. Both lists
-		// are applied at the end.
+		// we need to take the table name and make the URL
 		String newConceptPhysicalUri = BASE_NODE_URI + "/" + newConceptName;
 
-		// existing URI to new URI
+		// then we need to take the properties of the table and store
 		Map<String, String> newProperties = new HashMap<String, String>();
 		Map<String, String> newRelations = new HashMap<String, String>();
 
 		List<String> properties = null;
 
-		// Each array holds the subject, the predicate, the object, and true when the
-		// object is a URI. This is the form that addStatement and removeStatement
-		// expect.
+		// then everything downstream needs to be edited
+		// then everything upstream needs to be edited
 		List<Object[]> newTriplesToAdd = new ArrayList<>();
 		List<Object[]> oldTriplesToDelete = new ArrayList<>();
 
+		// then we need to change the property name as well to point to the new table
+		// name
+
 		String oldConceptPhysical = this.getPhysicalUriFromPixelSelector(oldConceptName);
 		properties = this.getPropertyUris4PhysicalUri(oldConceptPhysical);
-		// the property URIs in the form that the BINDINGS part of the queries expects:
-		// (<uri1>)(<uri2>)
 		StringBuilder bindings = new StringBuilder();
 		for (String oldProp : properties) {
 			bindings.append("(<").append(oldProp).append(">)");
 
 			// store new prop with new table name
-			// the table name is the last part of the property URI
 			int index = oldProp.lastIndexOf("/");
 			String newProp = oldProp.substring(0, index) + "/" + newConceptName;
 			newProperties.put(oldProp, newProp);
 		}
 
-		// First the relations. The table names are part of the name of a relation, so
-		// its declaration and the link between the concepts both change.
+		// remove relationships to node
 		List<String[]> fkRelationships = getPhysicalRelationships(this.baseDataEngine);
 		String baseRelationURI = SEMOSS_URI_PREFIX + DEFAULT_RELATION_CLASS;
 
@@ -832,15 +817,14 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 
 		}
 
-		// Then the properties. BINDINGS limits the query to their URIs. Downstream
-		// means that the property is the subject of the triple, upstream means that it
-		// is the object.
 		if (bindings.length() > 0) {
 			// get everything downstream of the props
 			{
 				String query = "select ?s ?p ?o where { {?s ?p ?o} } bindings ?s {" + bindings.toString() + "}";
 
-				try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine, query)) {
+				IRawSelectWrapper it = null;
+				try {
+					it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine, query);
 					while (it.hasNext()) {
 						IHeadersDataRow headerRows = it.next();
 						storeTripleToDelete(headerRows, oldTriplesToDelete);
@@ -851,13 +835,10 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 						String p = raw[1].toString();
 						String o = raw[2].toString();
 						String newS = newProperties.get(s);
-						// the pixel URI ends with the table name too
 						if (p.equals(PIXEL_RELATION_URI)) {
 							String newO = o.substring(0, o.lastIndexOf("/") + 1);
 							o = newO + newConceptName;
 						}
-						// the raw value of a text has quotes around it, so a text is taken from
-						// getValues
 						boolean isLiteral = objectIsLiteral(p);
 						if (isLiteral) {
 							newTriplesToAdd.add(new Object[] { newS, p, headerRows.getValues()[2], false });
@@ -868,6 +849,16 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 				} catch (Exception e) {
 					classLogger.error("Error querying downstream property triples while renaming concept {}",
 							oldConceptName, e);
+				} finally {
+					if (it != null) {
+						try {
+							it.close();
+						} catch (IOException e) {
+							classLogger.error(
+									"Failed to close wrapper while querying downstream property triples for concept {}",
+									oldConceptName, e);
+						}
+					}
 				}
 			}
 
@@ -875,7 +866,9 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 			{
 				String query = "select ?s ?p ?o where { {?s ?p ?o} } bindings ?o {" + bindings.toString() + "}";
 
-				try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine, query)) {
+				IRawSelectWrapper it = null;
+				try {
+					it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine, query);
 					while (it.hasNext()) {
 						IHeadersDataRow headerRows = it.next();
 						storeTripleToDelete(headerRows, oldTriplesToDelete);
@@ -895,18 +888,30 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 				} catch (Exception e) {
 					classLogger.error("Error querying upstream property triples while renaming concept {}",
 							oldConceptName, e);
+				} finally {
+					if (it != null) {
+						try {
+							it.close();
+						} catch (IOException e) {
+							classLogger.error(
+									"Failed to close wrapper while querying upstream property triples for concept {}",
+									oldConceptName, e);
+						}
+					}
 				}
 			}
 		}
 
 		boolean hasTriple = false;
 
-		// Then the triples that start at the concept itself. hasTriple records whether
-		// the concept exists.
+		// now repeat for the node itself
+		// remove everything downstream of the node
 		{
 			String query = "select ?s ?p ?o where { bind(<" + oldConceptPhysical + "> as ?s) {?s ?p ?o} }";
 
-			try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine, query)) {
+			IRawSelectWrapper it = null;
+			try {
+				it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine, query);
 				while (it.hasNext()) {
 					hasTriple = true;
 					IHeadersDataRow headerRows = it.next();
@@ -920,8 +925,6 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 						continue;
 					}
 
-					// the object can be a property of the concept or the concept itself, which both
-					// have a new URI
 					String o = raw[2].toString();
 					if (newProperties.containsKey(o)) {
 						o = newProperties.get(o);
@@ -940,14 +943,26 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 			} catch (Exception e) {
 				classLogger.error("Error querying downstream node triples while renaming concept {}", oldConceptName,
 						e);
+			} finally {
+				if (it != null) {
+					try {
+						it.close();
+					} catch (IOException e) {
+						classLogger.error(
+								"Failed to close wrapper while querying downstream node triples for concept {}",
+								oldConceptName, e);
+					}
+				}
 			}
 		}
 
-		// at last the triples that end at the concept
+		// repeat for upstream of the node
 		{
 			String query = "select ?s ?p ?o where { bind(<" + oldConceptPhysical + "> as ?o) {?s ?p ?o} }";
 
-			try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine, query)) {
+			IRawSelectWrapper it = null;
+			try {
+				it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine, query);
 				while (it.hasNext()) {
 					hasTriple = true;
 					IHeadersDataRow headerRows = it.next();
@@ -971,6 +986,15 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 				}
 			} catch (Exception e) {
 				classLogger.error("Error querying upstream node triples while renaming concept {}", oldConceptName, e);
+			} finally {
+				if (it != null) {
+					try {
+						it.close();
+					} catch (IOException e) {
+						classLogger.error("Failed to close wrapper while querying upstream node triples for concept {}",
+								oldConceptName, e);
+					}
+				}
 			}
 		}
 
@@ -983,24 +1007,8 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 			this.baseDataEngine.removeStatement(data);
 		}
 
-		// add the new triples
 		for (Object[] data : newTriplesToAdd) {
 			this.baseDataEngine.addStatement(data);
-		}
-
-		// keep the in-memory caches consistent with the applied rename; the writer is
-		// reused across acquisitions, so stale entries would otherwise persist
-		conceptHash.remove(oldConceptName);
-		conceptHash.put(newConceptName, newConceptPhysicalUri);
-		pixelNames.add(Utility.cleanVariableString(newConceptName));
-		for (String propKey : new ArrayList<>(propHash.keySet())) {
-			// the key is TABLE%COLUMN, so only the part before the % changes
-			if (propKey.startsWith(oldConceptName + "%")) {
-				String propSuffix = propKey.substring((oldConceptName + "%").length());
-				String oldPropUri = propHash.remove(propKey);
-				String newPropUri = newProperties.getOrDefault(oldPropUri, oldPropUri);
-				propHash.put(newConceptName + "%" + propSuffix, newPropUri);
-			}
 		}
 
 		NounMetadata noun = new NounMetadata(true, PixelDataType.BOOLEAN);
@@ -1010,29 +1018,26 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 	}
 
 	/**
-	 * Renames a property of a concept in the metadata. The physical URI of the
-	 * property changes in all triples that use it, and its conceptual name stays
-	 * the same. A relation changes when the column name on either side of it is the
-	 * existing name of the property. The URI of the property must end with
-	 * {@code COLUMN/TABLE}, which is the form for databases that are not RDF.
-	 *
-	 * @param tableName   the name of the concept or table that has the property
-	 * @param oldPropName the existing name of the property or column
-	 * @param newPropName the new name of the property or column
-	 * @return the value true with a success message
+	 * Remove a concept from the OWL If RDF : a concept has a data type (String) If
+	 * RDBMS : this will represent a table and not have a datatype
+	 * 
+	 * @param appId
+	 * @param tableName
+	 * @param oldPropName
+	 * @param newPropName
+	 * @return
 	 */
 	public NounMetadata renameProp(String tableName, String oldPropName, String newPropName) {
+		// need to grab everything downstream of the node and edit it
+		// need to grab everything upstream of the node and edit it
+
 		String propPhysicalUri = BASE_PROPERTY_URI + "/" + oldPropName + "/" + tableName;
 		String newPropPhysicalUri = BASE_PROPERTY_URI + "/" + newPropName + "/" + tableName;
 
-		// A URI cannot be edited, so each triple that uses it is replaced. Each array
-		// holds the subject, the predicate, the object, and true when the object is a
-		// URI.
 		List<Object[]> newTriplesToAdd = new ArrayList<>();
 		List<Object[]> oldTriplesToDelete = new ArrayList<>();
 
-		// first the relations, because the column names are part of the name of a
-		// relation
+		// remove relationships to node
 		List<String[]> fkRelationships = getPhysicalRelationships(this.baseDataEngine);
 		String baseRelationURI = SEMOSS_URI_PREFIX + DEFAULT_RELATION_CLASS;
 
@@ -1088,11 +1093,12 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 
 		}
 
-		// then the triples that start at the property (downstream)
 		{
+			// remove everything downstream of the property
 			String downstreamQuery = "select ?s ?p ?o where { bind(<" + propPhysicalUri + "> as ?s) " + "{?s ?p ?o} }";
-			try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine,
-					downstreamQuery)) {
+			IRawSelectWrapper it = null;
+			try {
+				it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine, downstreamQuery);
 				while (it.hasNext()) {
 					IHeadersDataRow headerRows = it.next();
 					storeTripleToDelete(headerRows, oldTriplesToDelete);
@@ -1100,8 +1106,6 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 					Object[] raw = headerRows.getRawValues();
 					String p = raw[1].toString();
 					String o = raw[2].toString();
-					// the raw value of a text has quotes around it, so a text is taken from
-					// getValues
 					boolean isLiteral = objectIsLiteral(p);
 					if (isLiteral) {
 						newTriplesToAdd.add(new Object[] { newPropPhysicalUri, p, headerRows.getValues()[2], false });
@@ -1112,14 +1116,25 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 			} catch (Exception e) {
 				classLogger.error("Error querying downstream triples while renaming property {} to {} on table {}",
 						oldPropName, newPropName, tableName, e);
+			} finally {
+				if (it != null) {
+					try {
+						it.close();
+					} catch (IOException e) {
+						classLogger.error(
+								"Failed to close wrapper while querying downstream triples for property {} on table {}",
+								oldPropName, tableName, e);
+					}
+				}
 			}
 		}
 
-		// at last the triples that end at the property (upstream)
 		{
+			// repeat for upstream of the property
 			String upstreamQuery = "select ?s ?p ?o where { bind(<" + propPhysicalUri + "> as ?o) {?s ?p ?o} }";
-			try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine,
-					upstreamQuery)) {
+			IRawSelectWrapper it = null;
+			try {
+				it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine, upstreamQuery);
 				while (it.hasNext()) {
 					IHeadersDataRow headerRows = it.next();
 					storeTripleToDelete(headerRows, oldTriplesToDelete);
@@ -1132,6 +1147,16 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 			} catch (Exception e) {
 				classLogger.error("Error querying upstream triples while renaming property {} to {} on table {}",
 						oldPropName, newPropName, tableName, e);
+			} finally {
+				if (it != null) {
+					try {
+						it.close();
+					} catch (IOException e) {
+						classLogger.error(
+								"Failed to close wrapper while querying upstream triples for property {} on table {}",
+								oldPropName, tableName, e);
+					}
+				}
 			}
 		}
 		// delete the old triples
@@ -1144,49 +1169,33 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 			this.baseDataEngine.addStatement(data);
 		}
 
-		// keep the in-memory prop cache consistent with the applied rename
-		propHash.remove(tableName + "%" + oldPropName);
-		propHash.put(tableName + "%" + newPropName, newPropPhysicalUri);
-
 		NounMetadata noun = new NounMetadata(true, PixelDataType.BOOLEAN);
 		noun.addAdditionalReturn(new NounMetadata("Successfully removed property", PixelDataType.CONST_STRING,
 				PixelOperationType.SUCCESS));
 		return noun;
 	}
 
-	// UTILITY METHODS TO REMOVE FROM OWL
+	////////////////////////////////// END REMOVING PROPERTIES TO CONCEPTS INTO THE
+	////////////////////////////////// OWL //////////////////////////////////
 
-	/**
-	 * Lists the relations between the concepts of an engine.
-	 *
-	 * @param engine the engine that holds the triples
-	 * @return one array for each relation: the physical URI of the start concept,
-	 *         the physical URI of the end concept and the URI of the relation
-	 */
+	////////////////////////////////// UTILITY METHODS TO REMOVE FROM OWL
+	////////////////////////////////// //////////////////////////////////
+
 	private List<String[]> getPhysicalRelationships(IDatabaseEngine engine) {
-		// Both ends must be concepts, and ?rel must be declared as a relation. The
-		// filters remove the links that the engine works out by itself, such as the one
-		// with the base relation.
-		String query = "SELECT DISTINCT ?start ?end ?rel WHERE { " + "{?start " + Q_SUBCLASS_OF + " " + Q_CONCEPT + " }"
-				+ "{?end " + Q_SUBCLASS_OF + " " + Q_CONCEPT + " }" + "{?rel <" + RDFS.SUBPROPERTYOF + "> " + Q_RELATION
-				+ "} " + "{?start ?rel ?end}" + "Filter(?rel != <" + RDFS.SUBPROPERTYOF + ">)" + "Filter(?rel != "
-				+ Q_RELATION + ")" + "}";
+		String query = "SELECT DISTINCT ?start ?end ?rel WHERE { "
+				+ "{?start <http://www.w3.org/2000/01/rdf-schema#subClassOf> <http://semoss.org/ontologies/Concept> }"
+				+ "{?end <http://www.w3.org/2000/01/rdf-schema#subClassOf> <http://semoss.org/ontologies/Concept> }"
+				+ "{?rel <" + RDFS.SUBPROPERTYOF + "> <http://semoss.org/ontologies/Relation>} " + "{?start ?rel ?end}"
+				+ "Filter(?rel != <" + RDFS.SUBPROPERTYOF + ">)"
+				+ "Filter(?rel != <http://semoss.org/ontologies/Relation>)" + "}";
 		return Utility.getVectorArrayOfReturn(query, engine, true);
 	}
 
-	/**
-	 * Removes one triple from an engine.
-	 *
-	 * @param headerRows a row with the subject, the predicate and the object
-	 * @param owlEngine  the engine to remove the triple from
-	 */
-	private void executeRemoveQuery(IHeadersDataRow headerRows, RDFFileRDF4JEngine owlEngine) {
+	private void executeRemoveQuery(IHeadersDataRow headerRows, RDFFileSesameEngine owlEngine) {
 		Object[] raw = headerRows.getRawValues();
 		String s = raw[0].toString();
 		String p = raw[1].toString();
 		String o = raw[2].toString();
-		// the raw value of a text has quotes around it, so a text is taken from
-		// getValues
 		boolean isLiteral = objectIsLiteral(p);
 		if (isLiteral) {
 			owlEngine.removeStatement(new Object[] { s, p, headerRows.getValues()[2], false });
@@ -1195,20 +1204,11 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 		}
 	}
 
-	/**
-	 * Adds one triple to a list of triples that are deleted later.
-	 *
-	 * @param headerRows   a row with the subject, the predicate and the object
-	 * @param dataToDelete the list that gets the triple, in the form that
-	 *                     {@code removeStatement} expects
-	 */
 	private void storeTripleToDelete(IHeadersDataRow headerRows, List<Object[]> dataToDelete) {
 		Object[] raw = headerRows.getRawValues();
 		String s = raw[0].toString();
 		String p = raw[1].toString();
 		String o = raw[2].toString();
-		// the raw value of a text has quotes around it, so a text is taken from
-		// getValues
 		boolean isLiteral = objectIsLiteral(p);
 		if (isLiteral) {
 			dataToDelete.add(new Object[] { s, p, headerRows.getValues()[2], false });
@@ -1218,35 +1218,45 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 	}
 
 	/**
-	 * Tells if the object of a triple with this predicate is a text and not a URI.
-	 *
-	 * @param predicate the URI of the predicate
-	 * @return true when the predicate is one of the known predicates that hold a
-	 *         text
+	 * Determine if the predicate points to a literal
+	 * 
+	 * @param predicate
+	 * @return
 	 */
 	protected boolean objectIsLiteral(String predicate) {
-		return LITERAL_PREDICATES.contains(predicate);
+		Set<String> literalPreds = new HashSet<String>();
+
+		literalPreds.add(RDFS.LABEL.toString());
+		literalPreds.add(OWL.sameAs.toString());
+		literalPreds.add(RDFS.COMMENT.toString());
+		literalPreds.add(SEMOSS_URI_PREFIX + DEFAULT_PROP_CLASS + "/UNIQUE");
+		literalPreds.add(CONCEPTUAL_RELATION_URI);
+		literalPreds.add(RDFS.DOMAIN.toString());
+
+		if (literalPreds.contains(predicate)) {
+			return true;
+		}
+		return false;
 	}
 
 	/**
-	 * Adds one triple to the metadata. The characters that a URI cannot hold are
-	 * replaced in the subject, in the predicate and, when it is a URI, in the
-	 * object.
-	 *
-	 * @param triple the subject, the predicate, the object, and true when the
-	 *               object is a URI or false when it is a value such as a text
+	 * Adding information into the base engine Currently assumes we are only adding
+	 * URIs (object is never a literal)
+	 * 
+	 * @param triple The triple to load into the engine and into baseDataHash
 	 */
 	public void addToBaseEngine(Object[] triple) {
 		String sub = (String) triple[0];
 		String pred = (String) triple[1];
 		// is this a URI or a literal?
-		boolean concept = (boolean) triple[3];
+		boolean concept = Boolean.valueOf((boolean) triple[3]);
 
 		String cleanSub = Utility.cleanString(sub, false);
 		String cleanPred = Utility.cleanString(pred, false);
 
 		Object objValue = triple[2];
-		// a URI is cleaned, any other value is stored as it is
+		// if it is a URI
+		// gotta clean up the value
 		if (concept) {
 			objValue = Utility.cleanString(objValue.toString(), false);
 		}
@@ -1255,22 +1265,23 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 	}
 
 	/**
-	 * Removes one triple from the metadata. The parts are cleaned in the same way
-	 * as in {@link #addToBaseEngine(Object[])}, so that they match what is stored.
-	 *
-	 * @param triple the subject, the predicate, the object, and true when the
-	 *               object is a URI or false when it is a value such as a text
+	 * Adding information into the base engine Currently assumes we are only adding
+	 * URIs (object is never a literal)
+	 * 
+	 * @param triple The triple to load into the engine and into baseDataHash
 	 */
 	public void removeFromBaseEngine(Object[] triple) {
 		String sub = (String) triple[0];
 		String pred = (String) triple[1];
-		boolean concept = (boolean) triple[3];
+		String obj = (String) triple[2];
+		boolean concept = Boolean.valueOf((boolean) triple[3]);
 
 		String cleanSub = Utility.cleanString(sub, false);
 		String cleanPred = Utility.cleanString(pred, false);
 
 		Object objValue = triple[2];
-		// a URI is cleaned, any other value is matched as it is
+		// if it is a URI
+		// gotta clean up the value
 		if (concept) {
 			objValue = Utility.cleanString(objValue.toString(), false);
 		}
@@ -1278,67 +1289,35 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 		baseDataEngine.removeStatement(new Object[] { cleanSub, cleanPred, objValue, concept });
 	}
 
-	/**
-	 * Adds one triple whose object is a URI.
-	 *
-	 * @param subject   the URI of the subject
-	 * @param predicate the URI of the predicate
-	 * @param object    the URI of the object
-	 */
+	// set this as separate pieces as well
 	public void addToBaseEngine(String subject, String predicate, String object) {
 		addToBaseEngine(new Object[] { subject, predicate, object, true });
 	}
 
-	/**
-	 * Adds one triple.
-	 *
-	 * @param subject   the URI of the subject
-	 * @param predicate the URI of the predicate
-	 * @param object    the object, which is a URI or a value such as a text
-	 * @param isUri     true when the object is a URI
-	 */
 	public void addToBaseEngine(String subject, String predicate, Object object, boolean isUri) {
 		addToBaseEngine(new Object[] { subject, predicate, object, isUri });
 	}
 
-	/**
-	 * Removes one triple whose object is a URI.
-	 *
-	 * @param subject   the URI of the subject
-	 * @param predicate the URI of the predicate
-	 * @param object    the URI of the object
-	 */
+	// set this as separate pieces as well
 	public void removeFromBaseEngine(String subject, String predicate, String object) {
 		removeFromBaseEngine(new Object[] { subject, predicate, object, true });
 	}
 
-	/**
-	 * Removes one triple.
-	 *
-	 * @param subject   the URI of the subject
-	 * @param predicate the URI of the predicate
-	 * @param object    the object, which is a URI or a value such as a text
-	 * @param isUri     true when the object is a URI
-	 */
 	public void removeFromBaseEngine(String subject, String predicate, Object object, boolean isUri) {
 		removeFromBaseEngine(new Object[] { subject, predicate, object, isUri });
 	}
 
 	/**
-	 * Writes the metadata to the OWL file and stores the time of the export in it.
-	 *
-	 * @throws IOException if the file cannot be written
+	 * 
+	 * @throws IOException
 	 */
 	public void export() throws IOException {
 		export(true);
 	}
 
 	/**
-	 * Writes the metadata to the OWL file.
-	 *
-	 * @param addTimeStamp true to store the time of the export in the metadata, in
-	 *                     place of the time that is there
-	 * @throws IOException if the file cannot be written
+	 * 
+	 * @throws IOException
 	 */
 	public void export(boolean addTimeStamp) throws IOException {
 		try {
@@ -1351,22 +1330,20 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 			this.baseDataEngine.exportDB();
 		} catch (Exception e) {
 			classLogger.error("Error writing OWL file", e);
-			throw new IOException("Error in writing OWL file. Detailed message = " + e.getMessage(), e);
+			throw new IOException("Error in writing OWL file. Detailed message = " + e.getMessage());
 		}
 	}
 
-	/**
-	 * Removes the time of the last export from the metadata.
-	 */
 	private void deleteExisitngTimestamp() {
-		String getAllTimestampQuery = "SELECT DISTINCT ?time ?val WHERE { " + "BIND(<" + TIME_URL + "> AS ?time)"
-				+ "{?time <" + TIME_KEY + "> ?val} " + "}";
+		String getAllTimestampQuery = "SELECT DISTINCT ?time ?val WHERE { "
+				+ "BIND(<http://semoss.org/ontologies/Concept/TimeStamp> AS ?time)" + "{?time <" + TIME_KEY + "> ?val} "
+				+ "}";
 
-		// holds two entries for each time: the subject, and then the time
 		List<String> currTimes = new ArrayList<>();
 
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(baseDataEngine,
-				getAllTimestampQuery)) {
+		IRawSelectWrapper wrapper = null;
+		try {
+			wrapper = WrapperManager.getInstance().getRawWrapper(baseDataEngine, getAllTimestampQuery);
 			while (wrapper.hasNext()) {
 				IHeadersDataRow row = wrapper.next();
 				Object[] rawRow = row.getRawValues();
@@ -1376,9 +1353,16 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 			}
 		} catch (Exception e) {
 			classLogger.error("Error querying existing OWL timestamps to delete", e);
+		} finally {
+			if (wrapper != null) {
+				try {
+					wrapper.close();
+				} catch (IOException e) {
+					classLogger.error("Failed to close wrapper while deleting existing OWL timestamp", e);
+				}
+			}
 		}
 
-		// an entry has two values, so the index moves by two
 		for (int delIndex = 0; delIndex < currTimes.size(); delIndex += 2) {
 			Object[] delTriples = new Object[4];
 			delTriples[0] = currTimes.get(delIndex);
@@ -1391,41 +1375,36 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 	}
 
 	/**
-	 * Commits the open transaction of the engine that holds the triples. This does
-	 * not write the file, see {@link #export()}.
+	 * Commits the triples added to the base engine
 	 */
 	public void commit() {
 		baseDataEngine.commit();
 	}
 
 	/**
-	 * Gets the engine that holds the triples of the OWL file.
-	 *
-	 * @return the engine
+	 * 
+	 * @return
 	 */
-	public RDFFileRDF4JEngine getBaseEng() {
+	public RDFFileSesameEngine getBaseEng() {
 		return this.baseDataEngine;
 	}
 
 	/**
-	 * Closes the engine that holds the triples, for example before the OWL file is
-	 * replaced on disk. {@link #reloadOWLFile()} opens it again. This does not
-	 * release the write lock, see {@link #close()}.
-	 *
-	 * @throws IOException if the engine cannot be closed
+	 * @throws IOException
+	 * 
 	 */
 	public void closeOwl() throws IOException {
 		this.baseDataEngine.close();
 	}
 
-	// ADD LOGICAL NAMES AND DESCRIPTIONS INTO THE OWL
+	/////////////////// ADD LOGICAL NAMES AND DESCRIPTIONS INTO THE OWL
+	/////////////////// /////////////////////////////////
 
 	/**
-	 * Adds logical names, which are other names for a concept or property. Null and
-	 * empty names are skipped.
-	 *
-	 * @param physicalUri  the physical URI of the concept or property
-	 * @param logicalNames the names to add, or null to add none
+	 * Add logical names to a physical uri
+	 * 
+	 * @param physicalUri
+	 * @param logicalNames
 	 */
 	public void addLogicalNames(String physicalUri, String... logicalNames) {
 		if (logicalNames != null) {
@@ -1437,13 +1416,6 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 		}
 	}
 
-	/**
-	 * Adds logical names, which are other names for a concept or property. Null and
-	 * empty names are skipped.
-	 *
-	 * @param physicalUri  the physical URI of the concept or property
-	 * @param logicalNames the names to add, or null to add none
-	 */
 	public void addLogicalNames(String physicalUri, Collection<String> logicalNames) {
 		if (logicalNames != null) {
 			for (String lName : logicalNames) {
@@ -1455,11 +1427,10 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 	}
 
 	/**
-	 * Removes logical names of a concept or property. Null and empty names are
-	 * skipped.
-	 *
-	 * @param physicalUri  the physical URI of the concept or property
-	 * @param logicalNames the names to remove, or null to remove none
+	 * Remove logical names from a physical uri
+	 * 
+	 * @param physicalUri
+	 * @param logicalNames
 	 */
 	public void deleteLogicalNames(String physicalUri, String... logicalNames) {
 		if (logicalNames != null) {
@@ -1472,11 +1443,10 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 	}
 
 	/**
-	 * Removes logical names of a concept or property. Null and empty names are
-	 * skipped.
-	 *
-	 * @param physicalUri  the physical URI of the concept or property
-	 * @param logicalNames the names to remove, or null to remove none
+	 * Remove logical names from a physical uri
+	 * 
+	 * @param physicalUri
+	 * @param logicalNames
 	 */
 	public void deleteLogicalNames(String physicalUri, Collection<String> logicalNames) {
 		if (logicalNames != null) {
@@ -1489,50 +1459,53 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 	}
 
 	/**
-	 * Adds a description to a concept or property. An existing description stays,
-	 * so remove it first to replace it. Characters that are not ASCII are taken
-	 * out.
-	 *
-	 * @param physicalUri the physical URI of the concept or property
-	 * @param description the text to add. Nothing is added when it is null or
-	 *                    blank.
+	 * Add descriptions to a physical uri
+	 * 
+	 * @param physicalUri
+	 * @param description
 	 */
 	public void addDescription(String physicalUri, String description) {
 		if (description != null && !description.trim().isEmpty()) {
-			// [^\p{ASCII}] matches every character that is not one of the 128 ASCII
-			// characters
 			description = description.replaceAll("[^\\p{ASCII}]", "");
 			this.addToBaseEngine(new Object[] { physicalUri, RDFS.COMMENT.toString(), description, false });
 		}
 	}
 
 	/**
-	 * Removes a description of a concept or property.
-	 *
-	 * @param physicalUri the physical URI of the concept or property
-	 * @param description the text to remove, which must be the same as the stored
-	 *                    one. Nothing is removed when it is null or blank.
+	 * Remove descriptions to a physical uri
+	 * 
+	 * @param physicalUri
+	 * @param description
 	 */
 	public void deleteDescription(String physicalUri, String description) {
 		if (description != null && !description.trim().isEmpty()) {
-			// the text was stored without the characters that are not ASCII, so they are
-			// taken out here too
 			description = description.replaceAll("[^\\p{ASCII}]", "");
 			this.removeFromBaseEngine(new Object[] { physicalUri, RDFS.COMMENT.toString(), description, false });
 		}
 	}
 
+	/////////////////// END ADDING LOGICAL NAMES INTO THE OWL
+	/////////////////// /////////////////////////////////
+
+	/////////////////// ADDITIONAL METHODS TO INSERT INTO THE OWL
+	/////////////////// /////////////////////////////////
+
 	/**
-	 * Stores a custom start for the URIs of the instances in the database, such as
-	 * {@code http://health.mil/ontologies}. The stored value also has the last part
-	 * {@code /Concept/}. {@link #getNodeBaseUri()} reads it.
-	 *
-	 * @param customBaseURI the start of the URIs, without a slash at the end
+	 * Store the custom base URI used to create instance URIs within the OWL E.g. of
+	 * usage is current RDF MHS databases, which use "http://health.mil/ontologies"
+	 * as the custom base URI
+	 * 
+	 * @param customBaseURI The customBaseURI to store
 	 */
 	public void addCustomBaseURI(String customBaseURI) {
 		this.addToBaseEngine("SEMOSS:ENGINE_METADATA", "CONTAINS:BASE_URI",
 				customBaseURI + "/" + DEFAULT_NODE_CLASS + "/");
 	}
+
+	/////////////////// END ADDITIONAL METHODS TO INSERT INTO THE OWL
+	/////////////////// /////////////////////////////////
+
+	///////////////// GETTERS ///////////////////////
 
 	/*
 	 * The getters exist for the conceptHash, relationHash, and propHash These are
@@ -1540,83 +1513,49 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 	 * be stored in the database along with the instance data
 	 */
 
-	/**
-	 * Gets the known concepts.
-	 *
-	 * @return table name to physical URI
-	 */
-	public Map<String, String> getConceptHash() {
+	public Hashtable<String, String> getConceptHash() {
 		return conceptHash;
 	}
 
-	/**
-	 * Gets the known relations.
-	 *
-	 * @return the from table, to table and name of the relation as one text, to the
-	 *         URI of the relation
-	 */
-	public Map<String, String> getRelationHash() {
+	public Hashtable<String, String> getRelationHash() {
 		return relationHash;
 	}
 
-	/**
-	 * Gets the known properties.
-	 *
-	 * @return {@code TABLE%COLUMN} to physical URI
-	 */
-	public Map<String, String> getPropHash() {
+	public Hashtable<String, String> getPropHash() {
 		return propHash;
 	}
 
-	/**
-	 * Gets the pixel names of the concepts that this object added or renamed.
-	 *
-	 * @return the pixel names
-	 */
 	public Set<String> getPixelNames() {
 		return pixelNames;
 	}
 
-	/**
-	 * Replaces the map of known concepts.
-	 *
-	 * @param conceptHash table name to physical URI
-	 */
-	public void setConceptHash(Map<String, String> conceptHash) {
+	///////////////// END GETTERS ///////////////////////
+
+	///////////////// SETTERS ///////////////////////
+
+	public void setConceptHash(Hashtable<String, String> conceptHash) {
 		this.conceptHash = conceptHash;
 	}
 
-	/**
-	 * Replaces the map of known relations.
-	 *
-	 * @param relationHash the from table, to table and name of the relation as one
-	 *                     text, to the URI of the relation
-	 */
-	public void setRelationHash(Map<String, String> relationHash) {
+	public void setRelationHash(Hashtable<String, String> relationHash) {
 		this.relationHash = relationHash;
 	}
 
-	/**
-	 * Replaces the map of known properties.
-	 *
-	 * @param propHash {@code TABLE%COLUMN} to physical URI
-	 */
-	public void setPropHash(Map<String, String> propHash) {
+	public void setPropHash(Hashtable<String, String> propHash) {
 		this.propHash = propHash;
 	}
 
-	/**
-	 * Returns null. {@link #getBaseEng()} gives the engine that holds the triples.
-	 */
+	///////////////// END SETTERS ///////////////////////
+
 	@Override
-	public RDFFileRDF4JEngine getBaseDataEngine() {
+	public RDFFileSesameEngine getBaseDataEngine() {
+		// TODO Auto-generated method stub
 		return null;
 	}
 
-	/**
-	 * Does nothing, because the writer keeps the engine that it was created with.
-	 */
 	@Override
-	public void setBaseDataEngine(RDFFileRDF4JEngine baseDataEngine) {
+	public void setBaseDataEngine(RDFFileSesameEngine baseDataEngine) {
+		// TODO Auto-generated method stub
+
 	}
 }
