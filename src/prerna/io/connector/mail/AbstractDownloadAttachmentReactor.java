@@ -27,15 +27,8 @@
  *******************************************************************************/
 package prerna.io.connector.mail;
 
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Set;
-
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-import org.apache.poi.EncryptedDocumentException;
 
 import prerna.auth.User;
 import prerna.reactor.agent.mcp.MCPUtility.MCPExecution;
@@ -47,14 +40,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
  */
 public abstract class AbstractDownloadAttachmentReactor extends AbstractMailReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(AbstractDownloadAttachmentReactor.class);
-
-	/**
-	 * Whether to also write a plain text copy of an Office or mail file beside it.
-	 */
-	public static final String INCLUDE_TEXT = "includeText";
-
-	private static final String[] KEYS = { ID, ATTACHMENT_ID, FILE_NAME, INCLUDE_TEXT };
+	private static final String[] KEYS = { ID, ATTACHMENT_ID, FILE_NAME };
 
 	protected AbstractDownloadAttachmentReactor(String... extraKeys) {
 		this.keysToGet = withExtraKeys(KEYS, extraKeys);
@@ -97,45 +83,9 @@ public abstract class AbstractDownloadAttachmentReactor extends AbstractMailReac
 			output.put("name", attachment.name());
 			output.put("filePath", saved);
 			output.put("size", bytes.length);
-			if (readBoolean(INCLUDE_TEXT, false)) {
-				writeText(output, saved, attachment.name());
-			}
 			output.put("success", true);
 			return output;
 		});
-	}
-
-	/**
-	 * Write a {@code <file>.txt} copy of a Word, Excel, PowerPoint, .msg or .eml
-	 * file beside it, as {@code textPath}, read by {@link AttachmentText}, as
-	 * Collaboration reads mail attachments. A copy that cannot be written says why
-	 * in {@code textError}; the file itself is still saved.
-	 *
-	 * @param output what the reactor answers with, added to
-	 * @param saved  the saved file, below the insight folder
-	 * @param name   the attachment's own name, whose extension says what it is
-	 */
-	private void writeText(Map<String, Object> output, String saved, String name) {
-		if (!AttachmentText.supports(name)) {
-			return;
-		}
-		try {
-			// a text document reaches a model without its file name
-			AttachmentText.Extracted text = AttachmentText.extract(getInsightFile(saved).toPath(), name,
-					"Attachment: " + name + "\n\n", AttachmentText.MAX_CHARS);
-			String textName = saved + ".txt";
-			// the copy is held to the insight folder as the file itself is
-			Files.writeString(getInsightFileToSave(textName).toPath(), text.text(), StandardCharsets.UTF_8);
-			output.put("textPath", textName);
-			if (text.truncated()) {
-				output.put("textTruncated", true);
-			}
-		} catch (EncryptedDocumentException e) {
-			output.put("textError", "This file is password protected, so its text could not be read.");
-		} catch (Exception e) {
-			classLogger.warn("Could not read the text of an attachment", e);
-			output.put("textError", "The text of this file could not be read.");
-		}
 	}
 
 	@Override
@@ -146,12 +96,6 @@ public abstract class AbstractDownloadAttachmentReactor extends AbstractMailReac
 	@Override
 	protected final String getView() {
 		return null;
-	}
-
-	// only the room UI asks for the copy, to show it to a person
-	@Override
-	protected final Set<String> getViewerKeys() {
-		return Set.of(INCLUDE_TEXT);
 	}
 
 	@Override
@@ -168,9 +112,6 @@ public abstract class AbstractDownloadAttachmentReactor extends AbstractMailReac
 					+ ". The only attachment is taken when the message has one.";
 		case FILE_NAME:
 			return "Optional name to save the file as in the insight folder. The attachment's own name is used when omitted.";
-		case INCLUDE_TEXT:
-			return "Optional boolean to also write a plain text copy of a Word, Excel, PowerPoint, .msg or .eml file "
-					+ "beside it, returned as textPath, or textError when it cannot be read. Defaults to false.";
 		default:
 			return super.describeKey(key);
 		}

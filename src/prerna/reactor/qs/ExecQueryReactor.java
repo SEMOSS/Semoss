@@ -37,7 +37,6 @@ import prerna.auth.utils.SecurityEngineUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.ds.rdbms.AbstractRdbmsFrame;
 import prerna.engine.api.IDatabaseEngine;
-import prerna.engine.api.IRDFDatabase;
 import prerna.query.querystruct.AbstractQueryStruct;
 import prerna.query.querystruct.HardSelectQueryStruct;
 import prerna.query.querystruct.SelectQueryStruct;
@@ -94,7 +93,8 @@ public class ExecQueryReactor extends AbstractReactor {
 					|| qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY) {
 				engine = qs.retrieveQueryStructEngine();
 				if (!(engine.getDatabaseType() == IDatabaseEngine.DATABASE_TYPE.RDBMS
-						|| IRDFDatabase.isRDFDbType(engine.getDatabaseType()))) {
+						|| engine.getDatabaseType() == IDatabaseEngine.DATABASE_TYPE.SESAME
+						|| engine.getDatabaseType() == IDatabaseEngine.DATABASE_TYPE.JENA)) {
 					throw new IllegalArgumentException("Query update/deletes only works for rdbms/rdf databases");
 				}
 
@@ -220,7 +220,7 @@ public class ExecQueryReactor extends AbstractReactor {
 	 */
 	private boolean canEdit(User user, String engineId) {
 		if (engineId != null && engineId.equals(this.callerEngineId)) {
-			return this.callerLevel != null && AccessPermissionEnum.canEdit(this.callerLevel.getId());
+			return this.callerLevel != null && AccessPermissionEnum.isEditor(this.callerLevel.getId());
 		}
 		return SecurityEngineUtils.userCanEditEngine(user, engineId);
 	}

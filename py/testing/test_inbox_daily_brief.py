@@ -209,7 +209,7 @@ class InboxDailyBriefTests(unittest.TestCase):
         self.assertEqual("right", meetings[0]["related"][0]["threadId"])
         self.assertEqual("right", meetings[0]["preReads"][0]["threadId"])
 
-    def test_uses_both_owner_addresses_and_supplies_persona_and_sent_mail_for_drafting(self):
+    def test_uses_both_owner_addresses_and_supplies_confirmed_style_and_sent_mail_for_drafting(self):
         self.queue(
             [item("scope-owner", "2026-10-20T10:00:00Z"), item("profile-owner", "2026-10-20T10:00:00Z"),
              item("needs-reply", "2026-10-20T10:00:00Z")],
@@ -222,30 +222,26 @@ class InboxDailyBriefTests(unittest.TestCase):
                 return {"name": "Owner", "email": "profile@example.com",
                         "role": {"source": "you", "value": "Manager"},
                         "style": {"confirmed": True, "summary": "Concise and friendly", "examples": ["Thanks, Dana."]}}
-            if reactor == "BrainGetWritingStyle":
-                return {"persona": "Uses short, direct replies."}
             if reactor == "MicrosoftOutlookListMail":
-                return {"messages": [{"subject": "Prior reply", "to": ["dana@example.com"], "body": "Thanks + agreed 100%."}]}
-            self.assertIn(reactor, {"BrainListThreads", "WorkListItems"})
+                return {"messages": [{"subject": "Prior reply", "body": "Thanks + agreed 100%."}]}
+            self.assertEqual("BrainListThreads", reactor)
             return {}
 
         self.gather["_optional"].side_effect = optional
-        context = self.run_at(datetime.datetime(2026, 10, 20, 12, tzinfo=UTC), sections=["replies"])
+        context = self.run_at(datetime.datetime(2026, 10, 20, 12, tzinfo=UTC))
 
         self.assertEqual(["needs-reply"], [reply["threadId"] for reply in context["replies"]])
         self.assertEqual([
             call("BrainGetProfile"),
-            call("BrainListThreads", limit=2000, offset=0, detail=True),
-            call("BrainGetWritingStyle"),
-            call("MicrosoftOutlookListMail", folder="sentitems", limit=50, includeBody=True, maxBodyChars=1500),
-            call("WorkListItems", view="needs_me", limit=50),
+            call("MicrosoftOutlookListMail", folder="sentitems", limit=5, includeBody=True, maxBodyChars=1500),
+            call("BrainListThreads", limit=100, offset=0, detail=True),
         ], self.gather["_optional"].call_args_list)
         self.assertEqual([("WorkListItems",)], [call.args for call in self.gather["_pixel"].call_args_list])
         self.assertEqual({
             "name": "Owner", "email": "profile@example.com", "role": "Manager",
-            "persona": "Uses short, direct replies.",
+            "writingStyle": "Concise and friendly", "styleExamples": ["Thanks, Dana."],
             "recentSentEmails": [{"subject": "Prior reply", "text": "Thanks + agreed 100%."}],
-        }, json.loads(context["draftsInput"])["owner"])
+        }, json.loads(unquote_plus(context["draftsInput"]))["owner"])
 
     def test_shipped_workflow_drafts_and_saves_before_writing_the_brief(self):
         agents = [node for node in self.definition["graph"]["nodes"] if node["type"] == "agent.run"]
@@ -257,12 +253,12 @@ class InboxDailyBriefTests(unittest.TestCase):
         self.assertTrue({("gather", "drafts"), ("drafts", "save_drafts"), ("save_drafts", "prepare"),
                          ("prepare", "meeting_notes"), ("meeting_notes", "brief"), ("brief", "deliver")}.issubset(edges))
 
-    def test_saves_model_bodies_by_reply_number_as_reply_all_drafts_in_the_drafts_folder(self):
+    def test_saves_model_bodies_by_reply_number_as_reply_all_drafts_in_the_teamwork_folder(self):
         self.queue([item("first", "2026-10-20T10:00:00Z"), item("second", "2026-10-20T10:00:00Z"),
                     item("unwritten", "2026-10-20T10:00:00Z")])
         context = self.run_at(datetime.datetime(2026, 10, 20, 12, tzinfo=UTC))
         self.save_drafts["_pixel"].side_effect = [
-            {"id": "drafts-folder"}, {"id": "draft-first"}, {}, {"id": "draft-second"}, {},
+            {"id": "teamwork-folder"}, {"id": "draft-first"}, {}, {"id": "draft-second"}, {},
         ]
         answer = json.dumps({"drafts": [
             {"n": 2, "body": "Second <ready> & approved\nThank you."},
@@ -273,15 +269,15 @@ class InboxDailyBriefTests(unittest.TestCase):
         saved = self.save_drafts["run"]({"context": context, "drafts": answer})
 
         self.assertEqual([
-            call("MicrosoftOutlookCreateMailFolder", name="Collaboration drafts", parent="drafts"),
+            call("MicrosoftOutlookCreateMailFolder", name="Teamwork drafts", parent="drafts"),
             call("MicrosoftOutlookReplyMail", id="message-first", body="First answer", html=True, replyAll=True, asDraft=True),
-            call("MicrosoftOutlookMoveMail", id="draft-first", folder="drafts-folder"),
+            call("MicrosoftOutlookMoveMail", id="draft-first", folder="teamwork-folder"),
             call("MicrosoftOutlookReplyMail", id="message-second", body="Second &lt;ready&gt; &amp; approved<br>Thank you.",
                  html=True, replyAll=True, asDraft=True),
-            call("MicrosoftOutlookMoveMail", id="draft-second", folder="drafts-folder"),
+            call("MicrosoftOutlookMoveMail", id="draft-second", folder="teamwork-folder"),
         ], self.save_drafts["_pixel"].call_args_list)
         self.assertEqual(["saved", "saved", "not written"], [reply["draft"] for reply in saved["replies"]])
-        self.assertEqual(["Drafts > Collaboration drafts", "Drafts > Collaboration drafts"],
+        self.assertEqual(["Drafts > Teamwork drafts", "Drafts > Teamwork drafts"],
                          [reply["location"] for reply in saved["replies"][:2]])
         self.assertTrue(all("draft" not in reply for reply in context["replies"]))
 

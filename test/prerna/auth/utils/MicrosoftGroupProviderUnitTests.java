@@ -32,9 +32,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -43,24 +48,25 @@ import org.junit.jupiter.params.provider.ValueSource;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.util.QueryExecutionUtility;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.util.SocialPropertiesProcessor;
+import prerna.util.SystemEngineRegistry;
 
-/**
- * The type stored with a Microsoft group matches the type a Microsoft login
- * carries, so the access of the group reaches its members.
- */
-class MicrosoftGroupProviderUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
+class MicrosoftGroupProviderUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	private static final List<String> GROUP_TABLES = List.of("SMSS_GROUP", "GROUPENGINEPERMISSION",
 			"GROUPPROJECTPERMISSION", "GROUPINSIGHTPERMISSION");
 
+	private IRDBMSEngine securityDb;
 	private User admin;
 	private User member;
 	private AdminSecurityGroupUtils groups;
+	private List<String> tables = new ArrayList<>();
 
 	@BeforeEach
 	void setup() {
+		securityDb = SystemEngineRegistry.getSecurityDb();
+		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		groups = AdminSecurityGroupUtils.getInstance(admin);
 		AccessToken token = new AccessToken();
@@ -73,12 +79,17 @@ class MicrosoftGroupProviderUnitTests extends AbstractClearedSecurityDbUnitTests
 		member.setPrimaryLogin(AuthProvider.MICROSOFT);
 	}
 
+	@AfterEach
+	void cleanup() throws Exception {
+		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
+	}
+
 	@Test
 	void socialPropertiesAliasProducesPermissionsThatMatchTheLoginToken() throws Exception {
 		var config = tempDir.resolve("microsoft-groups-social.properties");
 		Files.writeString(config, "ms_login=true\nms_groups=true\n");
 		var provider = new SocialPropertiesProcessor(config.toString()).getAvailableProviders().get(0);
-		assertEquals("microsoft", provider.get("provider"));
+		assertEquals("ms", provider.get("provider"));
 		String type = AuthProvider.getProviderLabel(provider.get("provider").toString());
 		createPermissions(type);
 		assertStoredType("group", "MICROSOFT");
@@ -124,15 +135,23 @@ class MicrosoftGroupProviderUnitTests extends AbstractClearedSecurityDbUnitTests
 		assertTrue(SecurityGroupProjectUtils.userGroupCanViewProject(member, "project"));
 		assertEquals(3, SecurityGroupInsightsUtils.getGroupInsightPermission("group",
 				member.getPrimaryLoginToken().getUserGroupType(), "project", "insight"));
-		assertFalse(SecurityEngineUtils.userCanEditEngine(member, "engine"));
-		assertFalse(SecurityProjectUtils.userCanEditProject(member, "project"));
+		assertFalse(SecurityGroupEngineUtils.userGroupCanEditEngine(member, "engine"));
+		assertFalse(SecurityGroupProjectUtils.userGroupCanEditProject(member, "project"));
 	}
 
 	private void assertStoredType(String groupId, String expectedType) throws Exception {
-		for (String table : GROUP_TABLES) {
-			assertEquals(List.of(expectedType), QueryExecutionUtility.queryList(securityDb,
-					"SELECT TYPE FROM " + table + " WHERE ID=?", ps -> ps.setString(1, groupId), rs -> rs.getString(1)),
-					table);
+		try (Connection connection = securityDb.getConnection()) {
+			for (String table : GROUP_TABLES) {
+				try (PreparedStatement statement = connection
+						.prepareStatement("SELECT TYPE FROM " + table + " WHERE ID=?")) {
+					statement.setString(1, groupId);
+					try (ResultSet rows = statement.executeQuery()) {
+						assertTrue(rows.next(), table);
+						assertEquals(expectedType, rows.getString(1), table);
+						assertFalse(rows.next(), table);
+					}
+				}
+			}
 		}
 	}
 }

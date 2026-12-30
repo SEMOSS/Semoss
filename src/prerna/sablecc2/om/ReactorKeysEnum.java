@@ -40,6 +40,7 @@ public enum ReactorKeysEnum {
 	ALL("all",                                              	"Boolean to use all the values"),
 	ALL_NUMERIC_KEY("allNumeric", 								"Indicates if only numeric headers should be returned"),
 	ALIAS("alias", 												"An alias to assign for an operation or output - use .as([\"aliasName\"])"), 
+//	APP("app", 													"Name of the app on the local SEMOSS instance"),
 	ANIMATE("animate", 											"Specifies if the ggplot needs to be animated"),
 	API_KEY("apikey", 									    	"API key being used for the specific insight / project"),
 	ARRAY("array", 												"An array of input values"),
@@ -49,8 +50,6 @@ public enum ReactorKeysEnum {
 	BATCH_REQUESTS("requests",                              	"List of batch requests; each entry is a map with custom_id and body"),
 	BREAKS("breaks", 											"Number of divisions"),
 	BLOCK_ENTRY("block_enrty",  								"Block entry input map from frontend"),	
-	CATALOG_ID("catalogId",										"The engine id or project id of the catalog item"),
-	CATALOG_NAME("catalogName",									"The name the new engine or project is cataloged under"),
 	CLEAN("clean", 												"Boolean if we should clean up the strings before insertion. (default is true)"),
 	CLEAN_UP_CLOUD_STORAGE("cleanUpCloudStorage",				"Boolean whether to clean up the cloud storage account used to persist databases in the cluster (defaults to false)"),
 	CLONE_PANEL_KEY("cloneId", 									"Id to assign the new clone panel"),
@@ -165,9 +164,6 @@ public enum ReactorKeysEnum {
 	MAP("map", 													"Map that is the equivalent of a JSON for key-value properties"),
 	MAX("max", 													"Maximum value of something. Typically a threshold"),
 	MCP("mcp",                                         			"List of MCPs for the reactor to use"),
-	MCP_AUTH_SCHEME("mcpAuthScheme", 							"External MCP authentication scheme: private_key_jwt for a server-managed signing profile, or a static scheme such as Bearer (default) or Basic"),
-	MCP_AUTH_TOKEN("mcpAuthToken", 								"Credential sent to an external MCP server"),
-	MCP_ENDPOINT("mcpEndpoint", 								"The http or https url of an external MCP server"),
 	MCP_METADATA("mcpMetadata", 								"""
 			List of metadata maps, one per reactor in the same order. Keys can be :
 			<SMSS_MCP_EXECUTION> - enum value: auto (run the tool automatically), ask (ask the user to run the tool - allows the user to cancel the tool execution), or disabled (tool is hidden from the model)
@@ -198,12 +194,9 @@ public enum ReactorKeysEnum {
 	MIN("min", 													"Minimum value of something. Typically a threshold"),
 	MODEL("model",												"The id/name of the model engine to use"),
 	MODEL_DETAILS("modelDetails",								"Map containing the necessary details to establish a connection to a model engine"),
-	MODEL_ID("modelId",											"The id a provider uses for a model, such as claude-sonnet-5-5"),
 	MUSTACHE("mustache", 										"Boolean true/false if the html passed in is a mustache template"),
 	MUSTACHE_VARMAP("mustacheVars", 							"Map containing the replacement values for a mustache tempalte. Most reactors will require mustache=true for this to be utilized"),
 	MVN_GOALS("mvn_goals", 										"The maven goals to execute"),							
-	// this is unclear and should be defined in each reactor for what it is identifying
-	@Deprecated
 	NAME("name",												"Unique identifier"), 								
 	NEW_COLUMN("newCol", 										"Name of the new column being created"),
 	NEW_HEADER_NAMES("newHeaders", 								"New header names for a file"),
@@ -222,8 +215,6 @@ public enum ReactorKeysEnum {
 	ORIGIN("origin",											"Where user came from when accessing insight"),						
 	ORNAMENTS_KEY("ornaments", 									"Panel ornaments"),
 	OUTPUT_FILE_PATH("outputFilePath", 							"Output file path to be used to destinguish if a reactor already has filePath passed in for an input file"),
-	OVERLAP("overlap", 											"What a scheduled job does when a run is due while an earlier run is still going: ALLOW, WAIT or SKIP"),
-	MAX_WAIT_MINUTES("maxWaitMinutes", 							"For a scheduled job whose overlap is WAIT, the most minutes a scheduled run waits past its time before it is skipped; 0 for no limit"),
 	OVERRIDE("override", 										"Indicates if the existing value will be overridden or if a new value will be created"),
 	PANEL("panel", 												"Id of the panel"),
 	PANEL_ORDER_IDS("panelOrderIds",							"Order of the panels in insight"),
@@ -298,6 +289,7 @@ public enum ReactorKeysEnum {
 	SHEET_NAME("sheetName",										"The name of the excel sheet"),
 	SLIDE_LAYOUT("slideLayout",									"Name of the slide layout name to use for the capture"),
 	SORT("sort", 												"Sort direction: ascending (\"asc\") or decending (\"desc\")"),
+	SORT_BY("sortBy", 											"Which field to sort by, e.g. \"created\" or \"modified\""),
 	SPACE("space", 												"""
 			This is an optional field to determine the space in which the relative file path exists. \
 			When this parameter is not provided, the space is assumed to be the current insight (when the insight is attached to a room it will be the room space). \
@@ -332,15 +324,11 @@ public enum ReactorKeysEnum {
     TEMPLATE_FILE("template_file",								"File Name of the template to be used for export"),
     TEMPLATE("template",										"Template folder name"),
     THRESHOLD("threshold", 										"Threshold to be used for search"),
-	TIMEOUT("timeout", 										"Seconds the operation may run before it is stopped"),
-	TRANSACTION("transaction", 									"When true, runs every statement in one transaction that commits once"),
     TOKEN_COUNT("tokenCount",                                   "Number of tokens to create in GPT based generators"),	
 	TYPE("type", 											    "Type Project or Engine"),
 	UNIQUE_COLUMN("uniqueColumn", 								"Unique column identifier for csv/excel table uploads"),
 	USE_FRAME_FILTERS("useFrameFilters", 						"A boolean indication (true or false) to use frame filters"), 	
 	USERNAME("username", 										"Unique identifier for the user to access a service"),
-	USER_ID("userId", 											"The id of a user"),
-	USER_TYPE("userType", 										"The login type of the user named by userId, such as NATIVE or MICROSOFT"),
 	QUERY_KEY("query", 											"Query string to be executed on the database"),
 	QUERY_STRUCT("qs", 											"QueryStruct object that contains selectors, filters, and joins"),
 	URL("url",													"The url"),

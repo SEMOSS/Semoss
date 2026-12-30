@@ -28,13 +28,15 @@
 package prerna.reactor.export;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import org.apache.commons.io.IOUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.poi.ss.usermodel.Cell;
@@ -68,8 +70,8 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Constants;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
 
 public class ToExcelReactor extends TaskBuilderReactor {
 
@@ -104,15 +106,33 @@ public class ToExcelReactor extends TaskBuilderReactor {
 		// get a random file name
 		String prefixName = Utility.normalizePath(this.keyValue.get(ReactorKeysEnum.FILE_NAME.getKey()));
 		String exportName = AbstractExportTxtReactor.getExportFileName(user, prefixName, "xlsx");
-		// a file saved in a folder the caller asked for is kept when the insight closes
-		String folder = this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
-		this.fileLocation = getExportFile(folder, exportName).getPath();
-		insightFile.setDeleteOnInsightClose(ValueUtils.isBlank(folder));
+		// grab file path to write the file
+		this.fileLocation = this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
+		// if the file location is not defined generate a random path and set
+		// location so that the front end will download
+		if (this.fileLocation == null) {
+			String insightFolder = this.insight.getInsightFolder();
+			File f = new File(insightFolder);
+			if (!f.exists()) {
+				f.mkdirs();
+			}
+			this.fileLocation = insightFolder + DIR_SEPARATOR + exportName;
+			insightFile.setDeleteOnInsightClose(true);
+		} else {
+			this.fileLocation += DIR_SEPARATOR + exportName;
+			insightFile.setDeleteOnInsightClose(false);
+		}
 		insightFile.setFilePath(this.fileLocation);
 		try {
 			buildTask();
 		} finally {
-			closeTask();
+			if (this.task != null) {
+				try {
+					this.task.close();
+				} catch (IOException e) {
+					classLogger.error(Constants.STACKTRACE, e);
+				}
+			}
 		}
 		// store the insight file
 		// in the insight so the FE can download it
@@ -127,22 +147,7 @@ public class ToExcelReactor extends TaskBuilderReactor {
 
 	@Override
 	protected void buildTask() {
-		// a streaming workbook keeps its rows in temporary files, which closing deletes
-		try (SXSSFWorkbook workbook = new SXSSFWorkbook(1000)) {
-			writeWorkbook(workbook);
-		} catch (IOException e) {
-			classLogger.error("Failed to close the workbook written to {}", this.fileLocation, e);
-			throw new IllegalStateException("Could not write the Excel file", e);
-		}
-	}
-
-	/**
-	 * Write the rows of the task to the first sheet of the workbook, then save it
-	 * to the export file.
-	 *
-	 * @param workbook the empty workbook to fill
-	 */
-	private void writeWorkbook(SXSSFWorkbook workbook) {
+		SXSSFWorkbook workbook = new SXSSFWorkbook(1000);
 		CreationHelper createHelper = workbook.getCreationHelper();
 		String sheetName = "Result";
 
@@ -236,7 +241,7 @@ public class ToExcelReactor extends TaskBuilderReactor {
 					stylingArr[i] = POIExportUtility.getCurrentStyle(workbook, additionalDataTypeArr[i],
 							panelFormatting.get(headers[i]));
 				} catch (Exception e) {
-					classLogger.warn("Column {} is exported without its own format", headers[i], e);
+					// ignore
 				}
 				if (stylingArr[i] == null) {
 					if (typesArr[i] == SemossDataType.DATE) {
@@ -355,10 +360,11 @@ public class ToExcelReactor extends TaskBuilderReactor {
 				// Load image
 				byte[] picture = null;
 				try {
-					picture = Files.readAllBytes(logo.toPath());
-				} catch (IOException e) {
-					classLogger.error("Failed to read the logo {}, so it is left out of the export", logo, e);
-					return;
+					picture = IOUtils.toByteArray(new FileInputStream(semossLogoPath));
+				} catch (FileNotFoundException e) {
+					logger.error(Constants.STACKTRACE, e);
+				} catch (IOException ioe) {
+					logger.error(Constants.STACKTRACE, ioe);
 				}
 
 				// Insert image into workbook

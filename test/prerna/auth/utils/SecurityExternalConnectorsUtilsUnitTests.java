@@ -45,10 +45,6 @@ import prerna.query.querystruct.SelectQueryStruct;
 import prerna.util.JdbcTestDatabase;
 import prerna.util.QueryExecutionUtility;
 
-/**
- * How the external connectors of projects and their Microsoft Graph tokens are
- * checked and stored, and that a save that fails changes nothing.
- */
 class SecurityExternalConnectorsUtilsUnitTests {
 
 	@Test

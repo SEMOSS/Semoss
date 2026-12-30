@@ -35,6 +35,7 @@ import java.util.Vector;
 
 import org.apache.logging.log4j.Logger;
 
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
@@ -42,7 +43,6 @@ import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -73,7 +73,6 @@ public class AddDefaultInsightsReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		Logger logger = this.getLogger(CLASS_NAME);
 		organizeKeys();
-
 		String projectId = this.keyValue.get(this.keysToGet[0]);
 		String databaseId = this.keyValue.get(this.keysToGet[1]);
 		List<String> insightsToAdd = getDefaultInsights();
@@ -82,6 +81,10 @@ public class AddDefaultInsightsReactor extends AbstractReactor {
 			addAll = true;
 		}
 		boolean pullDatabase = true;
+		// security and stuff
+		if (AbstractSecurityUtils.anonymousUsersEnabled() && this.insight.getUser().isAnonymous()) {
+			throwAnonymousUserError();
+		}
 
 		if (!SecurityProjectUtils.userCanEditProject(this.insight.getUser(), projectId)) {
 			throw new IllegalArgumentException("User does not have permission to add insights in the project");
@@ -99,10 +102,6 @@ public class AddDefaultInsightsReactor extends AbstractReactor {
 
 		logger.info("Retrieving database");
 		IProject project = Utility.getProject(projectId);
-		if (!project.getProjectType().holdsInsights()) {
-			throw new IllegalArgumentException("Project " + projectId + " is a " + project.getProjectType()
-					+ " project, which does not hold insights");
-		}
 		IRDBMSEngine insightEngine = project.getInsightDatabase();
 		String projectName = project.getProjectName();
 
@@ -248,7 +247,7 @@ public class AddDefaultInsightsReactor extends AbstractReactor {
 	private void registerInsightAndMetadata(String projectId, String insightIdToSave, String insightName, String layout,
 			boolean cacheable, int cacheMinutes, String cacheCron, ZonedDateTime cachedOn, boolean cacheEncrypt,
 			List<String> recipe, String schemaName) {
-		SecurityInsightUtils.addInsight(this.insight.getUser(), projectId, insightIdToSave, insightName, true, layout, cacheable, cacheMinutes,
+		SecurityInsightUtils.addInsight(projectId, insightIdToSave, insightName, true, layout, cacheable, cacheMinutes,
 				cacheCron, cachedOn, cacheEncrypt, recipe, schemaName);
 		if (this.insight.getUser() != null) {
 			SecurityInsightUtils.addUserInsightCreator(this.insight.getUser(), projectId, insightIdToSave);
@@ -274,18 +273,15 @@ public class AddDefaultInsightsReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Adds default insights for a database to a project the user can edit: explore, grid-delta, insight-stats and insert-form. With no insights named, it adds explore, insight-stats and, for an RDBMS database, grid-delta.")
-				.key(ReactorKeysEnum.DATABASE,
-						"The id of the database the default insights are built on; not needed when insights is only insight-stats.")
-				.key(ReactorKeysEnum.PROJECT, "The id of the INSIGHTS project to add the default insights to.")
-				.key(INSIGHT_KEYS, key -> key.list(String.class)
-						.description("Determine which default insights to append. " + "Value '" + EXPLORE_INSTANCE
-								+ "' = '" + UploadUtilities.EXPLORE_INSIGHT_INSIGHT_NAME + "', " + "value '"
-								+ GRID_DELTA_INSTANCE + "' = '" + UploadUtilities.GRID_DELTA_INSIGHT_NAME + "'."
-								+ UploadUtilities.GRID_DELTA_INSIGHT_NAME + " only adds if database is type RDBMS."
-								+ "No inputs passed will attempt to add all default insight."));
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(INSIGHT_KEYS)) {
+			return "Determine which default insights to append. " + "Value '" + EXPLORE_INSTANCE + "' = '"
+					+ UploadUtilities.EXPLORE_INSIGHT_INSIGHT_NAME + "', " + "value '" + GRID_DELTA_INSTANCE + "' = '"
+					+ UploadUtilities.GRID_DELTA_INSIGHT_NAME + "'." + UploadUtilities.GRID_DELTA_INSIGHT_NAME
+					+ " only adds if database is type RDBMS."
+					+ "No inputs passed will attempt to add all default insight.";
+		}
+		return super.getDescriptionForKey(key);
 	}
 
 }

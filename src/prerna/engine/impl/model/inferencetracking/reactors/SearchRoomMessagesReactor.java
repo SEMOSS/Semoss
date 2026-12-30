@@ -32,26 +32,14 @@ import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 
 import prerna.auth.User;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-/**
- * Implements {@code SearchRoomMessages}, the message search used by the
- * Collaboration search palette. A SQL query matches a keyword in stored
- * {@code MESSAGE} rows and returns one metadata row per matching room, paged by
- * limit and offset. This keeps interactive search from loading and parsing room
- * transcripts.
- *
- * @see prerna.reactor.room.SearchRoomTranscriptsReactor for visible-text matches
- *      and snippets from the active transcript
- */
 public class SearchRoomMessagesReactor extends AbstractReactor {
 	private static final Logger classLogger = LogManager.getLogger(SearchRoomMessagesReactor.class);
 
@@ -59,18 +47,30 @@ public class SearchRoomMessagesReactor extends AbstractReactor {
 	private static final String INCLUDE_CHILD_ROOMS = "includeChildRooms";
 
 	public SearchRoomMessagesReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.SEARCH.getKey(),
-				ReactorKeysEnum.LIMIT.getKey(), ReactorKeysEnum.OFFSET.getKey(), INCLUDE_UNNAMED_ROOMS,
-				INCLUDE_CHILD_ROOMS };
-		this.keyRequired = new int[] { 0, 1, 0, 0, 0, 0 };
+		this.keysToGet = new String[] {
+				ReactorKeysEnum.PROJECT.getKey(),
+				ReactorKeysEnum.SEARCH.getKey(),
+				ReactorKeysEnum.LIMIT.getKey(),
+				ReactorKeysEnum.OFFSET.getKey(),
+				INCLUDE_UNNAMED_ROOMS,
+				INCLUDE_CHILD_ROOMS,
+				ReactorKeysEnum.START_DATE.getKey(),
+				ReactorKeysEnum.END_DATE.getKey(),
+				ReactorKeysEnum.SORT_BY.getKey(),
+				ReactorKeysEnum.SORT.getKey()
+		};
+		this.keyRequired = new int[] { 0, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
 
-		User user = requireUser();
-		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
+		User user = this.insight.getUser();
+		if (user == null) {
+			throw new IllegalArgumentException("You are not properly logged in");
+		}
+		String userId = user.getPrimaryLoginToken().getId();
 
 		String projectId = this.keyValue.get(this.keysToGet[0]);
 		if (projectId == null || projectId.trim().isEmpty()) {
@@ -109,11 +109,18 @@ public class SearchRoomMessagesReactor extends AbstractReactor {
 		long offset = requestedOffset == null ? 0L : requestedOffset;
 		boolean includeUnnamedRooms = getBoolean(INCLUDE_UNNAMED_ROOMS, false);
 		boolean includeChildRooms = getBoolean(INCLUDE_CHILD_ROOMS, false);
+		// resolved outside the try so bad input surfaces as a plain validation error
+		String startDate = ModelInferenceLogsUtils.toUtcDateBound(
+				this.keyValue.get(ReactorKeysEnum.START_DATE.getKey()), user.getZoneId(), false);
+		String endDate = ModelInferenceLogsUtils.toUtcDateBound(this.keyValue.get(ReactorKeysEnum.END_DATE.getKey()),
+				user.getZoneId(), true);
+		String sortBy = ModelInferenceLogsUtils.normalizeRoomSortBy(this.keyValue.get(ReactorKeysEnum.SORT_BY.getKey()));
+		String sortDir = this.keyValue.get(ReactorKeysEnum.SORT.getKey());
 
 		List<Map<String, Object>> results;
 		try {
-			results = ModelInferenceLogsUtils.searchMessages(userIdAndType, projectId, keyword, limit, offset,
-					includeUnnamedRooms, includeChildRooms);
+			results = ModelInferenceLogsUtils.searchMessages(userId, projectId, keyword, limit, offset,
+					includeUnnamedRooms, includeChildRooms, startDate, endDate, sortBy, sortDir);
 		} catch (Exception e) {
 			classLogger.error("Error searching room messages", e);
 			throw new RuntimeException("Could not search room messages: " + e.getMessage(), e);
@@ -123,21 +130,41 @@ public class SearchRoomMessagesReactor extends AbstractReactor {
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Searches through the messages in the user's conversation rooms for a given keyword. "
-						+ "Returns one row per matching room: room_id, room_name, and the latest matching date_created. "
-						+ "Case-insensitive matching is handled by the query framework's ?like comparator. "
-						+ "Unnamed and child rooms are excluded unless explicitly included. "
-						+ "Falls back to the current insight's context/project when projectId is omitted; "
-						+ "if none is available, searches all projects for the user. "
-						+ "Supports limit and offset for pagination over matching rooms.")
-				.key(ReactorKeysEnum.PROJECT,
-						"Optional project ID to scope the search. Falls back to the current insight's project, then searches all projects for the user if no project is available.")
-				.key(ReactorKeysEnum.SEARCH, "The keyword to search for within message content (case-insensitive).")
-				.key(ReactorKeysEnum.LIMIT, "Maximum number of results to return. Defaults to no cap when omitted.")
-				.key(ReactorKeysEnum.OFFSET, "Number of results to skip for pagination.")
-				.key(INCLUDE_UNNAMED_ROOMS, "Whether to include rooms with a null or empty name. Defaults to false.")
-				.key(INCLUDE_CHILD_ROOMS, "Whether to include rooms that have a parent room. Defaults to false.");
+	public String getReactorDescription() {
+		return "Searches through the messages in the user's conversation rooms for a given keyword. "
+				+ "Returns one row per matching room: room_id, room_name, and the latest matching date_created. "
+				+ "Case-insensitive matching is handled by the query framework's ?like comparator. "
+				+ "Unnamed and child rooms are excluded unless explicitly included. "
+				+ "Falls back to the current insight's context/project when projectId is omitted; "
+				+ "if none is available, searches all projects for the user. "
+				+ "Supports limit and offset for pagination over matching rooms, "
+				+ "an optional room creation-date range via startDate/endDate, "
+				+ "and sortBy (created/modified) with sort (ASC/DESC).";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.PROJECT.getKey())) {
+			return "Optional project ID to scope the search. Falls back to the current insight's project, then searches all projects for the user if no project is available.";
+		} else if (key.equals(ReactorKeysEnum.SEARCH.getKey())) {
+			return "The keyword to search for within message content (case-insensitive).";
+		} else if (key.equals(ReactorKeysEnum.LIMIT.getKey())) {
+			return "Maximum number of results to return. Defaults to no cap when omitted.";
+		} else if (key.equals(ReactorKeysEnum.OFFSET.getKey())) {
+			return "Number of results to skip for pagination.";
+		} else if (key.equals(INCLUDE_UNNAMED_ROOMS)) {
+			return "Whether to include rooms with a null or empty name. Defaults to false.";
+		} else if (key.equals(INCLUDE_CHILD_ROOMS)) {
+			return "Whether to include rooms that have a parent room. Defaults to false.";
+		} else if (key.equals(ReactorKeysEnum.START_DATE.getKey())) {
+			return "Optional inclusive start of a room creation-date filter: yyyy-MM-dd in the user's timezone, or an ISO-8601 date-time. Can be used without endDate.";
+		} else if (key.equals(ReactorKeysEnum.END_DATE.getKey())) {
+			return "Optional inclusive end of a room creation-date filter: yyyy-MM-dd (covers that whole day in the user's timezone), or an ISO-8601 date-time (exclusive). Can be used without startDate.";
+		} else if (key.equals(ReactorKeysEnum.SORT_BY.getKey())) {
+			return "Which timestamp to sort rooms by: \"created\" (default) or \"modified\" (last update, falling back to creation time).";
+		} else if (key.equals(ReactorKeysEnum.SORT.getKey())) {
+			return "Sort direction for sortBy. Accepts ASC or DESC (default is DESC).";
+		}
+		return super.getDescriptionForKey(key);
 	}
 }

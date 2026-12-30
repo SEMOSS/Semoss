@@ -40,6 +40,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.stream.Collectors;
 
 import org.apache.logging.log4j.LogManager;
@@ -48,7 +49,6 @@ import org.apache.logging.log4j.Logger;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.engine.api.IRCloneStorage;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.util.Constants;
 import prerna.util.Utility;
@@ -85,8 +85,8 @@ public abstract class AbstractRCloneStorageEngine extends AbstractStorageEngine 
 	 * @throws Exception
 	 */
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 		if (smssProp.containsKey(RCLONE_KEY)) {
 			String rcloneValue = smssProp.getProperty(RCLONE_KEY);
 			if (rcloneValue != null && !(rcloneValue = rcloneValue.trim()).isEmpty()) {

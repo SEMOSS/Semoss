@@ -27,24 +27,22 @@
  *******************************************************************************/
 package prerna.reactor.collaboration;
 
-import java.util.Map;
-
-import prerna.collaboration.WorkRoutineRoom;
-import prerna.reactor.ReactorDefinition;
+import prerna.collaboration.WorkAgendaRoutine;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-/** @deprecated An existing scheduler recipe removes itself on its next firing. */
-@Deprecated
 public class WorkRunAgendaRoutineReactor extends AbstractCollaborationReactor {
-	@Override
-	public NounMetadata execute() {
-		return mapResult(WorkRoutineRoom.retire(getUser(), "weekly-meeting-agendas"));
+	public WorkRunAgendaRoutineReactor() {
+		this.keysToGet = new String[] {};
 	}
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().noKeys()
-				.description("Removes the signed-in user's retired weekly-meeting-agendas schedule")
-				.output(Map.class, "Retirement status");
+	public NounMetadata execute() {
+		getUser();
+		return mapResult(WorkAgendaRoutine.run(this.insight));
+	}
+
+	@Override
+	public String getReactorDescription() {
+		return "Runs the opted-in weekly meeting agendas on their selected day for the signed-in user";
 	}
 }
