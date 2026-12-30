@@ -68,12 +68,6 @@ import prerna.util.StaticBuiltinToolsCatalog;
  * are several, otherwise the first. Only an entry with an {@code input} and an
  * {@code output} rate counts, and a model has known prices when one does.
  * </p>
- * <p>
- * A model that each person answers with their own account
- * ({@link ModelServingProvider#DESKTOP_CLI}) is paid there, so only the first
- * step applies to it: it has a price here when one is listed for that serving
- * provider.
- * </p>
  *
  * <p>
  * Each model's entry is cached for a minute, so a call does not read
@@ -205,9 +199,6 @@ public final class ModelUsageCost {
 	 * Reads the model's {@code MODELMETADATA} row and picks its price entry. A row
 	 * that cannot be read counts as no known prices, so a pricing problem does not
 	 * fail the call itself.
-	 *
-	 * @param engineId the model
-	 * @return its price entry, or null when it has no known prices
 	 */
 	private static Map<String, Object> readPriceEntry(String engineId) {
 		try {
@@ -220,19 +211,13 @@ public final class ModelUsageCost {
 					ModelServingProvider.resolve(engineId, metadata), (String) metadata.get("modelProvider"),
 					(String) metadata.get("modelId"));
 		} catch (RuntimeException e) {
-			classLogger.warn("Unable to read the prices of model {}", engineId, e);
+			classLogger.warn("Unable to read the prices of model " + engineId, e);
 			return null;
 		}
 	}
 
 	/**
-	 * Picks the price entry an engine is priced at when the model's maker is not
-	 * known, as {@link #priceEntry(List, String, String, String)} does.
-	 *
-	 * @param pricing         the {@code PRICING} entries
-	 * @param servingProvider the engine's serving provider, or null
-	 * @param modelId         the engine's model id, or null
-	 * @return the price entry, or null when none fits
+	 * {@link #priceEntry(List, String, String, String)} with no model maker
 	 */
 	public static Map<String, Object> priceEntry(List<?> pricing, String servingProvider, String modelId) {
 		return priceEntry(pricing, servingProvider, null, modelId);
@@ -249,8 +234,7 @@ public final class ModelUsageCost {
 	 * @param modelId         the engine's model id, or null
 	 * @return the entry the engine is priced at: the serving provider's, else the
 	 *         maker's, else the first, each only with an input and an output rate;
-	 *         or null when it has no known prices, as for a model answered with the
-	 *         person's own account that has no entry of its own
+	 *         or null when it has no known prices
 	 */
 	public static Map<String, Object> priceEntry(List<?> pricing, String servingProvider, String modelProvider,
 			String modelId) {
@@ -269,13 +253,8 @@ public final class ModelUsageCost {
 		// price is the closest stand-in when the host has none, such as a Claude
 		// model served through Vertex; else only the first entry, which a catalog
 		// list keeps as the maker's, so another host's price is never borrowed
-		String host = StaticBuiltinToolsCatalog.normalizeProviderKey(servingProvider);
-		Map<String, Object> chosen = choose(entries, host, modelId);
-		// a call paid by the person's own account costs nothing here, so the maker's
-		// price is no stand-in for it
-		if (chosen == null && ModelServingProvider.DESKTOP_CLI.equals(host)) {
-			return null;
-		}
+		Map<String, Object> chosen = choose(entries, StaticBuiltinToolsCatalog.normalizeProviderKey(servingProvider),
+				modelId);
 		if (chosen == null) {
 			chosen = choose(entries, StaticBuiltinToolsCatalog.normalizeProviderKey(modelProvider), modelId);
 		}
@@ -354,10 +333,6 @@ public final class ModelUsageCost {
 	/**
 	 * Whether a price entry's model id names the engine's model: the same id, or
 	 * the same {@link #simpleModelId}, since hosts spell one model differently.
-	 *
-	 * @param entryModelId the price entry's model id, or null
-	 * @param modelId      the engine's model id
-	 * @return whether they name the same model
 	 */
 	private static boolean sameModel(Object entryModelId, String modelId) {
 		if (entryModelId == null) {
@@ -371,9 +346,6 @@ public final class ModelUsageCost {
 	/**
 	 * The model id without a provider path or a version tag, such as
 	 * {@code claude-opus-4-8} for {@code anthropic/claude-opus-4-8@default}.
-	 *
-	 * @param modelId a model id
-	 * @return the id in lower case, without the path or the tag
 	 */
 	private static String simpleModelId(String modelId) {
 		String value = modelId.trim().toLowerCase(Locale.ROOT);
@@ -439,7 +411,6 @@ public final class ModelUsageCost {
 	 * Reads the prompt size a tier applies above from its {@code tier} definition,
 	 * for picking the tier a prompt falls into.
 	 *
-	 * @param tier one of a price entry's tiers
 	 * @return the prompt size a tier applies above, or null when it is not a
 	 *         context tier; a tier with no type counts as one, since prompt size is
 	 *         the only thing a tier is picked by here
@@ -491,13 +462,7 @@ public final class ModelUsageCost {
 	}
 
 	/**
-	 * Works out a cost at the given rates, with the cost formula of the class
-	 * javadoc.
-	 *
-	 * @param rates  the rates, in dollars per million tokens
-	 * @param report what was used
-	 * @return the cost in millionths of a dollar, rounded up; 0 when the input or
-	 *         output rate is not known
+	 * The cost formula of the class javadoc, at the given rates.
 	 */
 	private static long costMicrosAt(Map<String, Object> rates, ModelUsageReport report) {
 		BigDecimal input = rate(rates, INPUT);
@@ -585,7 +550,7 @@ public final class ModelUsageCost {
 
 	/**
 	 * The rates the Python client fits a call's output to what is left of its cost
-	 * with (the {@code rates} of {@link AdmittedModelCall#pythonCeiling()}). Plain
+	 * with (the {@code rates} of {@link ModelUsageTicket#pythonCeiling()}). Plain
 	 * doubles, since they cross into the Python call as plain numbers and only size
 	 * the output there; the bill is worked out here from what the call used.
 	 *
@@ -609,8 +574,6 @@ public final class ModelUsageCost {
 	 * Reads one rate, in dollars per million tokens, from a set of rates as an
 	 * exact decimal.
 	 *
-	 * @param rates the rates, in dollars per million tokens
-	 * @param key   which rate, such as {@link #INPUT}
 	 * @return the rate, or null when it is missing, not a number, or negative
 	 */
 	private static BigDecimal rate(Map<String, Object> rates, String key) {
@@ -628,14 +591,6 @@ public final class ModelUsageCost {
 		}
 	}
 
-	/**
-	 * Gives a rate, or the one it falls back to when the prices leave it out, such
-	 * as the input rate for cached tokens.
-	 *
-	 * @param value    the rate, or null
-	 * @param fallback the rate to use instead
-	 * @return the rate to price at
-	 */
 	private static BigDecimal orElse(BigDecimal value, BigDecimal fallback) {
 		return value == null ? fallback : value;
 	}
@@ -643,9 +598,6 @@ public final class ModelUsageCost {
 	/**
 	 * Rounds up to a whole micro-dollar, so every billed call costs something and
 	 * many tiny calls cannot add up to free usage.
-	 *
-	 * @param micros a cost in millionths of a dollar
-	 * @return the cost in whole millionths of a dollar
 	 */
 	private static long round(BigDecimal micros) {
 		return micros.setScale(0, RoundingMode.CEILING).longValue();

@@ -47,17 +47,17 @@ public class LinkedInTokenFiller extends AbstractOAuthTokenFiller {
 	private static final String[] DEFAULT_BEAN_PROPS = { "name", "email", "profile" };
 
 	@Override
-	protected String getDefaultAuthorizeUrl(String providerKey) {
+	protected String getDefaultAuthorizeUrl(String prefix) {
 		return AUTH_URL;
 	}
 
 	@Override
-	protected String getDefaultTokenUrl(String providerKey) {
+	protected String getDefaultTokenUrl(String prefix) {
 		return TOKEN_URL;
 	}
 
 	@Override
-	protected String getDefaultUserInfoUrl(String providerKey) {
+	protected String getDefaultUserInfoUrl(String prefix) {
 		return USER_INFO_URL;
 	}
 

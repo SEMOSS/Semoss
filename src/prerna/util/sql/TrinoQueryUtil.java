@@ -37,7 +37,7 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.engine.impl.CaseInsensitiveProperties;
 
-public class TrinoQueryUtil extends AbstractTrinoQueryUtil {
+public class TrinoQueryUtil extends AnsiSqlQueryUtil {
 
 	private static final Logger classLogger = LogManager.getLogger(TrinoQueryUtil.class);
 

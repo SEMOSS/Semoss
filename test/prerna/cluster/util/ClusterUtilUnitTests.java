@@ -49,7 +49,6 @@ import static org.mockito.Mockito.when;
 
 import java.io.File;
 import java.io.IOException;
-import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -62,11 +61,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 
-import prerna.auth.utils.SecurityCachedAccessUtils;
+import prerna.auth.utils.SecurityEngineAccessUtils;
 import prerna.cluster.sync.IClusterSynchronizer;
 import prerna.cluster.sync.impl.ClusterSynchronizerFactory;
 import prerna.cluster.util.clients.CentralCloudStorage;
-import prerna.cluster.util.clients.UserAssetPushBlockedException;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.WriteOWLEngine;
@@ -602,8 +600,6 @@ class ClusterUtilUnitTests {
 	}
 
 	private static void setStaticFinalBoolean(Class<?> clazz, String fieldName, boolean value) throws Exception {
-		// Initializing the class sets the field, so it has to be done before the change
-		MethodHandles.lookup().ensureInitialized(clazz);
 		Unsafe unsafe = getUnsafe();
 		Field target = clazz.getDeclaredField(fieldName);
 		Object base = unsafe.staticFieldBase(target);
@@ -1124,54 +1120,6 @@ class ClusterUtilUnitTests {
 				setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", false);
 			}
 		}
-
-		@Test
-		void retryFailedUserAssetPull_pullsAgainAfterAFailedPull() throws Exception {
-			setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", true);
-			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class)) {
-				CentralCloudStorage mock = mock(CentralCloudStorage.class);
-				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);
-				ccs.when(() -> CentralCloudStorage.didLastUserAssetPullFail("p16")).thenReturn(true);
-
-				ClusterUtil.retryFailedUserAssetPull("p16");
-
-				verify(mock).pullUserAsset("p16", false);
-			} finally {
-				setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", false);
-			}
-		}
-
-		@Test
-		void retryFailedUserAssetPull_doesNothingAfterAPullThatSucceeded() throws Exception {
-			setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", true);
-			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class)) {
-				CentralCloudStorage mock = mock(CentralCloudStorage.class);
-				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);
-				ccs.when(() -> CentralCloudStorage.didLastUserAssetPullFail("p17")).thenReturn(false);
-
-				ClusterUtil.retryFailedUserAssetPull("p17");
-
-				verify(mock, never()).pullUserAsset(anyString(), anyBoolean());
-			} finally {
-				setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", false);
-			}
-		}
-
-		@Test
-		void retryFailedUserAssetPull_doesNotPullAgainWhenAnotherRequestDidWhileItWaited() throws Exception {
-			setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", true);
-			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class)) {
-				CentralCloudStorage mock = mock(CentralCloudStorage.class);
-				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);
-				ccs.when(() -> CentralCloudStorage.didLastUserAssetPullFail("p18")).thenReturn(true, false);
-
-				ClusterUtil.retryFailedUserAssetPull("p18");
-
-				verify(mock, never()).pullUserAsset(anyString(), anyBoolean());
-			} finally {
-				setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", false);
-			}
-		}
 	}
 
 	// -- Error path tests (CCS throws -> SemossPixelException) ---------------
@@ -1651,28 +1599,6 @@ class ClusterUtilUnitTests {
 				assertThrows(SemossPixelException.class, () -> ClusterUtil.pushUserAsset("p"));
 			} finally {
 				setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", false);
-			}
-		}
-
-		@Test
-		void pushUserAsset_blockedAfterAFailedPull_tellsTheUserAndNotTheOtherNodes() throws Exception {
-			setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", true);
-			setStaticFinalBoolean(ClusterSynchronizerFactory.class, "IS_CLUSTER_SYNC_SETUP", true);
-			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class);
-					MockedStatic<ClusterSynchronizerFactory> zk = mockStatic(ClusterSynchronizerFactory.class)) {
-				CentralCloudStorage mock = mock(CentralCloudStorage.class);
-				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);
-				doThrow(new UserAssetPushBlockedException("p")).when(mock).pushUserAsset("p");
-
-				SemossPixelException error = assertThrows(SemossPixelException.class,
-						() -> ClusterUtil.pushUserAsset("p"));
-
-				assertTrue(error.getMessage().startsWith("Your latest file changes are on this server only."));
-				assertFalse(error.isContinueThreadOfExecution());
-				zk.verify(ClusterSynchronizerFactory::getClusterSynchronizer, never());
-			} finally {
-				setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", false);
-				setStaticFinalBoolean(ClusterSynchronizerFactory.class, "IS_CLUSTER_SYNC_SETUP", false);
 			}
 		}
 
@@ -2833,9 +2759,9 @@ class ClusterUtilUnitTests {
 		void getCentralStorageClient_runsEachCallAsAPlatformOperation() throws Exception {
 			ThreadStore.remove();
 			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class);
-					MockedStatic<SecurityCachedAccessUtils> access = mockStatic(SecurityCachedAccessUtils.class)) {
-				access.when(SecurityCachedAccessUtils::isSecurityDatabaseLoaded).thenReturn(true);
-				access.when(() -> SecurityCachedAccessUtils.idExists(anyString(), anyBoolean())).thenReturn(true);
+					MockedStatic<SecurityEngineAccessUtils> access = mockStatic(SecurityEngineAccessUtils.class)) {
+				access.when(SecurityEngineAccessUtils::isSecurityDatabaseLoaded).thenReturn(true);
+				access.when(() -> SecurityEngineAccessUtils.isListed(anyString(), anyBoolean())).thenReturn(true);
 				IRDBMSEngine engine = StubEngines.database("engine-1");
 				CentralCloudStorage mock = mock(CentralCloudStorage.class);
 				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);

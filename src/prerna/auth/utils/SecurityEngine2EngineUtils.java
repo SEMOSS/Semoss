@@ -70,8 +70,6 @@ final class SecurityEngine2EngineUtils {
 	private static final String PERMISSION = "ENGINE2ENGINEPERMISSION__PERMISSION";
 	private static final String END_DATE = "ENGINE2ENGINEPERMISSION__ENDDATE";
 
-	// An app grantee (type PROJECT) is named from PROJECT and any other grantee
-	// from ENGINE; %s keeps the rows of an engine target or of a project target
 	private static final String ENGINE_GRANTEES = """
 			SELECT P.GRANTEEENGINEID, P.GRANTEEENGINETYPE, P.PERMISSION, P.DATEADDED, P.ENDDATE, \
 			PR.PROJECTNAME, PR.PROJECTDISPLAYNAME, PR.TYPE AS PROJECTTYPE, E.ENGINENAME, E.ENGINEDISPLAYNAME, \
@@ -82,14 +80,10 @@ final class SecurityEngine2EngineUtils {
 			WHERE P.ENGINEID = ? AND %s \
 			ORDER BY P.GRANTEEENGINETYPE, P.GRANTEEENGINEID""";
 
-	// %s keeps the row of an engine target or of a project target
-	private static final String DELEGATED_PERMISSION = """
-			SELECT P.PERMISSION, P.ENDDATE FROM ENGINE2ENGINEPERMISSION P \
+	private static final String GRANTEE_PERMISSION = """
+			SELECT P.PERMISSION FROM ENGINE2ENGINEPERMISSION P \
 			WHERE P.GRANTEEENGINEID = ? AND P.GRANTEEENGINETYPE = ? AND P.ENGINEID = ? AND %s""";
 
-	// The target and the grantee are each named from PROJECT when their type is
-	// PROJECT and from ENGINE otherwise; a target with no type is an engine.
-	// Every placeholder takes the PROJECT type
 	private static final String ALL_GRANTS = """
 			SELECT P.ENGINEID, P.ENGINETYPE, P.GRANTEEENGINEID, P.GRANTEEENGINETYPE, P.PERMISSION, P.ENDDATE, \
 			TE.ENGINETYPE AS TARGETCATALOGTYPE, TE.ENGINENAME AS TARGETENGINENAME, \
@@ -116,7 +110,6 @@ final class SecurityEngine2EngineUtils {
 	private static final String TARGET_IS_ENGINE = "(P.ENGINETYPE IS NULL OR P.ENGINETYPE <> '"
 			+ PermissionSubject.PROJECT_TYPE + "')";
 
-	// A target with no stored type is an engine, so its type is read from ENGINE
 	private static final String ENGINES_GIVING_ACCESS = """
 			SELECT P.ENGINEID, COALESCE(P.ENGINETYPE, E.ENGINETYPE) AS ENGINETYPE, P.PERMISSION, P.DATEADDED, \
 			P.ENDDATE, E.ENGINENAME, E.ENGINEDISPLAYNAME, E.ENGINESUBTYPE, \
@@ -131,68 +124,75 @@ final class SecurityEngine2EngineUtils {
 	}
 
 	/**
-	 * Reads the access an engine gives an app, an agent or another engine, as
-	 * stored, whether or not it has ended.
+	 * Reads the level an engine gives an app or another engine, as stored, whether
+	 * or not it has ended.
 	 *
 	 * @param grantee  the app or engine
 	 * @param engineId the engine giving the permission
-	 * @return what the grantee's row says, or null when the engine gives it none
+	 * @return the level's id, or null when the engine gives the grantee none
 	 */
-	static StoredAccess getStoredAccess(EngineGrantee grantee, String engineId) {
-		return getStoredAccess(grantee, engineId, false);
+	static Integer getGranteePermission(EngineGrantee grantee, String engineId) {
+		return getGranteePermission(grantee, engineId, false);
 	}
 
 	/**
-	 * Reads the access an engine or a project gives an app or an engine, as stored,
+	 * Reads the level an engine or a project gives an app or an engine, as stored,
 	 * whether or not it has ended.
 	 *
-	 * @param grantee         the app or engine
-	 * @param targetId        the engine or project giving the permission
-	 * @param targetIsProject whether the target is a project
-	 * @return what the grantee's row says, or null when the target gives it none
+	 * @param grantee  the app or engine
+	 * @param targetId the engine or project giving the permission
+	 * @param project  whether the target is a project
+	 * @return the level's id, or null when the target gives the grantee none
 	 */
-	static StoredAccess getStoredAccess(EngineGrantee grantee, String targetId, boolean targetIsProject) {
+	static Integer getGranteePermission(EngineGrantee grantee, String targetId, boolean project) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		try {
-			List<StoredAccess> rows = QueryExecutionUtility.queryList(securityDb,
-					DELEGATED_PERMISSION.formatted(targetCondition(targetIsProject)), ps -> {
+			List<Integer> levels = QueryExecutionUtility.queryList(securityDb,
+					GRANTEE_PERMISSION.formatted(targetCondition(project)), ps -> {
 						ps.setString(1, grantee.engineId());
 						ps.setString(2, grantee.engineType());
 						ps.setString(3, targetId);
 					}, rs -> {
-						// getInt reads a null level as 0, so wasNull tells a missing
-						// level apart
 						int level = rs.getInt(1);
-						return StoredAccess.ofRow(rs.wasNull() ? null : level, rs.getTimestamp(2));
+						return rs.wasNull() ? null : level;
 					});
-			return rows.isEmpty() ? null : rows.get(0);
+			return levels.isEmpty() ? null : levels.get(0);
 		} catch (Exception e) {
-			classLogger.error("Unable to read the permission {} {} gives {} {}", targetIsProject ? "project" : "engine",
+			classLogger.error("Unable to read the permission {} {} gives {} {}", project ? "project" : "engine",
 					targetId, grantee.engineType(), grantee.engineId(), e);
 			return null;
 		}
 	}
 
 	/**
-	 * Reads the apps and engines an engine or a project gives a permission to, with
-	 * each one's name, level and dates, by type and id. A row keeps the columns'
-	 * names: {@code GRANTEEENGINEID}, {@code GRANTEEENGINETYPE},
+	 * Reads the apps and engines an engine gives a permission to, with each one's
+	 * name, level and dates, apps first, then by type and id. A row keeps the
+	 * columns' names: {@code GRANTEEENGINEID}, {@code GRANTEEENGINETYPE},
 	 * {@code PERMISSION}, {@code DATEADDED}, {@code ENDDATE}, an app's
 	 * {@code PROJECTNAME}, {@code PROJECTDISPLAYNAME} and {@code PROJECTTYPE}, and
 	 * an engine's {@code ENGINENAME}, {@code ENGINEDISPLAYNAME} and
 	 * {@code ENGINESUBTYPE}.
 	 *
-	 * @param targetId        the engine or project
-	 * @param targetIsProject whether the target is a project
+	 * @param engineId the engine
 	 * @return one row for each app and engine
 	 */
-	static List<Map<String, Object>> getGrantees(String targetId, boolean targetIsProject) {
+	static List<Map<String, Object>> getEngineGrantees(String engineId) {
+		return getGrantees(engineId, false);
+	}
+
+	/**
+	 * Reads the apps and engines an engine or a project gives a permission to, in
+	 * the shape {@link #getEngineGrantees(String)} reads them.
+	 *
+	 * @param targetId the engine or project
+	 * @param project  whether it is a project
+	 * @return one row for each app and engine
+	 */
+	static List<Map<String, Object>> getGrantees(String targetId, boolean project) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		try {
-			return QueryExecutionUtility.queryList(securityDb,
-					ENGINE_GRANTEES.formatted(targetCondition(targetIsProject)), ps -> {
-						// The two joins compare the grantee's type to PROJECT, and the
-						// last placeholder is the target
+			return QueryExecutionUtility.queryList(securityDb, ENGINE_GRANTEES.formatted(targetCondition(project)),
+					ps -> {
 						ps.setString(1, PermissionSubject.PROJECT_TYPE);
 						ps.setString(2, PermissionSubject.PROJECT_TYPE);
 						ps.setString(3, targetId);
@@ -213,8 +213,8 @@ final class SecurityEngine2EngineUtils {
 						return row;
 					});
 		} catch (Exception e) {
-			throw new IllegalStateException("Unable to read the apps and engines "
-					+ (targetIsProject ? "project " : "engine ") + targetId + " gives a permission to", e);
+			throw new IllegalStateException("Unable to read the apps and engines " + (project ? "project " : "engine ")
+					+ targetId + " gives a permission to", e);
 		}
 	}
 
@@ -236,8 +236,6 @@ final class SecurityEngine2EngineUtils {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		try {
 			return QueryExecutionUtility.queryList(securityDb, ENGINES_GIVING_ACCESS, ps -> {
-				// The two joins compare the target's type to PROJECT, and the last
-				// two placeholders are the grantee
 				ps.setString(1, PermissionSubject.PROJECT_TYPE);
 				ps.setString(2, PermissionSubject.PROJECT_TYPE);
 				ps.setString(3, grantee.engineId());
@@ -305,17 +303,14 @@ final class SecurityEngine2EngineUtils {
 	}
 
 	/**
-	 * Reads every permission an engine or project gives an app, an agent or an
-	 * engine that is in effect now, for the check the engine proxy runs on each
-	 * call. A permission that has ended is left out, and so is one with no level.
+	 * Reads every permission an engine gives an app or another engine that is in
+	 * effect now, for the check the engine proxy runs on each call. A permission
+	 * that has ended is left out, and so is one with no level.
 	 *
 	 * @return for each target, by {@link #targetKey(String, boolean)}, the level of
 	 *         each app or engine it gives one to
 	 */
 	static Map<String, Map<EngineGrantee, AccessPermissionEnum>> getPermissionsInEffect() {
-		// Every row in one query, whatever its target, leaving out the
-		// ones whose end date has passed. SecurityCachedAccessUtils
-		// caches the answer and looks each call up in it
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector(ENGINE_ID));
@@ -328,16 +323,11 @@ final class SecurityEngine2EngineUtils {
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			while (wrapper.hasNext()) {
 				IHeadersDataRow row = wrapper.next();
-				// The values follow the selectors: target id, grantee id, grantee
-				// type, level and target type. A row missing one of the first three,
-				// or with no known level, is skipped
 				Object[] values = row.getValues();
-				AccessPermissionEnum level = levelOfStoredId(values[3]);
+				AccessPermissionEnum level = levelOf(values[3]);
 				if (values[0] != null && values[1] != null && values[2] != null && level != null) {
-					// A target with no stored type is an engine
-					boolean targetIsProject = PermissionSubject.PROJECT_TYPE.equals(values[4]);
-					permissions
-							.computeIfAbsent(targetKey(values[0].toString(), targetIsProject), key -> new HashMap<>())
+					boolean project = PermissionSubject.PROJECT_TYPE.equals(values[4]);
+					permissions.computeIfAbsent(targetKey(values[0].toString(), project), key -> new HashMap<>())
 							.put(new EngineGrantee(values[1].toString(), values[2].toString()), level);
 				}
 			}
@@ -351,33 +341,28 @@ final class SecurityEngine2EngineUtils {
 	 * The key of a target in {@link #getPermissionsInEffect()}, so a project and an
 	 * engine with the same id are two targets.
 	 *
-	 * @param targetId        the engine or project
-	 * @param targetIsProject whether the target is a project
+	 * @param targetId the engine or project
+	 * @param project  whether it is a project
 	 * @return the key
 	 */
-	static String targetKey(String targetId, boolean targetIsProject) {
-		return (targetIsProject ? "P:" : "E:") + targetId;
+	static String targetKey(String targetId, boolean project) {
+		return (project ? "P:" : "E:") + targetId;
 	}
 
-	/**
-	 * The condition that keeps a query to grants given by engines or to grants
-	 * given by projects, so an engine and a project with the same id stay apart.
-	 *
-	 * @param targetIsProject whether the target is a project
-	 * @return the condition, for the end of a query
-	 */
-	private static String targetCondition(boolean targetIsProject) {
-		return targetIsProject ? TARGET_IS_PROJECT : TARGET_IS_ENGINE;
+	private static String targetCondition(boolean project) {
+		return project ? TARGET_IS_PROJECT : TARGET_IS_ENGINE;
 	}
 
-	/**
-	 * Reads the level a grant's row keeps as its id.
-	 *
-	 * @param storedId the {@code PERMISSION} column, or null
-	 * @return the level, or null for a missing or unknown id
-	 */
-	private static AccessPermissionEnum levelOfStoredId(Object storedId) {
-		return storedId instanceof Number id ? AccessPermissionEnum.getLevelByIdOrNull(id.intValue()) : null;
+	private static AccessPermissionEnum levelOf(Object value) {
+		if (value instanceof Number) {
+			int id = ((Number) value).intValue();
+			for (AccessPermissionEnum level : AccessPermissionEnum.values()) {
+				if (level.getId() == id) {
+					return level;
+				}
+			}
+		}
+		return null;
 	}
 
 }

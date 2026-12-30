@@ -52,12 +52,10 @@ import org.apache.logging.log4j.Logger;
 
 import jakarta.ws.rs.core.Response;
 import prerna.auth.User;
-import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityModelMetadataUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
-import prerna.engine.impl.SmssFile;
 import prerna.engine.impl.SmssUtilities;
 import prerna.io.connector.couch.CouchException;
 import prerna.io.connector.couch.CouchUtil;
@@ -97,42 +95,6 @@ public final class EngineCloneUtility {
 	private static final List<String> VENV_SCRIPT_FOLDERS = List.of("bin", "Scripts");
 	/** How deep under the engine folder to look for a virtual environment. */
 	private static final int VENV_SEARCH_DEPTH = 4;
-
-	/**
-	 * The source and clone identities, and the text replacement that points a value
-	 * at the clone. The folder name ({@code name__id}) is replaced first, then any
-	 * remaining source id. The source name on its own is kept, since files inside
-	 * the folder keep the names they were copied with (the OWL file of a database,
-	 * for example).
-	 */
-	private static final class IdentityRewrite {
-
-		private final String sourceId;
-		private final String sourceName;
-		private final String cloneId;
-		private final String cloneName;
-		private final String sourceUniqueName;
-		private final String cloneUniqueName;
-
-		private IdentityRewrite(String sourceId, String sourceName, String cloneId, String cloneName) {
-			this.sourceId = sourceId;
-			this.sourceName = sourceName;
-			this.cloneId = cloneId;
-			this.cloneName = cloneName;
-			this.sourceUniqueName = SmssUtilities.getUniqueName(sourceName, sourceId);
-			this.cloneUniqueName = SmssUtilities.getUniqueName(cloneName, cloneId);
-		}
-
-		/**
-		 * Replaces the source folder name and id in a value with the clone's.
-		 *
-		 * @param value the text to rewrite
-		 * @return the text pointing at the clone
-		 */
-		private String apply(String value) {
-			return value.replace(this.sourceUniqueName, this.cloneUniqueName).replace(this.sourceId, this.cloneId);
-		}
-	}
 
 	private EngineCloneUtility() {
 
@@ -242,35 +204,11 @@ public final class EngineCloneUtility {
 			throw new SemossPixelException("Failed to clone the engine: " + e.getMessage(), false);
 		} finally {
 			if (!success) {
-				cleanUpFailedClone(user, engineType, rewrite, secretStore, engineAddedToDIHelper, pushStarted,
-						cloneFolder, cloneSmss, cloneImage, couchImageCopied);
+				cleanUpFailedClone(user, engineType, rewrite, secretStore, engineAddedToDIHelper, pushStarted, cloneFolder,
+						cloneSmss, cloneImage, couchImageCopied);
 			}
 		}
-		copyDependencies(user, sourceEngineId, cloneId, engineType);
 		return cloneId;
-	}
-
-	/**
-	 * Gives the clone the source's dependencies, each link as it is. The clone's
-	 * configuration is a copy of the source's, so its automatic links are the same,
-	 * and its manual ones come along. Like a recorded dependency elsewhere, a
-	 * failure here never fails the clone: it is logged and left for the next sync.
-	 *
-	 * @param user           the user who owns the clone
-	 * @param sourceEngineId the engine cloned
-	 * @param cloneId        the clone
-	 * @param engineType     their type
-	 */
-	private static void copyDependencies(User user, String sourceEngineId, String cloneId,
-			IEngine.CATALOG_TYPE engineType) {
-		try {
-			SecurityCatalogDependencyUtils.replaceAllDependencies(user, cloneId, engineType.name(),
-					SecurityCatalogDependencyUtils
-							.fromExported(SecurityCatalogDependencyUtils.getDependencyDetails(sourceEngineId)));
-		} catch (RuntimeException e) {
-			classLogger.warn("Cloned engine {} into {} but could not copy its dependencies",
-					Utility.cleanLogString(sourceEngineId), cloneId, e);
-		}
 	}
 
 	/**
@@ -345,12 +283,15 @@ public final class EngineCloneUtility {
 	 * @throws IOException if the file cannot be read or written
 	 */
 	private static void rewriteSmss(File cloneSmss, IdentityRewrite rewrite) throws IOException {
-		SmssFile.update(cloneSmss.toPath(), smss -> {
-			smss.replaceValues((key, value) -> rewrite.apply(value));
-			smss.set(Constants.ENGINE, rewrite.cloneId);
-			smss.set(Constants.ENGINE_ALIAS, rewrite.cloneName);
-			smss.set(Constants.ENGINE_DISPLAY_NAME, rewrite.cloneName);
-		});
+		Path smssPath = cloneSmss.toPath();
+		String content = Files.readString(smssPath, StandardCharsets.UTF_8);
+		Files.writeString(smssPath, rewrite.apply(content), StandardCharsets.UTF_8);
+
+		Map<String, String> identity = new LinkedHashMap<>();
+		identity.put(Constants.ENGINE, rewrite.cloneId);
+		identity.put(Constants.ENGINE_ALIAS, rewrite.cloneName);
+		identity.put(Constants.ENGINE_DISPLAY_NAME, rewrite.cloneName);
+		InternalUtility.changePropertiesFileValue(cloneSmss.getAbsolutePath(), identity, false);
 	}
 
 	/**
@@ -647,4 +588,39 @@ public final class EngineCloneUtility {
 		}
 	}
 
+	/**
+	 * The source and clone identities, and the text replacement that points a value
+	 * at the clone. The folder name ({@code name__id}) is replaced first, then any
+	 * remaining source id. The source name on its own is kept, since files inside
+	 * the folder keep the names they were copied with (the OWL file of a database,
+	 * for example).
+	 */
+	private static final class IdentityRewrite {
+
+		private final String sourceId;
+		private final String sourceName;
+		private final String cloneId;
+		private final String cloneName;
+		private final String sourceUniqueName;
+		private final String cloneUniqueName;
+
+		private IdentityRewrite(String sourceId, String sourceName, String cloneId, String cloneName) {
+			this.sourceId = sourceId;
+			this.sourceName = sourceName;
+			this.cloneId = cloneId;
+			this.cloneName = cloneName;
+			this.sourceUniqueName = SmssUtilities.getUniqueName(sourceName, sourceId);
+			this.cloneUniqueName = SmssUtilities.getUniqueName(cloneName, cloneId);
+		}
+
+		/**
+		 * Replaces the source folder name and id in a value with the clone's.
+		 *
+		 * @param value the text to rewrite
+		 * @return the text pointing at the clone
+		 */
+		private String apply(String value) {
+			return value.replace(this.sourceUniqueName, this.cloneUniqueName).replace(this.sourceId, this.cloneId);
+		}
+	}
 }

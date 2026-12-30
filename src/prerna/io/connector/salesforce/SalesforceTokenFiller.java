@@ -46,17 +46,17 @@ public class SalesforceTokenFiller extends AbstractOAuthTokenFiller {
 	private static final String DEFAULT_SCOPE = "api";
 
 	@Override
-	protected String getDefaultAuthorizeUrl(String providerKey) {
+	protected String getDefaultAuthorizeUrl(String prefix) {
 		return AUTH_URL;
 	}
 
 	@Override
-	protected String getDefaultTokenUrl(String providerKey) {
+	protected String getDefaultTokenUrl(String prefix) {
 		return TOKEN_URL;
 	}
 
 	@Override
-	protected String getDefaultUserInfoUrl(String providerKey) {
+	protected String getDefaultUserInfoUrl(String prefix) {
 		return USER_INFO_URL;
 	}
 
@@ -71,7 +71,7 @@ public class SalesforceTokenFiller extends AbstractOAuthTokenFiller {
 	}
 
 	@Override
-	protected String getDefaultScope(String providerKey) {
+	protected String getDefaultScope(String prefix) {
 		return DEFAULT_SCOPE;
 	}
 

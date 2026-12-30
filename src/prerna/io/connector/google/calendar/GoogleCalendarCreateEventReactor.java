@@ -33,7 +33,6 @@ import prerna.io.connector.calendar.CalendarApp;
 import prerna.io.connector.calendar.CalendarEvent;
 import prerna.io.connector.calendar.EventRequest;
 import prerna.io.connector.google.GoogleLoginUtils;
-import prerna.reactor.ReactorDefinition;
 
 /**
  * Creates an event on a Google calendar, the signed in user's own or one shared
@@ -59,11 +58,6 @@ public class GoogleCalendarCreateEventReactor extends AbstractCreateEventReactor
 	@Override
 	protected String describeProviderValues(String key) {
 		return GoogleCalendarEventMapper.describeEventValues(key);
-	}
-
-	@Override
-	protected void defineProviderValues(ReactorDefinition.Key key) {
-		GoogleCalendarEventMapper.defineEventValues(key);
 	}
 
 	@Override

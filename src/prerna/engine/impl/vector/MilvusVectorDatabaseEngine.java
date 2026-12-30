@@ -38,6 +38,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -56,10 +57,8 @@ import com.google.gson.reflect.TypeToken;
 
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
-import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
 import prerna.om.Insight;
 import prerna.query.querystruct.filters.IQueryFilter;
@@ -117,8 +116,8 @@ public class MilvusVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 	private int m = 24;
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		this.apiKey = smssProp.getProperty(Constants.API_KEY);
 		if (this.apiKey == null || (this.apiKey = this.apiKey.trim()).isEmpty()) {
@@ -146,8 +145,9 @@ public class MilvusVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 			try {
 				this.efConstruction = ((Number) Double.parseDouble(efConstructionInput)).intValue();
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid {} value '{}' for vector database {}, using {}", EF_CONSTRUCTION,
-						efConstructionInput, this.engineId, this.efConstruction, e);
+				classLogger.warn("Invalid string value for ef construction '" + efConstructionInput
+						+ "'. Must be an integer value");
+				classLogger.error(Constants.STACKTRACE, e);
 			}
 		}
 		String mValueInput = this.smssProp.getProperty(M_VALUE);
@@ -155,8 +155,8 @@ public class MilvusVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 			try {
 				this.m = ((Number) Double.parseDouble(mValueInput)).intValue();
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid {} value '{}' for vector database {}, using {}", M_VALUE, mValueInput,
-						this.engineId, this.m, e);
+				classLogger.warn("Invalid string value for m value '" + mValueInput + "'. Must be an integer value");
+				classLogger.error(Constants.STACKTRACE, e);
 			}
 		}
 
@@ -273,7 +273,10 @@ public class MilvusVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	@Override
 	public void removeDocument(List<String> fileNames, Map<String, Object> parameters) throws Exception {
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		final String DOCUMENT_FOLDER = this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass
 				+ FILE_SEPARATOR + AbstractVectorDatabaseEngine.DOCUMENTS_FOLDER_NAME;
@@ -303,7 +306,7 @@ public class MilvusVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 				classLogger.warn("No documents found to delete from Milvus vector database.");
 			}
 		} else {
-			classLogger.warn("Failed to delete documents from Milvus vector database: {}", response);
+			classLogger.warn("Failed to delete documents from Milvus vector database: " + response);
 		}
 		// Remove physical files
 		List<String> filesToRemoveFromCloud = new ArrayList<>();
@@ -315,7 +318,7 @@ public class MilvusVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 				try {
 					FileUtils.forceDelete(documentFile);
 				} catch (IOException e) {
-					classLogger.error("Failed to delete document {}", documentFile, e);
+					classLogger.error(Constants.STACKTRACE, e);
 				}
 				filesToRemoveFromCloud.add(documentFile.getAbsolutePath());
 			}
@@ -340,8 +343,8 @@ public class MilvusVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		}
 
 		IModelEngine engine = Utility.getModel(this.embedderEngineId);
-		EmbeddingsModelEngineResponse embeddingsResponse = engine.embeddings(
-				Arrays.asList(new String[] { searchStatement }), insight, EmbeddingPurposeEnum.QUERY.toParameters());
+		EmbeddingsModelEngineResponse embeddingsResponse = engine
+				.embeddings(Arrays.asList(new String[] { searchStatement }), insight, null);
 		JsonObject search = new JsonObject();
 		search.addProperty("collectionName", this.collectionName);
 		search.addProperty("limit", limit);
@@ -357,7 +360,7 @@ public class MilvusVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		List<IQueryFilter> filters = null;
 		List<IQueryFilter> metaFilters = null;
 		StringBuilder filterBuilder = new StringBuilder();
-		MilvusVectorQueryFilterTranslationHelper dbfilter = new MilvusVectorQueryFilterTranslationHelper();
+		MilvusVectorQueryFitlerTranslationHelper dbfilter = new MilvusVectorQueryFitlerTranslationHelper();
 
 		if (parameters.containsKey(AbstractVectorDatabaseEngine.FILTERS_KEY)) {
 			filters = (List<IQueryFilter>) parameters.get(AbstractVectorDatabaseEngine.FILTERS_KEY);
@@ -408,7 +411,10 @@ public class MilvusVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	@Override
 	public List<Map<String, Object>> listDocuments(Map<String, Object> parameters) {
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		File documentsDir = new File(this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass + FILE_SEPARATOR
 				+ DOCUMENTS_FOLDER_NAME);

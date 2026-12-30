@@ -72,17 +72,17 @@ class TypeSafeReactorUnitTests {
 		engine = mock(TypeSafeEngine.class);
 		when(insight.getUser()).thenReturn(user);
 		reactor.setInsight(insight);
-		reactor.getNounStore().makeGenRowStruct("engine").addLiteral("model-id");
-		reactor.getNounStore().makeGenRowStruct("questions").add(questions, PixelDataType.MAP);
-		TypeSafeModelEngineResponse response = TypeSafeModelEngineResponse
-				.fromObject(Map.of("model", "jev-latest", "usage", Map.of("input_tokens", 10, "output_tokens", 2),
-						"answers", Map.of("urgent", Map.of("type", "noul", "noul", 0.9))));
-		when(engine.evaluate(any(), anyMap(), isNull(), same(insight), anyMap())).thenReturn(response);
+		reactor.getNounStore().makeNoun("engine").addLiteral("model-id");
+		reactor.getNounStore().makeNoun("questions").add(questions, PixelDataType.MAP);
+		TypeSafeModelEngineResponse response = TypeSafeModelEngineResponse.fromObject(Map.of("model", "jev-latest",
+				"usage", Map.of("input_tokens", 10, "output_tokens", 2), "answers",
+				Map.of("urgent", Map.of("type", "noul", "noul", 0.9))));
+		when(engine.evaluate(any(), anyMap(), same(insight), anyMap())).thenReturn(response);
 	}
 
 	@Test
 	void evaluatesThroughTheRealModelProxyAndRetainsAuditLogging() {
-		reactor.getNounStore().makeGenRowStruct("state").addLiteral("ticket");
+		reactor.getNounStore().makeNoun("state").addLiteral("ticket");
 		when(engine.getSmssProp()).thenReturn(new CaseInsensitiveProperties());
 		when(engine.getCatalogType()).thenReturn(IEngine.CATALOG_TYPE.MODEL);
 		when(engine.getEngineId()).thenReturn("model-id");
@@ -95,13 +95,12 @@ class TypeSafeReactorUnitTests {
 		assertTrue(Proxy.isProxyClass(guarded.getClass()));
 		assertFalse(guarded instanceof TypeSafeEngine);
 
-		try (MockedStatic<SecurityEngineUtils> security = security();
-				MockedStatic<Utility> utility = utility();
+		try (MockedStatic<SecurityEngineUtils> security = security(); MockedStatic<Utility> utility = utility();
 				MockedStatic<ThreadStore> threadStore = mockStatic(ThreadStore.class)) {
 			utility.when(() -> Utility.getModel("model-id")).thenReturn(guarded);
 			NounMetadata result = reactor.execute();
 			assertEquals(PixelDataType.MAP, result.getNounType());
-			verify(engine).evaluate(eq("ticket"), same(questions), isNull(), same(insight), eq(Map.of()));
+			verify(engine).evaluate(eq("ticket"), same(questions), same(insight), eq(Map.of()));
 			verify(logger).info(any(Map.class));
 		}
 	}
@@ -110,25 +109,23 @@ class TypeSafeReactorUnitTests {
 	void passesNamedMapsWithoutConfusingStateQuestionsAndParameters() {
 		Map<String, Object> state = Map.of("ticket", "help", "active", false);
 		Map<String, Object> parameters = Map.of("max_retries", 0);
-		reactor.getNounStore().makeGenRowStruct("state").add(state, PixelDataType.MAP);
-		reactor.getNounStore().makeGenRowStruct(ReactorKeysEnum.PARAM_VALUES_MAP.getKey()).add(parameters,
-				PixelDataType.MAP);
+		reactor.getNounStore().makeNoun("state").add(state, PixelDataType.MAP);
+		reactor.getNounStore().makeNoun(ReactorKeysEnum.PARAM_VALUES_MAP.getKey()).add(parameters, PixelDataType.MAP);
 		try (MockedStatic<SecurityEngineUtils> security = security(); MockedStatic<Utility> utility = utility()) {
 			NounMetadata result = reactor.execute();
 			assertEquals(PixelDataType.MAP, result.getNounType());
 			assertTrue(((Map<?, ?>) result.getValue()).get("response") instanceof Map);
-			verify(engine).evaluate(same(state), same(questions), isNull(), same(insight), same(parameters));
+			verify(engine).evaluate(same(state), same(questions), same(insight), same(parameters));
 		}
 	}
 
 	@Test
 	void preservesMultipleStateValuesAndDefaultsOptionalParameters() {
-		reactor.getNounStore().makeGenRowStruct("state").addLiteral("first");
-		reactor.getNounStore().makeGenRowStruct("state").addLiteral("second");
+		reactor.getNounStore().makeNoun("state").addLiteral("first");
+		reactor.getNounStore().makeNoun("state").addLiteral("second");
 		try (MockedStatic<SecurityEngineUtils> security = security(); MockedStatic<Utility> utility = utility()) {
 			reactor.execute();
-			verify(engine).evaluate(eq(List.of("first", "second")), same(questions), isNull(), same(insight),
-					eq(Map.of()));
+			verify(engine).evaluate(eq(List.of("first", "second")), same(questions), same(insight), eq(Map.of()));
 		}
 	}
 
@@ -137,13 +134,13 @@ class TypeSafeReactorUnitTests {
 		reactor.getCurRow().addLiteral("ticket");
 		try (MockedStatic<SecurityEngineUtils> security = security(); MockedStatic<Utility> utility = utility()) {
 			reactor.execute();
-			verify(engine).evaluate(eq("ticket"), same(questions), isNull(), same(insight), eq(Map.of()));
+			verify(engine).evaluate(eq("ticket"), same(questions), same(insight), eq(Map.of()));
 		}
 	}
 
 	@Test
 	void checksAccessBeforeLoadingModel() {
-		reactor.getNounStore().makeGenRowStruct("state").addLiteral("ticket");
+		reactor.getNounStore().makeNoun("state").addLiteral("ticket");
 		try (MockedStatic<SecurityEngineUtils> security = mockStatic(SecurityEngineUtils.class);
 				MockedStatic<Utility> utility = mockStatic(Utility.class)) {
 			assertThrows(IllegalArgumentException.class, reactor::execute);
@@ -154,13 +151,12 @@ class TypeSafeReactorUnitTests {
 
 	@Test
 	void rejectsWrongEngineAndMalformedMaps() {
-		reactor.getNounStore().makeGenRowStruct("state").addLiteral("ticket");
+		reactor.getNounStore().makeNoun("state").addLiteral("ticket");
 		try (MockedStatic<SecurityEngineUtils> security = security(); MockedStatic<Utility> utility = utility()) {
 			utility.when(() -> Utility.getModel("model-id")).thenReturn(mock(IModelEngine.class));
-			assertTrue(
-					assertThrows(IllegalArgumentException.class, reactor::execute).getMessage().contains("TYPESAFE"));
+			assertTrue(assertThrows(IllegalArgumentException.class, reactor::execute).getMessage().contains("TYPESAFE"));
 			utility.when(() -> Utility.getModel("model-id")).thenReturn(engine);
-			reactor.getNounStore().makeGenRowStruct(ReactorKeysEnum.PARAM_VALUES_MAP.getKey()).addLiteral("not a map");
+			reactor.getNounStore().makeNoun(ReactorKeysEnum.PARAM_VALUES_MAP.getKey()).addLiteral("not a map");
 			assertThrows(IllegalArgumentException.class, reactor::execute);
 			verifyNoInteractions(engine);
 		}
