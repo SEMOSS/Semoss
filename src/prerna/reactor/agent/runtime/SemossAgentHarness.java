@@ -37,7 +37,6 @@ import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 
 import com.github.f4b6a3.uuid.alt.GUID;
 
@@ -50,9 +49,7 @@ import prerna.collaboration.CollaborationAgentTools;
 import prerna.collaboration.CollaborationPrompts;
 import prerna.collaboration.CollaborationRunMode;
 import prerna.collaboration.CollaborationUtils;
-import prerna.collaboration.CollaborationSkillShelf;
 import prerna.collaboration.CollaborationWikiUtils;
-import prerna.collaboration.WorkExecutiveEmailRoutine;
 import prerna.collaboration.WorkRoutinePreferences;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomMessageStore;
@@ -82,7 +79,6 @@ import prerna.reactor.agent.exceptions.AgentMaxTurnsException;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.agent.run.AgentRunActionStore;
 import prerna.reactor.agent.run.AgentRunConversation;
-import prerna.reactor.agent.run.AgentRunSteering;
 import prerna.reactor.agent.run.ChildRunCompletionService;
 import prerna.reactor.agent.run.DeferredAgentTools;
 import prerna.reactor.agent.run.HumanDelegationService;
@@ -98,7 +94,6 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossModelEngineException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.theme.PlaygroundThemeUtils;
 import prerna.util.ValueUtils;
 
 /**
@@ -140,10 +135,7 @@ public class SemossAgentHarness implements IAgentHarness {
 	private static final int DEFAULT_MAX_OUTPUT_TOKENS = 16_000;
 	/** The largest share of the context window the compaction reserve takes. */
 	private static final double MAX_RESERVE_RATIO = 0.25;
-	/**
-	 * How many of the agent's own files the prompt names before pointing at the
-	 * tool that lists the rest.
-	 */
+	/** How many of the agent's own files the prompt names before pointing at the tool that lists the rest. */
 	private static final int MAX_AGENT_FILES_IN_PROMPT = 50;
 	// Where the files come with descriptions, the list is worth more of the prompt:
 	// it stops at this many files or this many characters, whichever comes first.
@@ -232,8 +224,7 @@ public class SemossAgentHarness implements IAgentHarness {
 		}
 		// A Collaboration root run with a working directory can start the PPTX workflow
 		// on its first PPTX tool call
-		boolean emailReview = WorkExecutiveEmailRoutine.isReview(room);
-		boolean pptxOnDemand = !emailReview && PptxWorkflow.onDemand(ctx);
+		boolean pptxOnDemand = PptxWorkflow.onDemand(ctx);
 		// A PPTX workflow agent goes without ExecuteNodeCode and InspectPptx; its
 		// prompt points it at BuildPptx
 		if (agentConfig.hasPptxWorkflow()) {
@@ -268,7 +259,7 @@ public class SemossAgentHarness implements IAgentHarness {
 		// and it starts no sub-agent, which would be handed them in its place.
 		// HarnessToolExecutor refuses the same tools by name.
 		boolean guest = agentConfig.isDigitalTwin();
-		boolean canSpawn = !guest && !emailReview && ctx.getSpawnDepth() < policy.getMaxSubagentDepth();
+		boolean canSpawn = !guest && ctx.getSpawnDepth() < policy.getMaxSubagentDepth();
 		// Tools the harness adds after the default ones: spawn, delegation,
 		// Collaboration and twin file tools
 		List<Map<String, Object>> subAgentTools = new ArrayList<>();
@@ -291,22 +282,14 @@ public class SemossAgentHarness implements IAgentHarness {
 		// Microsoft 365 tools for every agent in a collaboration room, but a guest
 		if (!guest && CollaborationAgentTools.appliesTo(ctx.getRoom()) && !agentConfig.hasPptxWorkflow()) {
 			subAgentTools.addAll(CollaborationAgentTools.definitions(ctx.getRoom(), ctx.getInsight().getUser(),
-					ctx.getSpawnDepth() == AgentRunContext.ROOT_SPAWN_DEPTH,
-					CollaborationUtils.isMainTwinChat(ctx.getRoom(), agentConfig.getWorkspaceId())));
+					ctx.getSpawnDepth() == AgentRunContext.ROOT_SPAWN_DEPTH));
 		}
-		// Each change to a twin's shared files needs
-		// the owner's approval in their own chat.
-		List<Map<String, Object>> twinFileTools = agentConfig.isDigitalTwinOwnChat()
-				&& CollaborationRunMode.isChat(room) && ctx.getSpawnDepth() == AgentRunContext.ROOT_SPAWN_DEPTH
+		// Each change to a twin's shared files needs the owner's approval in their own chat.
+		List<Map<String, Object>> twinFileTools = agentConfig.isDigitalTwinOwnChat() && CollaborationRunMode.isChat(room)
+				&& ctx.getSpawnDepth() == AgentRunContext.ROOT_SPAWN_DEPTH
 				&& SecurityProjectUtils.userCanEditProject(ctx.getInsight().getUser(), agentConfig.getWorkspaceId())
-						? CollaborationAgentTools.twinFileTools(agentConfig.getWorkspaceId())
-						: List.of();
+						? CollaborationAgentTools.twinFileTools(agentConfig.getWorkspaceId()) : List.of();
 		subAgentTools.addAll(twinFileTools);
-		if (emailReview) {
-			// Even automatic shell, file and delegation tools are outside this mail-only task.
-			defaultAndExplicitTools.clear();
-			subAgentTools.removeIf(tool -> !WorkExecutiveEmailRoutine.allowsTool(room, (String) tool.get("name")));
-		}
 		// The params carry the run's full tool list into the first model call
 		injectHarnessTools(paramMap, defaultAndExplicitTools, subAgentTools);
 
@@ -348,20 +331,18 @@ public class SemossAgentHarness implements IAgentHarness {
 						? CollaborationPrompts.routinePrompt(CollaborationUtils.routineDelivery(room))
 						: CollaborationUtils.brainEnabled() ? CollaborationPrompts.BASE_PROMPT
 								: CollaborationPrompts.livePrompt());
-		if (!emailReview) {
-			composed.append("\n\n").append(DeferredAgentTools.PROMPT);
-		}
+		// Every run learns how to find and load deferred tools
+		composed.append("\n\n").append(DeferredAgentTools.PROMPT);
 		// Prompt block matches the tools exposed to this run.
 		if (canSpawn && !agentConfig.hasPptxWorkflow()) {
 			composed.append("\n\n").append(buildSubAgentPromptBlock(subAgentSpecs));
 		}
-		// Advertise skills materialized into the working dir (by
-		// SkillStager, earlier in the run) so the model knows what it can
-		// pull in via LoadSkill. Empty when no skills are present, or when
-		// a toolbox replaces the built-in tools: LoadSkill is a built-in
-		// tool, and that toolbox brings its own way to find skills.
-		String availableSkillsBlock = emailReview || PlatformAgentTools.defaultToolsReplaced() ? ""
-				: buildAvailableSkillsPromptBlock(ctx, room, agentConfig.getWorkingDir());
+		// Advertise skills materialized into the working dir (by SkillStager, earlier
+		// in the run) so the model knows what it can pull in via LoadSkill. Empty when
+		// no skills are present, or when a toolbox replaces the built-in tools: LoadSkill
+		// is a built-in tool, and that toolbox brings its own way to find skills.
+		String availableSkillsBlock = PlatformAgentTools.defaultToolsReplaced() ? ""
+				: buildAvailableSkillsPromptBlock(agentConfig.getWorkingDir());
 		if (!availableSkillsBlock.isEmpty()) {
 			composed.append("\n\n").append(availableSkillsBlock);
 		}
@@ -375,11 +356,9 @@ public class SemossAgentHarness implements IAgentHarness {
 		if (agentSidePrompt != null && !agentSidePrompt.isEmpty()) {
 			composed.append("\n\n").append(agentSidePrompt);
 		}
-		// A person's own Digital Twin: the Collaboration Agent in their
-		// own chat is told who it is and how they think. After the
-		// agent's and the room's instructions, where the baseline says
-		// the agent's identity comes, so a room's instructions cannot
-		// replace it; and after the static parts, which stay cacheable
+		// A person's own Digital Twin: the Collaboration Agent in their own chat is told who it is and how they
+		// think. After the agent's and the room's instructions, where the baseline says the agent's identity
+		// comes, so a room's instructions cannot replace it; and after the static parts, which stay cacheable
 		String mainTwin = ctx.getSpawnDepth() == AgentRunContext.ROOT_SPAWN_DEPTH ? agentConfig.getMainTwinPrompt()
 				: null;
 		if (mainTwin != null) {
@@ -417,8 +396,7 @@ public class SemossAgentHarness implements IAgentHarness {
 				composed.append("\n\n").append(ownerBlock);
 			}
 			// The owner's memories; null when their memory is off
-			String memoryBlock = BrainMemoryRecall.promptBlock(ctx.getInsight().getUser(), room,
-					BrainMemoryRecall.subject(room, ctx.getUserText()));
+			String memoryBlock = BrainMemoryRecall.promptBlock(ctx.getInsight().getUser(), room);
 			if (memoryBlock != null) {
 				composed.append("\n\n").append(memoryBlock);
 			}
@@ -426,13 +404,12 @@ public class SemossAgentHarness implements IAgentHarness {
 			// its index
 			if (memoryBlock != null || !CollaborationUtils.brainEnabled()) {
 				String wikiBlock = CollaborationWikiUtils.promptBlock(ctx.getInsight().getUser(),
-						CollaborationRunMode.isRoutine(room), BrainMemoryRecall.subject(room, ctx.getUserText()));
+						CollaborationRunMode.isRoutine(room));
 				if (wikiBlock != null && !wikiBlock.isBlank()) {
 					composed.append("\n\n").append(wikiBlock);
 				}
 			}
-			// the owner's chat: the routines that read
-			// preferences, never memories, and their current text
+			// the owner's chat: the routines that read preferences, never memories, and their current text
 			String routineBlock = WorkRoutinePreferences.promptBlock(ctx.getInsight().getUser(), room);
 			if (routineBlock != null) {
 				composed.append("\n\n").append(routineBlock);
@@ -472,11 +449,6 @@ public class SemossAgentHarness implements IAgentHarness {
 		// Start the progress record (restored on a resume), read the system prompt once
 		// for the run, and start or restore the run's PPTX workflow
 		state.initializeProgress(ctx);
-		// A routine's unattended run reads no messages as it works, and its progress
-		// says so from the start
-		if (CollaborationRunMode.isRoutine(room)) {
-			state.progress().queue(false, 0);
-		}
 		try {
 			// Every model call of the run sends this system prompt
 			String systemPrompt = state.systemPrompt();
@@ -491,7 +463,7 @@ public class SemossAgentHarness implements IAgentHarness {
 
 			if (ctx.isResumeMode()) {
 				// --- Resume mode ---
-				// AgentToolDecisionHandler already wrote the tool results to the room.
+				// The tool results were already written to the room by RunMCPToolReactor.
 				// If an older path already produced an assistant response, pick it up.
 				// Otherwise continue from the completed tool-result message here so the
 				// worker owns the post-HITL model call and harness prompt/tool context.
@@ -515,8 +487,6 @@ public class SemossAgentHarness implements IAgentHarness {
 					if (agentConfig.getFinishingTurns() > 0 && state.getIterations() >= ctx.getMaxTurns()) {
 						resumeParams.put("tool_choice", "none");
 					}
-					// What the person sent while the run was paused, when this call can read it
-					AgentRunSteering waiting = waitingMessages(ctx, state);
 					// Close the stream's open text and reasoning items, so this call's output gets
 					// its own
 					AgentRunStreamService.get().beginModelCall(ctx.getRunId());
@@ -525,13 +495,9 @@ public class SemossAgentHarness implements IAgentHarness {
 					// run's progress
 					state.progress().beginModel();
 					try {
-						resumeModelResponse = waiting == null
-								? room.continueAfterToolExecutionResultsWithRuntimeContext(resumeParams,
-										last.getParentMessageId(), ctx.getModelEngine(), ctx.getInsight(), systemPrompt,
-										state.runtimeContext())
-								: room.continueAfterToolExecutionResultsWithUserMessages(resumeParams,
-										last.getParentMessageId(), ctx.getModelEngine(), ctx.getInsight(), systemPrompt,
-										waiting);
+						resumeModelResponse = room.continueAfterToolExecutionResultsWithRuntimeContext(resumeParams,
+								last.getParentMessageId(), ctx.getModelEngine(), ctx.getInsight(), systemPrompt,
+								state.runtimeContext());
 					} finally {
 						state.progress().endModel();
 					}
@@ -574,12 +540,6 @@ public class SemossAgentHarness implements IAgentHarness {
 				if (compactionOutcome == AutoCompactionOutcome.CONTEXT_WINDOW_UNAVAILABLE) {
 					autoCompactionContextWarningLogged = true;
 				}
-				// playground only (checked inside): the theme's pre-chat tool result goes in front
-				// of the first message; the UI keeps showing what the user typed
-				String preChatNote = (room.usesPlaygroundSystemPromptWrapper() && !focusedEdit && !agentConfig.hasPptxWorkflow())
-						? PreChatContext.noteForFirstMessage(room, ctx.getInsight(),
-								PlaygroundThemeUtils.getPlaygroundPreChatTool())
-						: null;
 				// Compaction messages are implementation history, not messages produced by this
 				// run. Start run tagging after any automatic compaction messages.
 				runMessageStartIndex = room.getMessages().size();
@@ -587,12 +547,10 @@ public class SemossAgentHarness implements IAgentHarness {
 				// A focused edit's question carries excerpts of earlier requests in place of
 				// the history
 				String priorRequests = focusedEdit ? PptxEditContext.priorRequests(room.getMessages()) : "";
-				// The question: the model reads the pre-chat note (if any), the input, earlier
-				// requests and runtime status; the room shows what the user typed. Media and
-				// params go with it
-				String modelText = ctx.getInput() + priorRequests + "\n\n" + state.runtimeContext();
+				// The question: the model reads the input, earlier requests and runtime status;
+				// the room shows what the user typed. Media and params go with it
 				InputMessage firstMsg = InputMessage.builder(room).withSystemPrompt(systemPrompt)
-						.withText(preChatNote == null ? modelText : preChatNote + "\n\n" + modelText, ctx.getUserText())
+						.withText(ctx.getInput() + priorRequests + "\n\n" + state.runtimeContext(), ctx.getUserText())
 						.withMediaInputs(ctx.getMediaInputPaths(), room).withMediaUrls(ctx.getMediaUrls())
 						.withModelType(ctx.getModelEngine().getModelType()).withParamMap(paramMap).build();
 				// Rich rendering only when the agent params ask for it
@@ -1181,32 +1139,6 @@ public class SemossAgentHarness implements IAgentHarness {
 	}
 
 	/**
-	 * Looks, before a model call that follows tool results, for what the person
-	 * sent to the run's room while the run worked: the one point where the run can
-	 * read it, after its tools and before the model is asked again. The run's
-	 * progress then says how many messages wait and whether the run reads them as
-	 * it works.
-	 *
-	 * @param ctx   the run
-	 * @param state the run's loop state
-	 * @return the waiting messages when this call can read one of them; null when
-	 *         none waits, or they wait for the run to end
-	 */
-	static AgentRunSteering waitingMessages(AgentRunContext ctx, AgentLoopState state) {
-		// A routine's unattended run takes no messages, and neither does a PPTX
-		// workflow, whose steps the harness drives
-		boolean steerable = !CollaborationRunMode.isRoutine(ctx.getRoom()) && state.pptxWorkflow() == null;
-		AgentRunSteering waiting = AgentRunSteering.look(ctx.getRunId(), ctx.getRoom().getId(), ctx.getInsight(),
-				state.progress()::steersRead);
-		state.progress().queue(steerable, waiting == null ? 0 : waiting.count());
-		// With no tool round left the model can only answer, so what waits runs next,
-		// with rounds of its own
-		return waiting != null && waiting.hasSteer() && steerable && state.getIterations() < ctx.getMaxTurns()
-				? waiting
-				: null;
-	}
-
-	/**
 	 * In-loop check after a tool batch's results are stored and before the next
 	 * model call. Over the trigger ratio, older tool payloads are pruned from the
 	 * provider view; the current tool call and its results stay intact.
@@ -1254,16 +1186,17 @@ public class SemossAgentHarness implements IAgentHarness {
 	 * The result maps in the compaction reactor's output, which holds one map or a
 	 * list of maps.
 	 */
+	@SuppressWarnings("unchecked")
 	private static List<Map<String, Object>> compactionResultMaps(NounMetadata result) {
 		List<Map<String, Object>> maps = new ArrayList<>();
 		Object value = result != null ? result.getValue() : null;
 		// One result map, or a list whose map items are kept
 		if (value instanceof Map) {
-			maps.add(ValueUtils.toStringKeyMap(value));
-		} else if (value instanceof List<?> list) {
-			for (Object item : list) {
+			maps.add((Map<String, Object>) value);
+		} else if (value instanceof List) {
+			for (Object item : (List<?>) value) {
 				if (item instanceof Map) {
-					maps.add(ValueUtils.toStringKeyMap(item));
+					maps.add((Map<String, Object>) item);
 				}
 			}
 		}
@@ -1331,6 +1264,7 @@ public class SemossAgentHarness implements IAgentHarness {
 	 * Shows each tool call of the reply that the harness runs as a queued item on
 	 * the run's live stream.
 	 */
+	@SuppressWarnings("unchecked")
 	private static void publishToolItemsQueued(AgentRunContext ctx, ResponseMessage response) {
 		String runId = ctx.getRunId();
 		// A run without an id has no live stream
@@ -1349,7 +1283,8 @@ public class SemossAgentHarness implements IAgentHarness {
 			}
 			// A queued item with the call's id, name, display title, arguments and _meta
 			HarnessToolExecutor.ParsedToolCall tc = new HarnessToolExecutor.ParsedToolCall(toolCall);
-			Map<String, Object> meta = ValueUtils.toStringKeyMap(toolCall.get("_meta"));
+			Object metaObj = toolCall.get("_meta");
+			Map<String, Object> meta = metaObj instanceof Map ? (Map<String, Object>) metaObj : null;
 			Object title = toolCall.get("title");
 			AgentRunStreamService.get().publishToolStarted(runId,
 					AgentStreamItems.toolItem(tc.toolCallId, tc.rawToolName, title != null ? title.toString() : null,
@@ -1518,31 +1453,18 @@ public class SemossAgentHarness implements IAgentHarness {
 		if (room == null || ctx == null || ctx.getRunId() == null || ctx.getRunId().trim().isEmpty()) {
 			return;
 		}
-		// The run's user, else the room's, names the room row to update
-		Pair<String, String> userIdAndType = runUser(ctx, room);
+		// The run's user id, else the room's, names the room row to update
+		String userId = ctx.getUserId();
+		if (userId == null || userId.trim().isEmpty()) {
+			userId = room.getUserId();
+		}
 		// Without a user id the room cannot be saved
-		if (userIdAndType == null) {
+		if (userId == null || userId.trim().isEmpty()) {
 			return;
 		}
 		// The save runs the thread's write guard, which throws when the run was
 		// cancelled
-		RoomMessageStore.persist(room, userIdAndType);
-	}
-
-	/**
-	 * Reads the user a run saves its room for: the run's user, else the room's
-	 * owner.
-	 *
-	 * @param ctx  the run's context
-	 * @param room the run's room, or null
-	 * @return the user's id and login type, or null when neither has a user id
-	 */
-	private static Pair<String, String> runUser(AgentRunContext ctx, Room room) {
-		Pair<String, String> user = ctx.getUserIdAndType();
-		if (user == null || ValueUtils.isBlank(user.getValue0())) {
-			user = room == null ? null : room.getUserIdAndType();
-		}
-		return user == null || ValueUtils.isBlank(user.getValue0()) ? null : user;
+		RoomMessageStore.persist(room, userId);
 	}
 
 	/**
@@ -1551,6 +1473,7 @@ public class SemossAgentHarness implements IAgentHarness {
 	 * {@code _meta} (including {@code SMSS_MCP_UI}), and the resolved UI URL (when
 	 * the tool has an associated portal).
 	 */
+	@SuppressWarnings("unchecked")
 	private static List<Map<String, Object>> persistPendingActions(AgentRunContext ctx, Room room,
 			AgentInputRequiredException pauseEx) {
 		String runId = ctx.getRunId();
@@ -1558,9 +1481,12 @@ public class SemossAgentHarness implements IAgentHarness {
 		if (runId == null || runId.trim().isEmpty()) {
 			throw new IllegalStateException("Cannot persist pending actions without a runId");
 		}
-		// The room id, and the run's user, else the room's
+		// The room id, and the run's user id, else the room's
 		String roomId = room != null ? room.getId() : null;
-		Pair<String, String> userIdAndType = runUser(ctx, room);
+		String userId = ctx.getUserId();
+		if (userId == null || userId.trim().isEmpty()) {
+			userId = room != null ? room.getUserId() : null;
+		}
 		// One action row per paused call
 		List<Map<String, Object>> pendingToolCalls = pauseEx.getPendingToolCalls();
 		List<Map<String, Object>> actions = new ArrayList<>();
@@ -1579,7 +1505,11 @@ public class SemossAgentHarness implements IAgentHarness {
 			}
 			action.put("toolArgs", argsObj);
 			// The enriched _meta (set by Room.updateToolResponseMeta)
-			Map<String, Object> meta = ValueUtils.toStringKeyMap(toolCall.get("_meta"));
+			Map<String, Object> meta = null;
+			Object metaObj = toolCall.get("_meta");
+			if (metaObj instanceof Map) {
+				meta = new HashMap<>((Map<String, Object>) metaObj);
+			}
 			// updateToolResponseMeta already resolved a display-friendly title
 			// onto toolCall; carry it in _meta so the FE (which only ever sees
 			// toolName/toolMeta for a pending action, never toolCall itself) can
@@ -1599,7 +1529,10 @@ public class SemossAgentHarness implements IAgentHarness {
 			// The tool's UI settings and its execution mode, from the _meta
 			Map<String, Object> uiMeta = null;
 			if (meta != null) {
-				uiMeta = ValueUtils.toStringKeyMap(meta.get(MCPUtility.SMSS_MCP_UI));
+				Object uiObj = meta.get(MCPUtility.SMSS_MCP_UI);
+				if (uiObj instanceof Map) {
+					uiMeta = (Map<String, Object>) uiObj;
+				}
 				Object execVal = meta.get(MCPUtility.SMSS_MCP_EXECUTION);
 				if (execVal != null) {
 					action.put("executionMode", execVal);
@@ -1615,7 +1548,7 @@ public class SemossAgentHarness implements IAgentHarness {
 		}
 		// One insert writes every row; a failure is thrown as an IllegalStateException
 		try {
-			AgentRunActionStore.insertPendingActions(runId, roomId, userIdAndType, actions);
+			AgentRunActionStore.insertPendingActions(runId, roomId, userId, actions);
 			logger.info("SemossAgentHarness: persisted {} pending action(s) for runId={}", actions.size(), runId);
 			return actions;
 		} catch (Exception e) {
@@ -1731,22 +1664,22 @@ public class SemossAgentHarness implements IAgentHarness {
 		}
 		// the Collaboration prompt carries its file notes itself; other agents in a
 		// Collaboration room get them here
-		sb.append(
-				toolEnvironmentBlock(PlatformAgentTools.defaultToolsReplaced(), ctx.getAgentConfig().hasPptxWorkflow(),
-						CollaborationUtils.isCollaborationRoom(room) && !collaborationBaseline(ctx, room)
-								? CollaborationPrompts.FILES_PROMPT
-								: null));
+		sb.append(toolEnvironmentBlock(PlatformAgentTools.defaultToolsReplaced(),
+				ctx.getAgentConfig().hasPptxWorkflow(),
+				CollaborationUtils.isCollaborationRoom(room) && !collaborationBaseline(ctx, room)
+						? CollaborationPrompts.FILES_PROMPT
+						: null));
 		return sb.toString();
 	}
 
-	// Runtime context tail, appended as is; when a toolbox replaces
-	// the built-in tools only the PPTX workflow and Collaboration
-	// file notes stay (see PlatformAgentTools.defaultToolsReplaced)
+	// Runtime context tail, appended as is; when a toolbox replaces the built-in tools only the
+	// PPTX workflow and Collaboration file notes stay (see PlatformAgentTools.defaultToolsReplaced)
 	/**
 	 * The tool environment notes that end the runtime context section: the built-in
 	 * tools' rules, the Collaboration file notes, and the node notes for the run.
 	 */
-	static String toolEnvironmentBlock(boolean builtInToolsReplaced, boolean pptxWorkflow, String collaborationFiles) {
+	static String toolEnvironmentBlock(boolean builtInToolsReplaced, boolean pptxWorkflow,
+			String collaborationFiles) {
 		StringBuilder sb = new StringBuilder();
 		// Notes on the built-in shell, Python and file tools, unless a toolbox replaces
 		// them
@@ -1852,6 +1785,7 @@ public class SemossAgentHarness implements IAgentHarness {
 	 * {@code _meta} for explicit ask-mode tools and subagent tools too, since
 	 * neither comes from that enrichment.
 	 */
+	@SuppressWarnings("unchecked")
 	private static void restoreAskMetadataForParameterTools(ResponseMessage response, List<Map<String, Object>> tools,
 			List<SubAgentSpec> subAgentSpecs) {
 		// Nothing to restore without a reply or tools
@@ -1866,19 +1800,20 @@ public class SemossAgentHarness implements IAgentHarness {
 				continue;
 			}
 			String name = String.valueOf(tool.get("name"));
-			if (!(tool.get("_meta") instanceof Map<?, ?> meta)) {
+			Object metaObj = tool.get("_meta");
+			if (!(metaObj instanceof Map)) {
 				continue;
 			}
 			// Ask mode tools and subagent tools keep their _meta for the call
-			Object execution = meta.get(MCPUtility.SMSS_MCP_EXECUTION);
+			Object execution = ((Map<String, Object>) metaObj).get(MCPUtility.SMSS_MCP_EXECUTION);
 			boolean isAsk = "ask".equalsIgnoreCase(String.valueOf(execution));
 			boolean isSubAgentTool = SubAgentToolSynthesizer.isSubAgentTool(name, subAgentSpecs);
 			// a tool with a native UI component needs its _meta on the call, auto or not
-			Map<?, ?> ui = meta.get(MCPUtility.SMSS_MCP_UI) instanceof Map<?, ?> uiMap ? uiMap : null;
+			Object ui = ((Map<String, Object>) metaObj).get(MCPUtility.SMSS_MCP_UI);
 			// so does one whose view is a component the client renders, which shows its
 			// result as well as its approval
-			Object resourceURI = ui != null ? ui.get(MCPUtility.UI_RESOURCE_URI) : null;
-			boolean hasComponent = ui != null && (ui.get(MCPUtility.UI_COMPONENT) != null
+			Object resourceURI = ui instanceof Map ? ((Map<String, Object>) ui).get(MCPUtility.UI_RESOURCE_URI) : null;
+			boolean hasComponent = ui instanceof Map && (((Map<String, Object>) ui).get(MCPUtility.UI_COMPONENT) != null
 					|| (resourceURI != null && String.valueOf(resourceURI).startsWith(MCPUtility.UI_COMPONENT_SCHEME)));
 			if (isAsk || isSubAgentTool || hasComponent) {
 				metaByName.put(name, tool);
@@ -1888,8 +1823,7 @@ public class SemossAgentHarness implements IAgentHarness {
 		if (!metaByName.isEmpty()) {
 			MCPUtility.updateToolResponseWithProjectMeta(response, null, metaByName);
 		}
-		// harness-added tools are not in the room lookup, so their card would show the
-		// raw name;
+		// harness-added tools are not in the room lookup, so their card would show the raw name;
 		// only the title is copied, the call itself is left as the model made it
 		Map<String, Object> titleByName = new HashMap<>();
 		for (Map<String, Object> tool : tools) {
@@ -1902,8 +1836,8 @@ public class SemossAgentHarness implements IAgentHarness {
 		List<Map<String, Object>> calls = response.getToolResponses();
 		for (Map<String, Object> call : calls == null ? List.<Map<String, Object>>of() : calls) {
 			Object name = call.get("name");
-			if (name != null && titleByName.containsKey(name)
-					&& (call.get("title") == null || String.valueOf(name).equals(call.get("title")))) {
+			if (name != null && titleByName.containsKey(name) && (call.get("title") == null
+					|| String.valueOf(name).equals(call.get("title")))) {
 				call.put("title", titleByName.get(name));
 			}
 		}
@@ -2044,17 +1978,10 @@ public class SemossAgentHarness implements IAgentHarness {
 	 * {@link SemossHarnessPrompts#SYSTEM_PROMPT}, which is deliberately
 	 * domain-neutral and names no tools, and it ships only when at least one skill
 	 * is present.
-	 *
-	 * <p>
-	 * A Collaboration chat lists the owner's own skills only as far as they fit
-	 * ({@link CollaborationSkillShelf}); the block then says how many more there are
-	 * and how to find them.
 	 */
-	private static String buildAvailableSkillsPromptBlock(AgentRunContext ctx, Room room, String workingDir) {
+	private static String buildAvailableSkillsPromptBlock(String workingDir) {
 		// The same discovery the ListSkill tool uses
-		List<DiscoveredSkill> all = SkillScanner.scan(workingDir);
-		List<DiscoveredSkill> skills = CollaborationSkillShelf.shown(ctx.getInsight().getUser(), room,
-				ctx.getUserText(), all);
+		List<DiscoveredSkill> skills = SkillScanner.scan(workingDir);
 		logger.info("SemossAgentHarness: discovered {} skill(s) for available_skills block workingDir={}",
 				skills.size(), workingDir);
 		// No skills: no block
@@ -2086,13 +2013,9 @@ public class SemossAgentHarness implements IAgentHarness {
 				and follow what it says before writing anything. A description is all you get \
 				here; the actual patterns, parameters, and output shapes are only in the body. \
 				Loading a skill that turns out not to apply costs one tool call, so load it \
-				when unsure rather than guessing. \
+				when unsure rather than guessing. This list is already complete -- you do not \
+				need ListSkill to discover these.\
 				""");
-		int hidden = all.size() - skills.size();
-		sb.append(hidden == 0 ? "This list is already complete -- you do not need ListSkill to discover these."
-				: hidden + " more of the owner's skills are not listed here. When none above covers a recurring kind of "
-						+ "work, such as a report, write-up, or review, call ListSkill(query=\"<the kind of work>\") "
-						+ "before you start.");
 		return sb.toString();
 	}
 
@@ -2102,12 +2025,9 @@ public class SemossAgentHarness implements IAgentHarness {
 	 * off or when a toolbox replaces them.
 	 *
 	 * @param useDefaultTools      whether the agent uses the default tools
-	 * @param builtInToolsReplaced whether {@code AGENT_DEFAULT_TOOLS_MCP_ID} (or
-	 *                             its fallback
-	 *                             {@code AGENT_DEFAULT_TOOLS_MCP_PROJECT_ID})
-	 *                             replaces the built-in tools
-	 * @param agentFilesDir        the folder of the agent's own files, or
-	 *                             {@code null}
+	 * @param builtInToolsReplaced whether {@code AGENT_DEFAULT_TOOLS_MCP_ID} (or its fallback
+	 *                             {@code AGENT_DEFAULT_TOOLS_MCP_PROJECT_ID}) replaces the built-in tools
+	 * @param agentFilesDir        the folder of the agent's own files, or {@code null}
 	 */
 	static String agentFilesBlock(boolean useDefaultTools, boolean builtInToolsReplaced, String agentFilesDir) {
 		if (!useDefaultTools || builtInToolsReplaced) {

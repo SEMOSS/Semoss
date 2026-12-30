@@ -28,7 +28,6 @@
 package prerna.reactor.security;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -42,13 +41,11 @@ import prerna.auth.utils.AbstractReactorPermissionUnitTestsSetup;
 import prerna.auth.utils.CatalogTypes;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
-import prerna.auth.utils.SecurityEngineUtils;
-import prerna.auth.utils.SecurityProjectUtils;
 import prerna.util.ValueUtils;
 
 /**
  * Reading what an engine or a project depends on, as a reactor: open to anyone
- * who can view it, and to everyone when it is discoverable.
+ * who can view it, and to no one else.
  */
 class GetCatalogDependenciesReactorUnitTests extends AbstractReactorPermissionUnitTestsSetup {
 
@@ -90,42 +87,6 @@ class GetCatalogDependenciesReactorUnitTests extends AbstractReactorPermissionUn
 		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
 				() -> dependenciesOf(this.requester, PROJECT));
 		assertTrue(refused.getMessage().contains(CANNOT_VIEW));
-	}
-
-	@Test
-	void aDiscoverableItemIsReadByAUserWhoCannotViewIt() throws Exception {
-		SecurityCatalogDependencyUtils.setManualDependencies(this.owner, PROJECT, CatalogTypes.readTypeOf(PROJECT),
-				List.of(new Dependency(ENGINE, CatalogTypes.readTypeOf(ENGINE))));
-		SecurityProjectUtils.setProjectDiscoverable(this.owner, PROJECT, true);
-
-		Map<String, Object> read = dependenciesOf(this.requester, PROJECT);
-
-		assertEquals(List.of(ENGINE), read.get("dependencyIds"));
-		List<?> dependencies = (List<?>) read.get("dependencies");
-		assertEquals(1, dependencies.size());
-		Map<String, Object> engine = ValueUtils.toStringKeyMap(dependencies.get(0));
-		// The engine is neither the requester's nor discoverable, so only its id and
-		// type are sent
-		assertEquals(ENGINE, engine.get("catalog_id"));
-		assertEquals(true, engine.get("is_private"));
-		assertEquals(false, engine.get("can_view_dependencies"));
-		assertEquals(1, ((List<?>) read.get("links")).size());
-	}
-
-	@Test
-	void aDiscoverableDependencyOfADiscoverableItemSaysWhatItIs() throws Exception {
-		SecurityCatalogDependencyUtils.setManualDependencies(this.owner, PROJECT, CatalogTypes.readTypeOf(PROJECT),
-				List.of(new Dependency(ENGINE, CatalogTypes.readTypeOf(ENGINE))));
-		SecurityProjectUtils.setProjectDiscoverable(this.owner, PROJECT, true);
-		SecurityEngineUtils.setEngineDiscoverable(this.owner, ENGINE, true);
-
-		Map<String, Object> engine = ValueUtils
-				.toStringKeyMap(((List<?>) dependenciesOf(this.requester, PROJECT).get("dependencies")).get(0));
-
-		assertEquals(false, engine.get("is_private"));
-		assertEquals(true, engine.get("catalog_discoverable"));
-		assertEquals(ENGINE, engine.get("catalog_name"));
-		assertNull(engine.get("permission_name"));
 	}
 
 	@Test

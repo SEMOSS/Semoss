@@ -71,10 +71,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.BasicIteratorTask;
 import prerna.util.Utility;
 
-/**
- * An admin runs SQL on any database, one statement or a script of several.
- */
-class AdminSqlQueryReactorUnitTests {
+public class AdminSqlQueryReactorUnitTests {
 
 	private AdminSqlQueryReactor reactor;
 	private Insight insight;
@@ -93,7 +90,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void itTakesAQueryADatabaseATransactionFlagAndATimeout() {
+	void testKeysToGet() {
 		assertEquals(6, reactor.keysToGet.length);
 		assertEquals(ReactorKeysEnum.QUERY_KEY.getKey(), reactor.keysToGet[0]);
 		assertEquals(ReactorKeysEnum.DATABASE.getKey(), reactor.keysToGet[1]);
@@ -102,7 +99,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void aPersonWhoIsNotAnAdminIsRefused() {
+	void testNonAdminThrowsException() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -112,7 +109,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void anEmptyQueryIsRefused() {
+	void testEmptyQueryThrowsException() {
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(), "");
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
 
@@ -128,7 +125,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void aMissingDatabaseIdIsRefused() {
+	void testNullDatabaseIdThrowsException() {
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(), "SELECT 1");
 
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
@@ -143,7 +140,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void aSelectReturnsADataSet() {
+	void testSelectQuerySuccess() {
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(), "SELECT * FROM users");
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
 
@@ -165,7 +162,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void showTablesReturnsADataSet() {
+	void testShowTablesQuerySuccess() {
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(), "SHOW TABLES");
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
 
@@ -187,7 +184,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void aDatabaseThatDoesNotExistIsRefused() {
+	void testDatabaseNotFoundThrowsException() {
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(), "SELECT 1");
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "bad_db");
 
@@ -204,12 +201,12 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void theReactorHasADescription() {
+	void testGetReactorDescription() {
 		assertNotNull(reactor.getReactorDefinition().getDescription());
 	}
 
 	@Test
-	void anInsertReturnsABoolean() throws Exception {
+	void testInsertQuerySuccess() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(), "INSERT INTO users VALUES(1, 'test')");
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
 
@@ -238,7 +235,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void theLimitSetsHowManyRowsAreCollected() {
+	void testSelectQueryWithCustomLimit() {
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(), "SELECT * FROM users");
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
 		reactor.keyValue.put(ReactorKeysEnum.LIMIT.getKey(), "100");
@@ -262,7 +259,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void aLimitThatIsNotANumberFallsBackToFiveHundredRows() {
+	void testSelectQueryWithInvalidLimit() {
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(), "SELECT * FROM users");
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
 		reactor.keyValue.put(ReactorKeysEnum.LIMIT.getKey(), "not_a_number");
@@ -286,7 +283,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void aLimitBelowMinusOneFallsBackToFiveHundredRows() {
+	void testSelectQueryWithNegativeLimit() {
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(), "SELECT * FROM users");
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
 		reactor.keyValue.put(ReactorKeysEnum.LIMIT.getKey(), "-5");
@@ -310,7 +307,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void aLimitOfMinusOneCollectsEveryRow() {
+	void testSelectQueryWithMinusOneLimitReturnsEveryRow() {
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(), "SELECT * FROM users");
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
 		reactor.keyValue.put(ReactorKeysEnum.LIMIT.getKey(), "-1");
@@ -334,7 +331,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void aLimitOverOneMillionIsLoweredToOneMillion() {
+	void testSelectQueryWithOverMaxLimit() {
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(), "SELECT * FROM users");
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
 		reactor.keyValue.put(ReactorKeysEnum.LIMIT.getKey(), "2000000");
@@ -358,7 +355,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void oneStatementEndingInASemicolonReturnsADataSet() {
+	void testOneStatementWithSemicolonReturnsItsTask() {
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(), "SELECT * FROM users;");
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
 
@@ -375,7 +372,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void aScriptOfReadsReturnsTheRowsOfEachStatement() throws Exception {
+	void testScriptOfReadsReturnsTheRowsOfEachStatement() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(), "SELECT * FROM users;\nSELECT * FROM groups;");
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
 		Map<String, Object> rows = Map.of("headers", List.of("ID"), "values", List.of(List.of(1)));
@@ -403,7 +400,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void aScriptRunsItsStatementsInOrderAndDropsTheSemicolon() throws Exception {
+	void testScriptRunsEachStatementInOrderWithoutItsSemicolon() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(),
 				"INSERT INTO users VALUES(1, 'a;b');\nSELECT * FROM users;");
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
@@ -432,7 +429,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void aFailedStatementStopsTheScriptAndSkipsTheRest() throws Exception {
+	void testFailedStatementStopsTheScriptAndSkipsTheRest() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(),
 				"DELETE FROM users; SELECT * FROM users; SELECT * FROM groups;");
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
@@ -461,7 +458,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void aScriptOnADatabaseThatDoesNotExistRunsNoStatement() {
+	void testScriptOnMissingDatabaseRunsNoStatement() {
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(), "SELECT 1; SELECT 2;");
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "bad_db");
 
@@ -478,7 +475,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void textTheSplitterCannotSplitRunsAsOneStatement() throws Exception {
+	void testTextTheSplitterCannotSplitRunsAsOneStatement() throws Exception {
 		String function = "CREATE FUNCTION one() RETURNS int LANGUAGE SQL BEGIN ATOMIC SELECT 1; END";
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(), function);
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
@@ -500,7 +497,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void aTimeoutWithoutATransactionIsRefused() {
+	void testTimeoutWithoutTransactionIsRefused() {
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(), "SELECT 1");
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
 		reactor.keyValue.put(ReactorKeysEnum.TIMEOUT.getKey(), "30");
@@ -514,7 +511,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void aScriptInOneTransactionReportsTheCommitAndEachStatement() throws Exception {
+	void testTransactionRunsTheScriptInOneTransaction() throws Exception {
 		List<String> statements = List.of("INSERT INTO users VALUES(1, 'a');", "SELECT * FROM users;");
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(), String.join("\n", statements));
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
@@ -553,7 +550,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void aTransactionThatRolledBackReportsTheRollbackAndEachStatement() throws Exception {
+	void testTransactionThatRolledBackReturnsTheOutcome() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(), "UPDATE users SET name = 'a'; DELETE FROM missing;");
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
 		reactor.keyValue.put(ReactorKeysEnum.TRANSACTION.getKey(), "true");
@@ -586,7 +583,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void aTransactionRefusesAStatementThatControlsTheTransaction() throws Exception {
+	void testTransactionRefusesStatementThatControlsTheTransaction() throws Exception {
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(), "BEGIN; DELETE FROM users; COMMIT;");
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
 		reactor.keyValue.put(ReactorKeysEnum.TRANSACTION.getKey(), "true");
@@ -605,7 +602,7 @@ class AdminSqlQueryReactorUnitTests {
 	}
 
 	@Test
-	void aTransactionOnADatabaseWithoutSqlIsRefused() {
+	void testTransactionOnDatabaseWithoutSqlIsRefused() {
 		reactor.keyValue.put(ReactorKeysEnum.QUERY_KEY.getKey(), "SELECT 1; SELECT 2;");
 		reactor.keyValue.put(ReactorKeysEnum.DATABASE.getKey(), "db123");
 		reactor.keyValue.put(ReactorKeysEnum.TRANSACTION.getKey(), "true");

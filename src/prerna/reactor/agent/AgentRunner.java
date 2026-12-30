@@ -38,13 +38,11 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.json.JSONObject;
 
-import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityModelMetadataUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.collaboration.CollaborationRunMode;
-import prerna.collaboration.CollaborationSkills;
 import prerna.collaboration.CollaborationUtils;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
@@ -62,7 +60,6 @@ import prerna.reactor.agent.run.AgentRoomNamer;
 import prerna.reactor.agent.sandbox.EnforcementMode;
 import prerna.reactor.agent.sandbox.SandboxPolicy;
 import prerna.reactor.agent.sandbox.SandboxPolicyBuilder;
-import prerna.reactor.agent.skill.SkillProjects;
 import prerna.reactor.agent.skill.SkillStager;
 import prerna.reactor.agent.stream.AgentRunStreamService;
 import prerna.reactor.agent.stream.AgentStreamItems;
@@ -303,9 +300,11 @@ public final class AgentRunner {
 		// The agent the room is bound to, from its workspace option
 		String roomWorkspaceId = room == null ? null
 				: extractWorkspaceIdFromOptionField(room.getOptionsMap().get("workspace"));
-		// With neither, the agent the room falls back to, if any
-		if (room != null && explicitWorkspaceId == null && roomWorkspaceId == null) {
-			explicitWorkspaceId = agentIdOf(room);
+		// a Collaboration chat or routine with no agent of its own runs the
+		// Collaboration Agent
+		if (room != null && explicitWorkspaceId == null && roomWorkspaceId == null
+				&& CollaborationRunMode.of(room) != null) {
+			explicitWorkspaceId = Constants.AGENT_COLLABORATION;
 		}
 		// The caller's agent wins over the room's
 		String effectiveWorkspaceId = explicitWorkspaceId != null ? explicitWorkspaceId : roomWorkspaceId;
@@ -377,15 +376,7 @@ public final class AgentRunner {
 			// The agent's skills are copied into the working folder. A skill left out
 			// shows on the stream as a failed step; a failed staging is only logged
 			try {
-				if (CollaborationUtils.isAssistantRoom(room)) {
-					// a skill the owner turned off, deleted or undid is gone from their open chats too
-					User owner = insight.getUser();
-					SkillStager.unstageOthers(filePath, agentConfig.getSkills(),
-							id -> !SkillProjects.isSkillProject(id) || CollaborationSkills.isMine(owner, id));
-				}
-				// A skill the person took off the room also leaves the room's own folder
-				reportSkillsNotLoaded(runId,
-						RoomSkillFolder.stageForRun(room, target, agentConfig.getSkills(), insight, resumeMode));
+				reportSkillsNotLoaded(runId, SkillStager.stage(filePath, agentConfig.getSkills(), insight.getUser()));
 			} catch (Exception e) {
 				classLogger.warn("AgentRunner: skill staging failed for room='{}': {}", roomId, e.getMessage(), e);
 			}
@@ -393,10 +384,9 @@ public final class AgentRunner {
 			// The run's context, which the harness reads: room, model, insight,
 			// question, media, folder, sandbox and agent config
 			AgentRunContext ctx = AgentRunContext.builder().room(room).modelEngine(modelEngine).insight(insight)
-					.userIdAndType(room.getUserIdAndType()).input(input).userText(userText).runId(runId)
-					.sandboxPolicy(sandboxPolicy).mediaInputPaths(mediaInputPaths).mediaUrls(mediaUrls)
-					.spawnDepth(resolveSpawnDepth()).resumeMode(resumeMode).agentTarget(target).agentConfig(agentConfig)
-					.build();
+					.userId(room.getUserId()).input(input).userText(userText).runId(runId).sandboxPolicy(sandboxPolicy)
+					.mediaInputPaths(mediaInputPaths).mediaUrls(mediaUrls).spawnDepth(resolveSpawnDepth())
+					.resumeMode(resumeMode).agentTarget(target).agentConfig(agentConfig).build();
 
 			// The harness the caller names, or SemossAgentHarness when none is named;
 			// an unknown name is refused
@@ -410,7 +400,7 @@ public final class AgentRunner {
 			// A root run that is not a resume asks for a room name on a thread of its
 			// own; the namer keeps a name the person set
 			if (!resumeMode && ctx.getSpawnDepth() == 0) {
-				AgentRoomNamer.nameRoomAsync(roomId, userText, modelId, room.getUserIdAndType(), insight,
+				AgentRoomNamer.nameRoomAsync(roomId, userText, modelId, room.getUserId(), insight,
 						agentRun == null ? null : agentRun.getAgentId());
 			}
 
@@ -674,21 +664,6 @@ public final class AgentRunner {
 		}
 		overlay.room.setOptionsMap(opts);
 		classLogger.debug("AgentRunner: workspace overlay restored");
-	}
-
-	/**
-	 * The agent a run in a room uses when its caller names none: the room's own,
-	 * or, in a Collaboration chat or routine without one, the Collaboration Agent.
-	 *
-	 * @param room the room
-	 * @return the agent's workspace id, or null when the run has no agent
-	 */
-	static String agentIdOf(Room room) {
-		String workspaceId = extractWorkspaceIdFromOptionField(room.getOptionsMap().get("workspace"));
-		if (workspaceId == null && CollaborationRunMode.of(room) != null) {
-			return Constants.AGENT_COLLABORATION;
-		}
-		return workspaceId;
 	}
 
 	/**

@@ -27,12 +27,12 @@
  *******************************************************************************/
 package prerna.logging;
 
-import java.util.Set;
+import org.openrdf.model.Statement;
+import org.openrdf.model.Value;
 
 /**
- * Masks Sesame types when audit logging. An engine from another jar can return
- * Sesame results through the proxied engine surface, so the types are known
- * here by name only.
+ * Masks legacy Sesame types when audit logging. ISesameRDFEngine exposes a
+ * RepositoryConnection and a ValueFactory on the proxied engine surface.
  *
  * Values and statements are exempt because their implementations hold only the
  * data.
@@ -41,37 +41,13 @@ public class LoggingOpenRdfTypeAdapterFactory extends AbstractLoggingRdfTypeAdap
 
 	private static final String OPENRDF_PACKAGE_PREFIX = "org.openrdf.";
 
-	/** The types that hold only data, so they are logged with their content. */
-	private static final Set<String> VALUE_TYPES = Set.of("org.openrdf.model.Value", "org.openrdf.model.Statement");
-
-	/**
-	 * Returns the start of the package names of Sesame.
-	 */
 	@Override
 	protected String getPackagePrefix() {
 		return OPENRDF_PACKAGE_PREFIX;
 	}
 
-	/**
-	 * Tells whether a type is a Sesame value or statement, or inherits from one.
-	 * The type is compared by name, because the Sesame classes are not available
-	 * here.
-	 */
 	@Override
 	protected boolean isValueType(Class<?> rawType) {
-		// Object and an interface have no parent class, so the search ends here
-		if (rawType == null) {
-			return false;
-		}
-		if (VALUE_TYPES.contains(rawType.getName())) {
-			return true;
-		}
-		// the value interface can come from a parent class or a parent interface
-		for (Class<?> parent : rawType.getInterfaces()) {
-			if (isValueType(parent)) {
-				return true;
-			}
-		}
-		return isValueType(rawType.getSuperclass());
+		return Value.class.isAssignableFrom(rawType) || Statement.class.isAssignableFrom(rawType);
 	}
 }

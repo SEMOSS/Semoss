@@ -1228,6 +1228,33 @@ public class GitRepoUtils {
 	}
 
 	/**
+	 * Appends an entry to the {@code .gitignore} in the given folder if it is not
+	 * already listed. Creates the file when missing. Failures are logged rather
+	 * than thrown.
+	 *
+	 * @param folder the repository folder holding the {@code .gitignore}
+	 * @param entry  the ignore pattern to ensure is present
+	 */
+	public static void ensureGitIgnoreEntry(String folder, String entry) {
+		java.nio.file.Path ignore = new File(folder, ".gitignore").toPath();
+		try {
+			java.util.List<String> lines = java.nio.file.Files.exists(ignore)
+					? java.nio.file.Files.readAllLines(ignore)
+					: new java.util.ArrayList<>();
+			for (String line : lines) {
+				if (line.trim().equals(entry)) {
+					return;
+				}
+			}
+			String prefix = !lines.isEmpty() && !lines.get(lines.size() - 1).isEmpty() ? System.lineSeparator() : "";
+			java.nio.file.Files.writeString(ignore, prefix + entry + System.lineSeparator(),
+					java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+		} catch (IOException e) {
+			classLogger.error("Failed to update gitignore in {}: {}", folder, e.getMessage(), e);
+		}
+	}
+
+	/**
 	 * Normalizes a git file pattern to be repo-relative with forward slashes, no
 	 * leading slash, and no repeated slashes.
 	 * 

@@ -36,7 +36,6 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -49,21 +48,23 @@ import javax.crypto.CipherOutputStream;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.eclipse.rdf4j.model.vocabulary.OWL;
-import org.eclipse.rdf4j.model.vocabulary.RDF;
-import org.eclipse.rdf4j.model.vocabulary.RDFS;
-import org.eclipse.rdf4j.repository.Repository;
-import org.eclipse.rdf4j.repository.RepositoryConnection;
-import org.eclipse.rdf4j.repository.sail.SailRepository;
-import org.eclipse.rdf4j.rio.RDFFormat;
-import org.eclipse.rdf4j.rio.rdfxml.RDFXMLWriter;
-import org.eclipse.rdf4j.sail.memory.MemoryStore;
+import org.openrdf.model.vocabulary.OWL;
+import org.openrdf.model.vocabulary.RDF;
+import org.openrdf.model.vocabulary.RDFS;
+import org.openrdf.repository.Repository;
+import org.openrdf.repository.RepositoryConnection;
+import org.openrdf.repository.RepositoryException;
+import org.openrdf.repository.sail.SailRepository;
+import org.openrdf.rio.RDFFormat;
+import org.openrdf.rio.RDFParseException;
+import org.openrdf.rio.rdfxml.RDFXMLWriter;
+import org.openrdf.sail.inferencer.fc.ForwardChainingRDFSInferencer;
+import org.openrdf.sail.memory.MemoryStore;
 
 import prerna.algorithm.api.SemossDataType;
 import prerna.engine.api.IHeadersDataRow;
 import prerna.engine.api.IRawSelectWrapper;
-import prerna.engine.impl.rdf.InMemoryRDF4JEngine;
-import prerna.engine.impl.rdf.LiteralTolerantRDFSInferencer;
+import prerna.engine.impl.rdf.InMemorySesameEngine;
 import prerna.masterdatabase.utility.MetamodelVertex;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.selectors.IQuerySelector.SELECTOR_TYPE;
@@ -71,123 +72,61 @@ import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.util.Constants;
 
-/**
- * Keeps the metadata of a frame: its tables, its columns, their data types,
- * where they came from and how the tables are joined. The facts are RDF triples
- * (subject, predicate, object) in a store in memory. The getters run SPARQL
- * queries on it.
- * <p>
- * These are the terms that the methods use:
- * <ul>
- * <li>A vertex is a table of the frame, or a type of node in a graph frame. Its
- * URI is {@code http://semoss.org/ontologies/Concept/TABLE}, and it is declared
- * as a {@code rdfs:subClassOf} the base concept.</li>
- * <li>A property is a column. Its URI is
- * {@code http://semoss.org/ontologies/Relation/Contains/TABLE__COLUMN}, and its
- * {@code rdf:type} is the base property. The base property is also the
- * predicate that links the vertex to its properties.</li>
- * <li>A header is a vertex or a property.</li>
- * <li>The unique name of a header is the last part of its URI: {@code TABLE}
- * for a vertex, and {@code TABLE__COLUMN}, with two underscores, for a
- * property.</li>
- * <li>The alias is the name that a header is shown with.</li>
- * <li>The source is the place that a header came from. It is stored as
- * {@code databaseId:::name}.</li>
- * <li>A relation is a join between two vertices. Its URI is
- * {@code http://semoss.org/ontologies/Relation/FROM:TO:JOIN_TYPE}. It is stored
- * as two triples: one declares the relation, and the other one uses it as the
- * predicate that links the two vertices.</li>
- * </ul>
- * <p>
- * A frame that is one flat table has a vertex for the table itself, which is
- * marked as a primary key. It connects the columns and holds no data, so the
- * methods that list columns leave it out.
- * <p>
- * A set method adds a fact and does not remove an existing one, so a header can
- * have several sources. Use the modify methods to replace a value.
- * <p>
- * The store also returns facts that it works out from the RDF Schema rules. For
- * example, the base concept is a subclass of itself, and two vertices that are
- * linked by a relation are also linked by the base relation. This is why
- * several queries filter out the base URIs. The {@code getValues} method of a
- * row gives only the last part of a URI, which is the unique name.
- */
 public class OwlTemporalEngineMeta {
 
 	private static final Logger classLogger = LogManager.getLogger(OwlTemporalEngineMeta.class);
 
-	/** Holds the triples in memory and runs the queries. */
-	private InMemoryRDF4JEngine myEng;
+	private InMemorySesameEngine myEng;
 
-	/** Base URI for reading a saved file. */
 	private static final String SEMOSS_BASE = "http://semoss.org/ontologies";
-	/** Base concept. The URI of a vertex starts with it. */
 	private static final String SEMOSS_CONCEPT_PREFIX = "http://semoss.org/ontologies/Concept";
-	/** Base property, and the predicate that links a vertex to a property. */
 	private static final String SEMOSS_PROPERTY_PREFIX = "http://semoss.org/ontologies/Relation/Contains";
-	/** Base relation. The URI of a relation starts with it. */
 	private static final String SEMOSS_RELATION_PREFIX = "http://semoss.org/ontologies/Relation";
 
-	/** True for a header that connects other headers and holds no data. */
+	// specific uri's for in memory databases
 	private static final String IS_PRIM_KEY_PRED = "http://semoss.org/ontologies/Relation/Contains/IsPrimKey";
-	/** Tells if the values of a header are derived from other data. */
 	private static final String IS_DERIVED_PRED = "http://semoss.org/ontologies/Relation/Contains/IsDerived";
-	/** The source of a header, as {@code databaseId:::name}. */
 	private static final String QUERY_STRUCT_PRED = "http://semoss.org/ontologies/Relation/Contains/QueryStructName";
-	/** The name that a header is shown with. */
 	private static final String ALIAS_PRED = "http://semoss.org/ontologies/Relation/Contains/Alias";
-	/** The order of the levels of a column, as one text. */
 	private static final String ORDERING_PRED = "http://semoss.org/ontologies/Relation/Contains/Ordering";
-	/** The additional data type of a header. */
 	private static final String ADDTL_DATATYPE_PRED = "http://semoss.org/ontologies/Relation/Contains/AddtlDataType";
 
-	/** True for a header that is defined by a stored selector. */
+	// if opaque selector, need to store it
 	private static final String QUERY_SELECTOR_COMPLEX_PRED = "http://semoss.org/ontologies/Relation/Contains/IsComplex";
-	/** The type of the stored selector. */
 	private static final String QUERY_SELECTOR_TYPE_PRED = "http://semoss.org/ontologies/Relation/Contains/QuerySelectorType";
-	/** The stored selector as JSON. */
 	private static final String QUERY_SELECTOR_AS_STRING_PRED = "http://semoss.org/ontologies/Relation/Contains/QuerySelector";
 
-	/** The type of the nodes in a graph frame that a vertex stands for. */
+	// specific for tinker
 	private static final String PHYSICAL_PRED = "http://semoss.org/ontologies/Relation/Contains/Physical";
 
-	// query column with the lower case alias that headers are sorted by
-	private static final String LOWER_ALIAS = "loweralias";
-
 	/**
-	 * Creates empty metadata with its own store in memory.
+	 * Constructor
 	 */
 	public OwlTemporalEngineMeta() {
 		// generate the in memory rc
 		RepositoryConnection rc = null;
 		try {
-			Repository myRepository = new SailRepository(new LiteralTolerantRDFSInferencer(new MemoryStore()));
-			myRepository.init();
+			Repository myRepository = new SailRepository(new ForwardChainingRDFSInferencer(new MemoryStore()));
+			myRepository.initialize();
 			rc = myRepository.getConnection();
 		} catch (RuntimeException e) {
+			classLogger.error("Failed to initialize in-memory OWL metadata repository", e);
+		} catch (RepositoryException e) {
 			classLogger.error("Failed to initialize in-memory OWL metadata repository", e);
 		}
 
 		// set the rc in the in-memory engine
-		this.myEng = new InMemoryRDF4JEngine();
+		this.myEng = new InMemorySesameEngine();
 		this.myEng.setRepositoryConnection(rc);
 		this.myEng.setEngineId(Constants.OWL_TEMPORAL_ENGINE_META);
 	}
 
-	/**
-	 * Loads the metadata from a file that {@link #save(String, Cipher)} wrote. An
-	 * error is logged and not thrown.
-	 *
-	 * @param filePath the path of the file
-	 * @param cipher   the cipher that decrypts the file, or null when it is not
-	 *                 encrypted
-	 */
 	public OwlTemporalEngineMeta(String filePath, Cipher cipher) {
 		// generate the in memory rc
 		RepositoryConnection rc = null;
 		try {
-			Repository myRepository = new SailRepository(new LiteralTolerantRDFSInferencer(new MemoryStore()));
-			myRepository.init();
+			Repository myRepository = new SailRepository(new ForwardChainingRDFSInferencer(new MemoryStore()));
+			myRepository.initialize();
 			rc = myRepository.getConnection();
 
 			File file = new File(filePath);
@@ -200,21 +139,22 @@ public class OwlTemporalEngineMeta {
 			} else {
 				rc.add(file, SEMOSS_BASE, RDFFormat.RDFXML);
 			}
-		} catch (RuntimeException | IOException e) {
+		} catch (RuntimeException e) {
+			classLogger.error("Failed to load OWL metadata from file {}", filePath, e);
+		} catch (RepositoryException e) {
+			classLogger.error("Failed to load OWL metadata from file {}", filePath, e);
+		} catch (RDFParseException e) {
+			classLogger.error("Failed to load OWL metadata from file {}", filePath, e);
+		} catch (IOException e) {
 			classLogger.error("Failed to load OWL metadata from file {}", filePath, e);
 		}
 
 		// set the rc in the in-memory engine
-		this.myEng = new InMemoryRDF4JEngine();
+		this.myEng = new InMemorySesameEngine();
 		this.myEng.setRepositoryConnection(rc);
 		this.myEng.setEngineId(Constants.OWL_TEMPORAL_ENGINE_META);
 	}
 
-	/**
-	 * Tells if the store is open.
-	 *
-	 * @return false after {@link #close()} was called
-	 */
 	public boolean isOpen() {
 		return this.myEng.isConnected();
 	}
@@ -228,11 +168,6 @@ public class OwlTemporalEngineMeta {
 	 * METHODS PERTAINING TO A VERTEX
 	 */
 
-	/**
-	 * Adds a table to the frame.
-	 *
-	 * @param vertexName the unique name of the table
-	 */
 	public void addVertex(String vertexName) {
 		String sub = "";
 		String pred = "";
@@ -248,17 +183,12 @@ public class OwlTemporalEngineMeta {
 		// setAliasToVertex(vertexName, vertexName);
 	}
 
-	/**
-	 * Sets the data type of a table.
-	 *
-	 * @param vertexName the unique name of the table
-	 * @param dataType   the name of the data type, or null to use {@code STRING}
-	 */
 	public void setDataTypeToVertex(String vertexName, String dataType) {
 		String sub = "";
 		String pred = "";
 		String obj = "";
 
+		// store the unique name as a concept
 		sub = SEMOSS_CONCEPT_PREFIX + "/" + vertexName;
 		pred = OWL.DATATYPEPROPERTY.toString();
 		obj = dataType;
@@ -271,87 +201,60 @@ public class OwlTemporalEngineMeta {
 		this.myEng.addStatement(new Object[] { sub, pred, obj, false });
 	}
 
-	/**
-	 * Sets the additional data type of a table.
-	 *
-	 * @param vertexName   the unique name of the table
-	 * @param adtlDataType the additional data type
-	 */
 	public void setAddtlDataTypeToVertex(String vertexName, String adtlDataType) {
 		String sub = "";
 		String pred = "";
 		String obj = "";
 
+		// store the unique name as a concept
 		sub = SEMOSS_CONCEPT_PREFIX + "/" + vertexName;
 		pred = ADDTL_DATATYPE_PRED;
 		obj = adtlDataType;
 		this.myEng.addStatement(new Object[] { sub, pred, obj, false });
 	}
 
-	/**
-	 * Sets whether a table only connects other headers. Such a table is left out
-	 * when columns are listed.
-	 *
-	 * @param vertexName the unique name of the table
-	 * @param isPrimKey  true when the table holds no data of its own
-	 */
 	public void setPrimKeyToVertex(String vertexName, boolean isPrimKey) {
 		String sub = "";
 		String pred = "";
 		boolean obj = false;
 
+		// store the unique name as a concept
 		sub = SEMOSS_CONCEPT_PREFIX + "/" + vertexName;
 		pred = IS_PRIM_KEY_PRED;
 		obj = isPrimKey;
 		this.myEng.addStatement(new Object[] { sub, pred, obj, false });
 	}
 
-	/**
-	 * Sets whether the values of a table are derived from other data.
-	 *
-	 * @param vertexName the unique name of the table
-	 * @param isDerived  true when the values are derived
-	 */
 	public void setDerivedToVertex(String vertexName, boolean isDerived) {
 		String sub = "";
 		String pred = "";
 		boolean obj = false;
 
+		// store the unique name as a concept
 		sub = SEMOSS_CONCEPT_PREFIX + "/" + vertexName;
 		pred = IS_DERIVED_PRED;
 		obj = isDerived;
 		this.myEng.addStatement(new Object[] { sub, pred, obj, false });
 	}
 
-	/**
-	 * Adds a source to a table.
-	 *
-	 * @param vertexName the unique name of the table
-	 * @param engineName the id of the database that the values came from
-	 * @param qsName     the name of the values in that database
-	 */
 	public void setQueryStructNameToVertex(String vertexName, String engineName, String qsName) {
 		String sub = "";
 		String pred = "";
 		String obj = "";
 
+		// store the unique name as a concept
 		sub = SEMOSS_CONCEPT_PREFIX + "/" + vertexName;
 		pred = QUERY_STRUCT_PRED;
 		obj = engineName + ":::" + qsName;
 		this.myEng.addStatement(new Object[] { sub, pred, obj, false });
 	}
 
-	/**
-	 * Sets the name that a table is shown with.
-	 *
-	 * @param vertexName the unique name of the table
-	 * @param alias      the name to show
-	 */
 	public void setAliasToVertex(String vertexName, String alias) {
 		String sub = "";
 		String pred = "";
 		String obj = "";
 
+		// store the unique name as a concept
 		sub = SEMOSS_CONCEPT_PREFIX + "/" + vertexName;
 		pred = ALIAS_PRED;
 		obj = alias;
@@ -359,19 +262,18 @@ public class OwlTemporalEngineMeta {
 	}
 
 	/**
-	 * Sets the type of the nodes that a vertex of a graph frame stands for. This is
-	 * needed when a type is joined to itself. The metadata then has a second vertex
-	 * such as {@code System_2}, but the nodes in the graph have the type
-	 * {@code System}.
-	 *
-	 * @param vertexName the unique name of the vertex
-	 * @param physical   the type of the nodes in the graph
+	 * Currently, this is only used by tinker when on the meta we create a System_2
+	 * node but the actual tinker vertices are type System
+	 * 
+	 * @param vertexName
+	 * @param physical
 	 */
 	public void setPhysicalNameToVertex(String vertexName, String physical) {
 		String sub = "";
 		String pred = "";
 		String obj = "";
 
+		// store the unique name as a concept
 		sub = SEMOSS_CONCEPT_PREFIX + "/" + vertexName;
 		pred = PHYSICAL_PRED;
 		obj = physical;
@@ -383,138 +285,96 @@ public class OwlTemporalEngineMeta {
 	 * work since we need to construct the selector type to get the syntax
 	 */
 
-	/**
-	 * Sets whether a table is defined by a stored selector and not by the name of a
-	 * column.
-	 *
-	 * @param vertexName the unique name of the table
-	 * @param isComplex  true when there is a stored selector
-	 */
 	public void setSelectorComplexToVertex(String vertexName, boolean isComplex) {
 		String sub = "";
 		String pred = "";
 		boolean obj = false;
 
+		// store the unique name as a concept
 		sub = SEMOSS_CONCEPT_PREFIX + "/" + vertexName;
 		pred = QUERY_SELECTOR_COMPLEX_PRED;
 		obj = isComplex;
 		this.myEng.addStatement(new Object[] { sub, pred, obj, false });
 	}
 
-	/**
-	 * Sets the type of the stored selector of a table.
-	 *
-	 * @param vertexName   the unique name of the table
-	 * @param selectorType the type of the selector
-	 */
 	public void setSelectorTypeToVertex(String vertexName, SELECTOR_TYPE selectorType) {
 		String sub = "";
 		String pred = "";
 		String obj = "";
 
+		// store the unique name as a concept
 		sub = SEMOSS_CONCEPT_PREFIX + "/" + vertexName;
 		pred = QUERY_SELECTOR_TYPE_PRED;
 		obj = selectorType.toString();
 		this.myEng.addStatement(new Object[] { sub, pred, obj, false });
 	}
 
-	/**
-	 * Sets the type of the stored selector of a table.
-	 *
-	 * @param vertexName   the unique name of the table
-	 * @param selectorType the name of a {@link SELECTOR_TYPE}
-	 */
 	public void setSelectorTypeToVertex(String vertexName, String selectorType) {
 		String sub = "";
 		String pred = "";
 		String obj = "";
 
+		// store the unique name as a concept
 		sub = SEMOSS_CONCEPT_PREFIX + "/" + vertexName;
 		pred = QUERY_SELECTOR_TYPE_PRED;
 		obj = selectorType;
 		this.myEng.addStatement(new Object[] { sub, pred, obj, false });
 	}
 
-	/**
-	 * Stores the selector that defines a table.
-	 *
-	 * @param vertexName         the unique name of the table
-	 * @param jsonSelectorObject the selector as JSON
-	 */
 	public void setSelectorObjectToVertex(String vertexName, String jsonSelectorObject) {
 		String sub = "";
 		String pred = "";
 		String obj = "";
 
+		// store the unique name as a concept
 		sub = SEMOSS_CONCEPT_PREFIX + "/" + vertexName;
 		pred = QUERY_SELECTOR_AS_STRING_PRED;
 		obj = jsonSelectorObject;
 		this.myEng.addStatement(new Object[] { sub, pred, obj, false });
 	}
 
-	/**
-	 * Sets whether a column is defined by a stored selector and not by the name of
-	 * a column.
-	 *
-	 * @param vertexName the unique name of the column
-	 * @param isComplex  true when there is a stored selector
-	 */
 	public void setSelectorComplexToProperty(String vertexName, boolean isComplex) {
 		String sub = "";
 		String pred = "";
 		boolean obj = false;
 
+		// store the unique name as a concept
 		sub = SEMOSS_PROPERTY_PREFIX + "/" + vertexName;
 		pred = QUERY_SELECTOR_COMPLEX_PRED;
 		obj = isComplex;
 		this.myEng.addStatement(new Object[] { sub, pred, obj, false });
 	}
 
-	/**
-	 * Sets the type of the stored selector of a column.
-	 *
-	 * @param vertexName   the unique name of the column
-	 * @param selectorType the type of the selector
-	 */
 	public void setSelectorTypeToProperty(String vertexName, SELECTOR_TYPE selectorType) {
 		String sub = "";
 		String pred = "";
 		String obj = "";
 
+		// store the unique name as a concept
 		sub = SEMOSS_PROPERTY_PREFIX + "/" + vertexName;
 		pred = QUERY_SELECTOR_TYPE_PRED;
 		obj = selectorType.toString();
 		this.myEng.addStatement(new Object[] { sub, pred, obj, false });
 	}
 
-	/**
-	 * Sets the type of the stored selector of a column.
-	 *
-	 * @param vertexName   the unique name of the column
-	 * @param selectorType the name of a {@link SELECTOR_TYPE}
-	 */
 	public void setSelectorTypeToProperty(String vertexName, String selectorType) {
 		String sub = "";
 		String pred = "";
 		String obj = "";
 
+		// store the unique name as a concept
 		sub = SEMOSS_PROPERTY_PREFIX + "/" + vertexName;
 		pred = QUERY_SELECTOR_TYPE_PRED;
 		obj = selectorType;
 		this.myEng.addStatement(new Object[] { sub, pred, obj, false });
 	}
 
-	/**
-	 * Stores the selector that defines a column.
-	 *
-	 * @param vertexName         the unique name of the column
-	 * @param jsonSelectorObject the selector as JSON
-	 */
 	public void setSelectorObjectToProperty(String vertexName, String jsonSelectorObject) {
 		String sub = "";
 		String pred = "";
 		String obj = "";
 
+		// store the unique name as a concept
 		sub = SEMOSS_PROPERTY_PREFIX + "/" + vertexName;
 		pred = QUERY_SELECTOR_AS_STRING_PRED;
 		obj = jsonSelectorObject;
@@ -530,41 +390,30 @@ public class OwlTemporalEngineMeta {
 	 * METHODS PERTAINING TO A PROPERTY
 	 */
 
-	/**
-	 * Adds a column to a table.
-	 *
-	 * @param vertexName   the unique name of the table
-	 * @param propertyName the unique name of the column, {@code TABLE__COLUMN}
-	 */
 	public void addProperty(String vertexName, String propertyName) {
 		String sub = "";
 		String pred = "";
 		String obj = "";
 
-		// declare the column as a property
+		// store the property as a property
 		sub = SEMOSS_PROPERTY_PREFIX + "/" + propertyName;
 		pred = RDF.TYPE.toString();
 		obj = SEMOSS_PROPERTY_PREFIX;
 		this.myEng.addStatement(new Object[] { sub, pred, obj, true });
 
-		// link the table to the column
+		// store the property for the provided concept
 		sub = SEMOSS_CONCEPT_PREFIX + "/" + vertexName;
 		pred = SEMOSS_PROPERTY_PREFIX;
 		obj = SEMOSS_PROPERTY_PREFIX + "/" + propertyName;
 		this.myEng.addStatement(new Object[] { sub, pred, obj, true });
 	}
 
-	/**
-	 * Sets the data type of a column.
-	 *
-	 * @param propertyName the unique name of the column
-	 * @param dataType     the name of the data type, or null to use {@code STRING}
-	 */
 	public void setDataTypeToProperty(String propertyName, String dataType) {
 		String sub = "";
 		String pred = "";
 		String obj = "";
 
+		// store the unique name as a concept
 		sub = SEMOSS_PROPERTY_PREFIX + "/" + propertyName;
 		pred = OWL.DATATYPEPROPERTY.toString();
 		obj = dataType;
@@ -577,122 +426,84 @@ public class OwlTemporalEngineMeta {
 		this.myEng.addStatement(new Object[] { sub, pred, obj, false });
 	}
 
-	/**
-	 * Sets the additional data type of a column.
-	 *
-	 * @param propertyName the unique name of the column
-	 * @param adtlDataType the additional data type
-	 */
 	public void setAddtlDataTypeToProperty(String propertyName, String adtlDataType) {
 		String sub = "";
 		String pred = "";
 		String obj = "";
 
+		// store the unique name as a concept
 		sub = SEMOSS_PROPERTY_PREFIX + "/" + propertyName;
 		pred = ADDTL_DATATYPE_PRED;
 		obj = adtlDataType;
 		this.myEng.addStatement(new Object[] { sub, pred, obj, false });
 	}
 
-	/**
-	 * Sets whether a column only connects other headers. Such a column is left out
-	 * when columns are listed.
-	 *
-	 * @param propertyName the unique name of the column
-	 * @param isPrimKey    true when the column holds no data of its own
-	 */
 	public void setPrimKeyToProperty(String propertyName, boolean isPrimKey) {
 		String sub = "";
 		String pred = "";
 		boolean obj = false;
 
+		// store the unique name as a concept
 		sub = SEMOSS_PROPERTY_PREFIX + "/" + propertyName;
 		pred = IS_PRIM_KEY_PRED;
 		obj = isPrimKey;
 		this.myEng.addStatement(new Object[] { sub, pred, obj, false });
 	}
 
-	/**
-	 * Sets whether the values of a column are derived from other data.
-	 *
-	 * @param propertyName the unique name of the column
-	 * @param isDerived    true when the values are derived
-	 */
 	public void setDerivedToProperty(String propertyName, boolean isDerived) {
 		String sub = "";
 		String pred = "";
 		boolean obj = false;
 
+		// store the unique name as a concept
 		sub = SEMOSS_PROPERTY_PREFIX + "/" + propertyName;
 		pred = IS_DERIVED_PRED;
 		obj = isDerived;
 		this.myEng.addStatement(new Object[] { sub, pred, obj, false });
 	}
 
-	/**
-	 * Adds a source to a column.
-	 *
-	 * @param oropertyName the unique name of the column
-	 * @param engineName   the id of the database that the values came from
-	 * @param qsName       the name of the values in that database
-	 */
 	public void setQueryStructNameToProperty(String oropertyName, String engineName, String qsName) {
 		String sub = "";
 		String pred = "";
 		String obj = "";
 
+		// store the unique name as a concept
 		sub = SEMOSS_PROPERTY_PREFIX + "/" + oropertyName;
 		pred = QUERY_STRUCT_PRED;
 		obj = engineName + ":::" + qsName;
 		this.myEng.addStatement(new Object[] { sub, pred, obj, false });
 	}
 
-	/**
-	 * Adds a source that is already in its stored form to a column.
-	 *
-	 * @param oropertyName       the unique name of the column
-	 * @param concatenatedQsInfo the source as {@code databaseId:::name}
-	 */
 	public void setFullQueryStructNameToProperty(String oropertyName, String concatenatedQsInfo) {
 		String sub = "";
 		String pred = "";
 		String obj = "";
 
+		// store the unique name as a concept
 		sub = SEMOSS_PROPERTY_PREFIX + "/" + oropertyName;
 		pred = QUERY_STRUCT_PRED;
 		obj = concatenatedQsInfo;
 		this.myEng.addStatement(new Object[] { sub, pred, obj, false });
 	}
 
-	/**
-	 * Sets the name that a column is shown with.
-	 *
-	 * @param propertyName the unique name of the column
-	 * @param alias        the name to show
-	 */
 	public void setAliasToProperty(String propertyName, String alias) {
 		String sub = "";
 		String pred = "";
 		String obj = "";
 
+		// store the unique name as a concept
 		sub = SEMOSS_PROPERTY_PREFIX + "/" + propertyName;
 		pred = ALIAS_PRED;
 		obj = alias;
 		this.myEng.addStatement(new Object[] { sub, pred, obj, false });
 	}
 
-	/**
-	 * Stores the order of the levels of a column, for a column whose values are a
-	 * fixed list of levels.
-	 *
-	 * @param propertyName  the unique name of the column
-	 * @param orderedLevels the levels in their order, as one text
-	 */
 	public void setOrderingToProperty(String propertyName, String orderedLevels) {
 		String sub = "";
 		String pred = "";
 		String obj = "";
 
+		// store the unique name as a concept
 		sub = SEMOSS_PROPERTY_PREFIX + "/" + propertyName;
 		pred = ORDERING_PRED;
 		obj = orderedLevels;
@@ -708,13 +519,6 @@ public class OwlTemporalEngineMeta {
 	 * METHODS PERTAINING TO ADDING RELATIONSHIPS
 	 */
 
-	/**
-	 * Adds a join between two tables.
-	 *
-	 * @param fromUniqueName the unique name of the table where the join starts
-	 * @param toUniqueName   the unique name of the table where the join ends
-	 * @param relType        the type of the join, such as {@code inner.join}
-	 */
 	public void addRelationship(String fromUniqueName, String toUniqueName, String relType) {
 		String sub = "";
 		String pred = "";
@@ -739,16 +543,13 @@ public class OwlTemporalEngineMeta {
 	/////////////////////////////////////////////////////////////////////
 
 	/**
-	 * Lists the ids of the databases that the columns of this frame came from.
-	 *
-	 * @return the ids of the databases
+	 * Get the list of database ids used in this frame
+	 * 
+	 * @return
 	 */
 	public Set<String> getDatabaseIds() {
 		Set<String> eIds = new HashSet<>();
 
-		// The first part of the union reads the tables and the second part reads the
-		// columns. A header must have an alias and a source. MINUS takes out the
-		// headers that are marked with false as a primary key.
 		// @formatter:off
 		String query = "select distinct ?qs " + "where {"
 				+ "{"
@@ -773,7 +574,6 @@ public class OwlTemporalEngineMeta {
 				Object[] values = it.next().getValues();
 				String qsString = values[0].toString();
 
-				// a source is stored as databaseId:::name
 				String[] split = qsString.split(":::");
 
 				String eId = split[0];
@@ -787,19 +587,13 @@ public class OwlTemporalEngineMeta {
 	}
 
 	/**
-	 * Reads the sources of all tables and columns that have an alias.
-	 *
-	 * @return the unique name of each header with the list of its sources. A source
-	 *         is an array with the id of the database and the name in that
-	 *         database. A header without a source has one array that holds only its
-	 *         alias.
+	 * Get the database information for all columns in a frame
+	 * 
+	 * @return
 	 */
 	public Map<String, List<String[]>> getDatabaseInformation() {
 		Map<String, List<String[]>> ret = new HashMap<String, List<String[]>>();
 
-		// Reads the tables and then the columns, see getDatabaseIds. The source is
-		// optional here, and coalesce returns the text 'unknown' for a header that has
-		// none.
 		// @formatter:off
 		String query = "select distinct "
 				+ "?header "
@@ -830,7 +624,6 @@ public class OwlTemporalEngineMeta {
 				String alias = values[1].toString();
 				String qsString = values[2].toString();
 
-				// a source is stored as databaseId:::name
 				String[] split = null;
 				if (qsString.equals("unknown")) {
 					split = new String[] { alias };
@@ -855,17 +648,7 @@ public class OwlTemporalEngineMeta {
 		return ret;
 	}
 
-	/**
-	 * Reads the sources of one table or column.
-	 *
-	 * @param uniqueName the unique name of the table or column
-	 * @return an array for each source, with the id of the database and the name in
-	 *         that database. A header without a source has one array that holds
-	 *         only the text {@code unknown}.
-	 */
 	public List<String[]> getDatabaseInformation(String uniqueName) {
-		// The name can be a table or a column, so the query tries both URIs. At most
-		// one of them is declared in the frame.
 		// @formatter:off
 		String query = "select distinct "
 				+ "?header "
@@ -902,13 +685,13 @@ public class OwlTemporalEngineMeta {
 	}
 
 	/**
-	 * Tells if the frame has a table or column with a unique name.
-	 *
-	 * @param uniqueName the unique name to look for
-	 * @return true when the name exists in the frame
+	 * Need to validate if a unique name for a table or property is valid Return of
+	 * true means it is valid Return of false means it is not valid
+	 * 
+	 * @param uniqueName
+	 * @return
 	 */
 	public boolean validateUniqueName(String uniqueName) {
-		// the name can be a table or a column, so the query tries both URIs
 		// @formatter:off
 		String query = "select distinct ?header " + "where {"
 				+ "{"
@@ -932,13 +715,6 @@ public class OwlTemporalEngineMeta {
 		return exists;
 	}
 
-	/**
-	 * Lists the unique names of all tables and columns. The list also has the name
-	 * of the base concept, {@code Concept}, because the store works out that it is
-	 * a subclass of itself.
-	 *
-	 * @return the unique names
-	 */
 	public List<String> getUniqueNames() {
 		// @formatter:off
 		String query = "select distinct ?header where {"
@@ -965,13 +741,6 @@ public class OwlTemporalEngineMeta {
 		return uNames;
 	}
 
-	/**
-	 * Finds the unique name of the table or column that has an alias.
-	 *
-	 * @param alias the alias to look for
-	 * @return the unique name, or null when no header has this alias. When several
-	 *         headers have it, the first one that the query finds is returned.
-	 */
 	public String getUniqueNameFromAlias(String alias) {
 		// @formatter:off
 		String query = "select distinct ?header where {"
@@ -999,12 +768,6 @@ public class OwlTemporalEngineMeta {
 		return uniqueName;
 	}
 
-	/**
-	 * Reads the unique name and the alias of the first header that the query finds.
-	 *
-	 * @return a map with the unique name and the alias of that header, or an empty
-	 *         map when no header has an alias
-	 */
 	public Map<String, String> getUniqueNameToAlias() {
 		// @formatter:off
 		String query = "select distinct ?header ?alias where {"
@@ -1033,14 +796,7 @@ public class OwlTemporalEngineMeta {
 		return retMap;
 	}
 
-	/**
-	 * Reads the alias of a table or column.
-	 *
-	 * @param uniqueName the unique name of the table or column
-	 * @return the alias, or null when it has none
-	 */
 	public String getAliasFromUniqueName(String uniqueName) {
-		// the name can be a table or a column, so the query tries both URIs
 		// @formatter:off
 		String query = "select distinct ?header ?alias where {"
 				+ "{"
@@ -1070,17 +826,7 @@ public class OwlTemporalEngineMeta {
 		return alias;
 	}
 
-	/**
-	 * Reads the stored selector that defines a table or column.
-	 *
-	 * @param uniqueName the unique name of the table or column
-	 * @return an array with the unique name, the type of the selector and the
-	 *         selector as JSON, or null when the header is not defined by a stored
-	 *         selector
-	 */
 	public Object[] getComplexSelector(String uniqueName) {
-		// "true"^^xsd:boolean is the boolean value true, which is how
-		// setSelectorComplexToVertex and setSelectorComplexToProperty store it
 		// @formatter:off
 		String query = "select distinct "
 				+ "?header "
@@ -1113,47 +859,16 @@ public class OwlTemporalEngineMeta {
 		return complexSelector;
 	}
 
-	/**
-	 * Get the rows of a header query sorted by the lower case alias it returns.
-	 * Headers without one come first, and headers that sort the same keep the order
-	 * they were added to the frame.
-	 * 
-	 * @param query The query, which returns the column named in LOWER_ALIAS
-	 * @return The sorted rows
-	 * @throws Exception If the query fails
-	 */
-	private List<IHeadersDataRow> getRowsSortedByAlias(String query) throws Exception {
-		List<IHeadersDataRow> rows = new ArrayList<>();
-		int aliasIndex;
-		try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.myEng, query)) {
-			aliasIndex = List.of(it.getHeaders()).indexOf(LOWER_ALIAS);
-			while (it.hasNext()) {
-				rows.add(it.next());
-			}
-		}
-
-		// The sort is done here since the order SPARQL gives to rows with equal
-		// values is up to the RDF library
-		rows.sort(Comparator.comparing(row -> (String) row.getValues()[aliasIndex],
-				Comparator.nullsFirst(Comparator.naturalOrder())));
-		return rows;
-	}
-
-	/**
-	 * Lists the unique names of the headers that are not marked as a primary key,
-	 * sorted by alias. The case of the letters does not matter for the order.
-	 *
-	 * @return the sorted unique names
+	/*
+	 * Flush out the data from the OWL to a POJO This is the return we want from the
+	 * FE so we know Table and Column
 	 */
 	public List<String> getFrameSelectors() {
-		// lcase works on text and gives no value for the URI in ?header, so a header
-		// without an alias has an empty sort value and comes first. The filter takes
-		// out the base concept and the base property.
 		// @formatter:off
 		String query = "select distinct "
 				+ "?header "
 				+ "(coalesce(?prim, 'false') as ?isPrim) "
-				+ "(coalesce(lcase(?alias), lcase(?header)) as ?" + LOWER_ALIAS + ") "
+				+ "(coalesce(lcase(?alias), lcase(?header)) as ?loweralias) "
 				+ "where {"
 				+ "{"
 				+ "{?header <" + RDFS.SUBCLASSOF + "> <" + SEMOSS_CONCEPT_PREFIX + ">}"
@@ -1167,15 +882,13 @@ public class OwlTemporalEngineMeta {
 				+ "optional{?header <" + ALIAS_PRED + "> ?alias}"
 				+ "}"
 				+ "filter(?header != <" + SEMOSS_CONCEPT_PREFIX + "> && " + "?header != <" + SEMOSS_PROPERTY_PREFIX + ">)"
-				+ "}";
+				+ "} order by ?loweralias";
 		// @formatter:on
 
 		List<String> headers = new ArrayList<>();
-		try {
-			for (IHeadersDataRow dataRow : getRowsSortedByAlias(query)) {
-				Object[] row = dataRow.getValues();
-				// Only a header without a primary key flag has the text 'false' here, because
-				// the flag is stored as a boolean.
+		try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.myEng, query)) {
+			while (it.hasNext()) {
+				Object[] row = it.next().getValues();
 				if (row[1].equals("false")) {
 					headers.add(row[0].toString());
 				}
@@ -1188,19 +901,16 @@ public class OwlTemporalEngineMeta {
 	}
 
 	/**
-	 * Lists the names that the headers are shown with, in the same order as
-	 * {@link #getFrameSelectors()}. A header without an alias is shown with its
-	 * unique name. Headers that are marked as a primary key are left out.
-	 *
-	 * @return the sorted names
+	 * This returns the list of unique names
+	 * 
+	 * @return
 	 */
 	public List<String> getOrderedAliasOrUniqueNames() {
-		// the sort value and the filter work as in getFrameSelectors
 		// @formatter:off
 		String query = "select distinct "
 				+ "(coalesce(?alias, ?header) as ?frameName) "
 				+ "(coalesce(?prim, 'false') as ?isPrim) "
-				+ "(coalesce(lcase(?alias), lcase(?header)) as ?" + LOWER_ALIAS + ") "
+				+ "(coalesce(lcase(?alias), lcase(?header)) as ?loweralias) "
 				+ "where {"
 				+ "{"
 				+ "{?header <" + RDFS.SUBCLASSOF + "> <" + SEMOSS_CONCEPT_PREFIX + ">}"
@@ -1214,13 +924,13 @@ public class OwlTemporalEngineMeta {
 				+ "optional{?header <" + ALIAS_PRED + "> ?alias}"
 				+ "}"
 				+ "filter(?header != <" + SEMOSS_CONCEPT_PREFIX + "> && " + "?header != <" + SEMOSS_PROPERTY_PREFIX + ">)"
-				+ "}";
+				+ "} order by ?loweralias";
 		// @formatter:on
 
 		List<String> headers = new ArrayList<>();
-		try {
-			for (IHeadersDataRow dataRow : getRowsSortedByAlias(query)) {
-				Object[] row = dataRow.getValues();
+		try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.myEng, query)) {
+			while (it.hasNext()) {
+				Object[] row = it.next().getValues();
 				if (row[1].equals("false")) {
 					headers.add(row[0].toString());
 				}
@@ -1233,11 +943,10 @@ public class OwlTemporalEngineMeta {
 	}
 
 	/**
-	 * Reads the type of the nodes in the graph that a vertex stands for, see
-	 * {@link #setPhysicalNameToVertex(String, String)}.
-	 *
-	 * @param uniqueName the unique name of the vertex
-	 * @return the type of the nodes, or the given name when none is stored
+	 * Get the physical name for a unique name
+	 * 
+	 * @param uniqueName
+	 * @return
 	 */
 	public String getPhysicalName(String uniqueName) {
 		// @formatter:off
@@ -1264,16 +973,10 @@ public class OwlTemporalEngineMeta {
 		return physicalName;
 	}
 
-	/**
-	 * Lists the joins between the tables.
-	 *
-	 * @return an array for each join, with the unique name of the start table, the
-	 *         unique name of the end table and the type of the join
+	/*
+	 * Flush out the relationships from the OWL to a POJO
 	 */
 	public List<String[]> getAllRelationships() {
-		// Both ends must be a table, and ?rel must be declared as a relation. The
-		// filter takes out the base relation, which the store works out for each pair
-		// of joined tables.
 		// @formatter:off
 		String query = "select ?fromNode ?toNode ?rel where {"
 				+ "{?fromNode <" + RDFS.SUBCLASSOF + "> <" + SEMOSS_CONCEPT_PREFIX + ">}"
@@ -1289,8 +992,6 @@ public class OwlTemporalEngineMeta {
 		try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.myEng, query)) {
 			while (it.hasNext()) {
 				Object[] row = it.next().getValues();
-				// the name of the relation is FROM:TO:JOIN_TYPE, so the third part is the type
-				// of the join
 				relationships
 						.add(new String[] { row[0].toString(), row[1].toString(), row[2].toString().split(":")[2] });
 			}
@@ -1302,14 +1003,13 @@ public class OwlTemporalEngineMeta {
 	}
 
 	/**
-	 * Lists the joins that end at a table.
-	 *
-	 * @param node the unique name of the table
-	 * @return an array for each join, with the unique name of the start table, the
-	 *         unique name of the end table and the type of the join
+	 * Get all upstream relationships to the node This means the input node is the
+	 * target
+	 * 
+	 * @param node
+	 * @return
 	 */
 	public List<String[]> getUpstreamRelationships(String node) {
-		// the same query as in getAllRelationships, with a fixed end table
 		// @formatter:off
 		String query = "select ?fromNode ?toNode ?rel where {"
 				+ "bind(<" + SEMOSS_CONCEPT_PREFIX + "/" + node + "> as ?toNode)"
@@ -1337,14 +1037,13 @@ public class OwlTemporalEngineMeta {
 	}
 
 	/**
-	 * Lists the joins that start at a table.
-	 *
-	 * @param node the unique name of the table
-	 * @return an array for each join, with the unique name of the start table, the
-	 *         unique name of the end table and the type of the join
+	 * Get all downstream relationships to the node This means the input node is the
+	 * source
+	 * 
+	 * @param node
+	 * @return
 	 */
 	public List<String[]> getDownstreamRelationships(String node) {
-		// the same query as in getAllRelationships, with a fixed start table
 		// @formatter:off
 		String query = "select ?fromNode ?toNode ?rel where {"
 				+ "bind(<" + SEMOSS_CONCEPT_PREFIX + "/" + node + "> as ?fromNode)"
@@ -1371,11 +1070,6 @@ public class OwlTemporalEngineMeta {
 		return relationships;
 	}
 
-	/**
-	 * Reads the data types of all tables and columns that have one.
-	 *
-	 * @return unique name to data type
-	 */
 	public Map<String, SemossDataType> getHeaderToTypeMap() {
 		// @formatter:off
 		String query = "select distinct ?header ?datatype where {"
@@ -1405,11 +1099,6 @@ public class OwlTemporalEngineMeta {
 		return returnMap;
 	}
 
-	/**
-	 * Reads the additional data types of all tables and columns that have one.
-	 *
-	 * @return unique name to additional data type
-	 */
 	public Map<String, String> getHeaderToAdtlTypeMap() {
 		// @formatter:off
 		String query = "select distinct ?header ?adtlDataType where {"
@@ -1439,31 +1128,14 @@ public class OwlTemporalEngineMeta {
 		return returnMap;
 	}
 
-	/**
-	 * Reads the data type of a table or column.
-	 *
-	 * @param uniqueName the unique name of the table or column
-	 * @return the data type, or null when none is stored
-	 */
 	public SemossDataType getHeaderTypeAsEnum(String uniqueName) {
 		String parent = null;
-		// a name with two underscores is a column, and the part before them is its
-		// table
 		if (uniqueName.contains("__")) {
 			parent = uniqueName.split("__")[0];
 		}
 		return getHeaderTypeAsEnum(uniqueName, parent);
 	}
 
-	/**
-	 * Reads the data type of a table or column.
-	 *
-	 * @param uniqueName       the unique name of the table or column
-	 * @param parentUniqueName the unique name of the table of the column, or null
-	 *                         or empty when the name is a table. It only decides
-	 *                         which of the two is read.
-	 * @return the data type, or null when none is stored
-	 */
 	private SemossDataType getHeaderTypeAsEnum(String uniqueName, String parentUniqueName) {
 		String query = null;
 		if (parentUniqueName == null || parentUniqueName.isEmpty()) {
@@ -1505,31 +1177,14 @@ public class OwlTemporalEngineMeta {
 		return dataType;
 	}
 
-	/**
-	 * Reads the data type of a table or column as text.
-	 *
-	 * @param uniqueName the unique name of the table or column
-	 * @return the name of the data type, or null when none is stored
-	 */
 	public String getHeaderTypeAsString(String uniqueName) {
 		String parent = null;
-		// a name with two underscores is a column, and the part before them is its
-		// table
 		if (uniqueName.contains("__")) {
 			parent = uniqueName.split("__")[0];
 		}
 		return getHeaderTypeAsString(uniqueName, parent);
 	}
 
-	/**
-	 * Reads the data type of a table or column as text.
-	 *
-	 * @param uniqueName       the unique name of the table or column
-	 * @param parentUniqueName the unique name of the table of the column, or null
-	 *                         or empty when the name is a table. It only decides
-	 *                         which of the two is read.
-	 * @return the name of the data type, or null when none is stored
-	 */
 	public String getHeaderTypeAsString(String uniqueName, String parentUniqueName) {
 		String query = null;
 		if (parentUniqueName == null || parentUniqueName.isEmpty()) {
@@ -1571,31 +1226,14 @@ public class OwlTemporalEngineMeta {
 		return dataType;
 	}
 
-	/**
-	 * Reads the additional data type of a table or column.
-	 *
-	 * @param uniqueName the unique name of the table or column
-	 * @return the additional data type, or null when none is stored
-	 */
 	public String getHeaderAdtlType(String uniqueName) {
 		String parent = null;
-		// a name with two underscores is a column, and the part before them is its
-		// table
 		if (uniqueName.contains("__")) {
 			parent = uniqueName.split("__")[0];
 		}
 		return getHeaderAdtlType(uniqueName, parent);
 	}
 
-	/**
-	 * Reads the additional data type of a table or column.
-	 *
-	 * @param uniqueName       the unique name of the table or column
-	 * @param parentUniqueName the unique name of the table of the column, or null
-	 *                         or empty when the name is a table. It only decides
-	 *                         which of the two is read.
-	 * @return the additional data type, or null when none is stored
-	 */
 	public String getHeaderAdtlType(String uniqueName, String parentUniqueName) {
 		String query = null;
 		if (parentUniqueName == null || parentUniqueName.isEmpty()) {
@@ -1635,10 +1273,9 @@ public class OwlTemporalEngineMeta {
 	}
 
 	/**
-	 * Reads the sources of all tables and columns that have one.
-	 *
-	 * @return the unique name of each header with the list of its sources, each one
-	 *         as {@code databaseId:::name}
+	 * Get the headers to the app / qs information it came from
+	 * 
+	 * @return
 	 */
 	public Map<String, List<String>> getHeaderToSources() {
 		// @formatter:off
@@ -1664,7 +1301,6 @@ public class OwlTemporalEngineMeta {
 				String header = row[0].toString();
 				String qsInfo = row[1].toString();
 
-				// a header with several sources has one row for each source
 				if (returnMap.containsKey(header)) {
 					returnMap.get(header).add(qsInfo);
 				} else {
@@ -1681,18 +1317,12 @@ public class OwlTemporalEngineMeta {
 	}
 
 	/**
-	 * Reads all headers that are defined by a stored selector.
-	 *
-	 * @return the unique name of each header with an array of five values: the
-	 *         alias, the data type, the source, the type of the selector and the
-	 *         selector as JSON. The second value is always null, because the query
-	 *         does not fill it.
+	 * 
+	 * @return
 	 */
 	public Map<String, String[]> getComplexSelectorsMap() {
 		Map<String, String[]> returnMap = new HashMap<>();
 
-		// "true"^^xsd:boolean is the boolean value true. A header is only returned when
-		// it has every one of these facts.
 		// @formatter:off
 		String query = "select distinct "
 				+ "?header "
@@ -1731,15 +1361,12 @@ public class OwlTemporalEngineMeta {
 	}
 
 	/**
-	 * Reads the order of the levels of a column, see
-	 * {@link #setOrderingToProperty(String, String)}.
-	 *
-	 * @param uniqueName the unique name of the column, {@code TABLE__COLUMN}
-	 * @return the levels in their order as one text, or null when none are stored
+	 * 
+	 * @param uniqueName
+	 * @return
 	 */
 	public String getOrderingAsString(String uniqueName) {
 		String parent = null;
-		// the part before the two underscores is the table
 		if (uniqueName.contains("__")) {
 			parent = uniqueName.split("__")[0];
 		}
@@ -1747,16 +1374,13 @@ public class OwlTemporalEngineMeta {
 	}
 
 	/**
-	 * Reads the order of the levels of a column, see
-	 * {@link #setOrderingToProperty(String, String)}.
-	 *
-	 * @param uniqueName       the unique name of the column
-	 * @param parentUniqueName the unique name of the table that the column must
-	 *                         belong to
-	 * @return the levels in their order as one text, or null when none are stored
+	 * 
+	 * @param uniqueName
+	 * @param parentUniqueName
+	 * @return
 	 */
 	public String getOrderingAsString(String uniqueName, String parentUniqueName) {
-		// only a column has levels, and it must be linked to the given table
+		// we have a property
 		// @formatter:off
 		String query = "select distinct ?header ?orderedLevels where {"
 				+ "bind(<" + SEMOSS_PROPERTY_PREFIX + "/" + uniqueName + "> as ?header)"
@@ -1782,40 +1406,24 @@ public class OwlTemporalEngineMeta {
 	}
 
 	/**
-	 * Describes all columns and joins of the frame, see
-	 * {@link #getTableHeaderObjects(String[])}.
-	 *
-	 * @return the maps with the columns and the joins
+	 * 
+	 * @return
 	 */
 	public Map<String, Object> getTableHeaderObjects() {
 		return getTableHeaderObjects(new String[0]);
 	}
 
 	/**
-	 * Describes the columns and joins of the frame. Headers that are marked as a
-	 * primary key are left out.
-	 * <p>
-	 * The key {@code headers} holds a list with one map for each header, sorted by
-	 * alias. A map has the unique name ({@code header}), the table
-	 * ({@code parentNode}), the name to show ({@code alias} and
-	 * {@code displayName}), the types ({@code dataType} and {@code adtlType}), the
-	 * sources by database id ({@code qsName}) and the flags {@code isPrim} and
-	 * {@code isDerived}. The key {@code joins} holds a list with one map for each
-	 * join, with the keys {@code fromNode}, {@code toNode} and {@code joinType}.
-	 *
-	 * @param dataTypes the data types to return, or null or empty for all headers.
-	 *                  {@code NUMBER} stands for the integer and double types, and
-	 *                  a text type also returns factors.
-	 * @return the maps with the columns and the joins
+	 * 
+	 * @param dataTypes
+	 * @return
 	 */
 	public Map<String, Object> getTableHeaderObjects(String[] dataTypes) {
 		// build filter for specific data types
 		StringBuilder filter = new StringBuilder();
 		if (dataTypes == null || dataTypes.length == 0) {
-			// no filter, and optional keeps a header that has no data type
 			filter.append("optional{?header <").append(OWL.DATATYPEPROPERTY).append("> ?dt}");
 		} else {
-			// builds filter(?dt = "A" || ?dt = "B") and then the pattern that reads ?dt
 			filter.append("filter(");
 			for (int i = 0; i < dataTypes.length; i++) {
 				if (i != 0) {
@@ -1840,9 +1448,6 @@ public class OwlTemporalEngineMeta {
 			filter.append(") {?header <").append(OWL.DATATYPEPROPERTY).append("> ?dt}");
 		}
 
-		// coalesce returns a default text for each fact that a header does not have.
-		// The first part of the union reads the tables, which have no parent. The
-		// second part reads the columns with their table as the parent.
 		// @formatter:off
 		String query = "select distinct "
 				+ "?header "
@@ -1852,7 +1457,7 @@ public class OwlTemporalEngineMeta {
 				+ "(coalesce(?qs, 'unknown') as ?qsName) "
 				+ "(coalesce(?parent, 'none') as ?parentNode) "
 				+ "(coalesce(?display, 'none') as ?alias) "
-				+ "(coalesce(lcase(?display), 'none') as ?" + LOWER_ALIAS + ") "
+				+ "(coalesce(lcase(?display), 'none') as ?loweralias) "
 				+ "(coalesce(?derived, 'false') as ?isDerived) "
 				+ "where {"
 				+ "{"
@@ -1877,16 +1482,16 @@ public class OwlTemporalEngineMeta {
 				+ "optional{?header <" + IS_DERIVED_PRED + "> ?derived}"
 				+ "}"
 				+ "filter(?header != <" + SEMOSS_CONCEPT_PREFIX + "> && " + "?header != <" + SEMOSS_PROPERTY_PREFIX + ">)"
-				+ "}";
+				+ "} ORDER BY ?loweralias";
 		// @formatter:on
 
-		// A header with several sources has one row for each source. nameToIndex tells
-		// where its map is in the list.
 		Map<String, Integer> nameToIndex = new HashMap<String, Integer>();
 		List<Map<String, Object>> headersList = new ArrayList<Map<String, Object>>();
 
-		try {
-			for (IHeadersDataRow dataRow : getRowsSortedByAlias(query)) {
+		try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.myEng, query)) {
+			while (it.hasNext()) {
+				IHeadersDataRow dataRow = it.next();
+
 				String[] headers = dataRow.getHeaders();
 				Object[] values = dataRow.getValues();
 				int numReturns = headers.length;
@@ -1911,8 +1516,6 @@ public class OwlTemporalEngineMeta {
 				if (!append) {
 					for (int i = 0; i < numReturns; i++) {
 						if (headers[i].equals("qsName") && !values[i].toString().equals("unknown")) {
-							// a source is stored as databaseId:::name, and is returned as a map from the id
-							// of the database to its names
 							String[] split = values[i].toString().split(":::");
 							Map<String, List<String>> engineQsMap = new HashMap<String, List<String>>();
 							List<String> qsNamesList = new ArrayList<>();
@@ -1924,7 +1527,6 @@ public class OwlTemporalEngineMeta {
 							rowMap.put("displayName", values[i].toString());
 						} else if (headers[i].equals("dataType")) {
 							// TODO: need FE to respond to DOUBLE and INT
-							// both number types are returned as NUMBER, and a factor is returned as STRING
 							SemossDataType dt = SemossDataType.convertStringToDataType(values[i].toString());
 							if (dt == SemossDataType.INT || dt == SemossDataType.DOUBLE) {
 								rowMap.put("dataType", "NUMBER");
@@ -1933,7 +1535,7 @@ public class OwlTemporalEngineMeta {
 							} else {
 								rowMap.put("dataType", values[i]);
 							}
-						} else if (headers[i].equals(LOWER_ALIAS)) {
+						} else if (headers[i].equals("loweralias")) {
 							// ignore
 						} else {
 							rowMap.put(headers[i], values[i]);
@@ -1967,7 +1569,6 @@ public class OwlTemporalEngineMeta {
 			classLogger.error("Error querying frame metadata in OwlTemporalEngineMeta", e);
 		}
 
-		// the joins, read with the same query as in getAllRelationships
 		// @formatter:off
 		String relQuery = "select ?fromNode ?toNode ?rel where {"
 				+ "{?fromNode <" + RDFS.SUBCLASSOF + "> <" + SEMOSS_CONCEPT_PREFIX + ">}"
@@ -1985,8 +1586,6 @@ public class OwlTemporalEngineMeta {
 				Map<String, String> rel = new HashMap<String, String>();
 				rel.put("fromNode", row[0].toString());
 				rel.put("toNode", row[1].toString());
-				// the name of the relation is FROM:TO:JOIN_TYPE, so the third part is the type
-				// of the join
 				rel.put("joinType", row[2].toString().split(":")[2]);
 				relList.add(rel);
 			}
@@ -2002,22 +1601,13 @@ public class OwlTemporalEngineMeta {
 	}
 
 	/**
-	 * Describes the tables, columns and joins of the frame with all of their names
-	 * and sources.
-	 * <p>
-	 * The key {@code nodes} holds one map for each table, with its
-	 * {@code conceptualName}, {@code alias}, {@code primKey}, {@code engineQs} (the
-	 * names by database id) and {@code properties}. Each of the properties is a map
-	 * with the first four of these keys. The key {@code edges} holds a list of maps
-	 * with the keys {@code fromNode} and {@code toNode}.
-	 *
-	 * @return the maps with the tables and the joins
+	 * Get a complex version of the metamodel using all the metadata
+	 * 
+	 * @return
 	 */
 	public Map<String, Object> getComplexMetamodel() {
 		Map<String, Object> metamodel = new HashMap<String, Object>();
-		// One row for each table, source and column. The facts of a table are repeated
-		// in each of its rows. coalesce returns a default text for a fact that is not
-		// stored, and 'noprops' marks a table without columns.
+		// get the nodes
 		// @formatter:off
 		String nodesQuery = "select distinct "
 				+ "?concept "
@@ -2080,8 +1670,6 @@ public class OwlTemporalEngineMeta {
 					nodesMap.put(conceptName, node);
 				}
 
-				// Each row can have a source that is not in the node yet. It is stored as
-				// databaseId:::name, and is added to the names of its database.
 				if (!conceptQs.equals("unknown")) {
 					Map<String, List<String>> conceptEngineQsMap = null;
 					String[] conceptQsSplit = conceptQs.split(":::");
@@ -2126,7 +1714,6 @@ public class OwlTemporalEngineMeta {
 					propertiesMap.put(propertyName, prop);
 				}
 
-				// the sources of a column are added in the same way as those of a table
 				if (!propertyQs.equals("unknown")) {
 					Map<String, List<String>> propEngineQsMap = null;
 					String[] propertyQsSplit = propertyQs.split(":::");
@@ -2163,8 +1750,6 @@ public class OwlTemporalEngineMeta {
 		// flatten out the nodes as well and store in return object
 		metamodel.put("nodes", nodesMap.values());
 
-		// Reads the pairs of joined tables. A pair is returned for its own relation and
-		// for the base relation that the store works out.
 		// @formatter:off
 		String relQuery = "select ?fromNode ?toNode where {"
 				+ "{?fromNode <" + RDFS.SUBCLASSOF + "> <" + SEMOSS_CONCEPT_PREFIX + ">}"
@@ -2193,22 +1778,13 @@ public class OwlTemporalEngineMeta {
 	}
 
 	/**
-	 * Describes the tables, columns and joins of the frame in the form that
-	 * {@code MasterDatabaseUtility.getMetamodelRDBMS} uses for a database.
-	 * <p>
-	 * The key {@code nodes} holds a {@link MetamodelVertex} for each table with the
-	 * aliases of its columns. The key {@code edges} is for the joins, as maps with
-	 * the keys {@code source}, {@code target} and {@code relation}.
-	 *
-	 * @param includeDataTypes true to also return the maps {@code dataTypes} and
-	 *                         {@code additionalDataTypes}. Their keys are the alias
-	 *                         of a table, or the alias of a table, two underscores
-	 *                         and the alias of a column.
-	 * @return the maps with the tables and the joins
+	 * Get the metamodel view of the data The payload should match:
+	 * {@link prerna.nameserver.utility.MasterDatabaseUtility#getMetamodelRDBMS(String, boolean)}
+	 * 
+	 * @return
 	 */
 	public Map<String, Object> getMetamodel(boolean includeDataTypes) {
-		// One row for each table and column. coalesce returns a default text for a fact
-		// that is not stored, and 'noprops' is the text for a table without columns.
+		// get the nodes
 		String nodesQuery = null;
 		if (includeDataTypes) {
 			// @formatter:off
@@ -2262,7 +1838,6 @@ public class OwlTemporalEngineMeta {
 
 		try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.myEng, nodesQuery)) {
 			while (it.hasNext()) {
-				// position of the next value in the row, in the order of the select
 				int index = 0;
 				Object[] row = it.next().getValues();
 				// concept values
@@ -2307,7 +1882,6 @@ public class OwlTemporalEngineMeta {
 					String propType = (String) row[index++];
 					String propAdditionalType = (String) row[index++];
 
-					// the text 'unknown' means that no type is stored
 					if (!propType.equals("unknown")) {
 						dataTypes.put(conceptAlias + "__" + propertyAlias, propType);
 					}
@@ -2320,7 +1894,6 @@ public class OwlTemporalEngineMeta {
 			classLogger.error("Error querying frame metadata in OwlTemporalEngineMeta", e);
 		}
 
-		// the pairs of tables that are linked by a relation
 		// @formatter:off
 		String relQuery = "select ?fromNode ?toNode where {"
 				+ "{?fromNode <" + RDFS.SUBCLASSOF + "> <" + SEMOSS_CONCEPT_PREFIX + ">}"
@@ -2360,12 +1933,9 @@ public class OwlTemporalEngineMeta {
 	}
 
 	/**
-	 * Builds a query that selects all columns of the frame, sorted by alias, and
-	 * joins its tables. Headers that are marked as a primary key are left out.
-	 *
-	 * @param useAlias true to select each column by its alias only, false to select
-	 *                 it by its table and column name
-	 * @return the query struct
+	 * 
+	 * @param useAlias
+	 * @return
 	 */
 	public SelectQueryStruct getFlatTableQs(boolean useAlias) {
 		SelectQueryStruct qs = new SelectQueryStruct();
@@ -2376,7 +1946,7 @@ public class OwlTemporalEngineMeta {
 				+ "?header "
 				+ "(coalesce(?display, ?header) as ?alias) "
 				+ "(coalesce(?prim, 'false') as ?isPrim) "
-				+ "(coalesce(lcase(?display), lcase(?header)) as ?" + LOWER_ALIAS + ") "
+				+ "(coalesce(lcase(?display), lcase(?header)) as ?loweralias) "
 				+ "where { "
 				+ "{ "
 				+ "{?header <" + RDFS.SUBCLASSOF + "> <" + SEMOSS_CONCEPT_PREFIX + ">} "
@@ -2390,25 +1960,20 @@ public class OwlTemporalEngineMeta {
 				+ "optional{?header <" + ALIAS_PRED + "> ?display} "
 				+ "} "
 				+ "filter(?header != <" + SEMOSS_CONCEPT_PREFIX + "> && " + "?header != <" + SEMOSS_PROPERTY_PREFIX + ">) "
-				+ "}";
+				+ "} order by ?loweralias";
 		// @formatter:on
 
-		try {
-			for (IHeadersDataRow dataRow : getRowsSortedByAlias(query)) {
-				Object[] row = dataRow.getValues();
-				// only a header without a primary key flag has the text 'false' here, because
-				// the flag is stored as a boolean
+		try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.myEng, query)) {
+			while (it.hasNext()) {
+				Object[] row = it.next().getValues();
 				if (row[2].equals("false")) {
 					String header = row[0].toString();
 					String alias = row[1].toString();
-					// a header without an alias has its unique name here, so keep only the column
-					// name
 					if (alias.contains("__")) {
 						alias = alias.split("__")[1];
 					}
 					QueryColumnSelector qsSelector = new QueryColumnSelector();
 					if (useAlias) {
-						// the alias takes the place of the table, and no column is set
 						qsSelector.setTable(alias);
 					} else {
 						if (header.contains("__")) {
@@ -2416,7 +1981,6 @@ public class OwlTemporalEngineMeta {
 							qsSelector.setTable(split[0]);
 							qsSelector.setColumn(split[1]);
 						} else {
-							// a header that is a table has no column, which the placeholder stands for
 							qsSelector.setTable(header);
 							qsSelector.setColumn(SelectQueryStruct.PRIM_KEY_PLACEHOLDER);
 						}
@@ -2429,7 +1993,8 @@ public class OwlTemporalEngineMeta {
 			classLogger.error("Error querying frame metadata in OwlTemporalEngineMeta", e);
 		}
 
-		// add the joins, each one with the type that is stored for it
+		// set all the relationships
+		// ASSUMPTION ::: EVERYTHING IS INNER JOIN!
 		List<String[]> allRelationships = this.getAllRelationships();
 		for (String[] rel : allRelationships) {
 			qs.addRelation(rel[0], rel[1], rel[2]);
@@ -2439,20 +2004,18 @@ public class OwlTemporalEngineMeta {
 	}
 
 	/**
-	 * Lists all headers that have a data type. The result has the same form as that
-	 * of {@code MasterDatabaseUtility.getAllTablesAndColumns}.
-	 *
-	 * @return an array for each header, with the table name, the column name and
-	 *         the data type. For a header that is a table, the table name is also
-	 *         the column name.
+	 * Get a list of arrays containing [table, column, type] for a given database
+	 * The payload should match:
+	 * {@link prerna.nameserver.utility.MasterDatabaseUtility#getAllTablesAndColumns(String)}
+	 * 
+	 * @param engineId
+	 * @return
 	 */
 	public List<Object[]> getAllTablesAndColumns() {
 		List<Object[]> ret = new ArrayList<>();
 
-		// lcase works on text and gives no value for the URI in ?header. The sort value
-		// is empty for all rows, so they keep the order in which they were added.
 		// @formatter:off
-		String query = "select distinct ?header ?datatype (lcase(?header) as ?" + LOWER_ALIAS + ") " + "where {"
+		String query = "select distinct ?header ?datatype (lcase(?header) as ?loweralias) " + "where {"
 				+ "{"
 				+ "{?header <" + RDFS.SUBCLASSOF + "> <" + SEMOSS_CONCEPT_PREFIX + ">}"
 				+ "{?header <" + OWL.DATATYPEPROPERTY + "> ?datatype}"
@@ -2462,12 +2025,12 @@ public class OwlTemporalEngineMeta {
 				+ "{?header <" + RDF.TYPE + "> <" + SEMOSS_PROPERTY_PREFIX + ">}"
 				+ "{?header <" + OWL.DATATYPEPROPERTY + "> ?datatype}"
 				+ "}"
-				+ "}";
+				+ "} order by ?loweralias";
 		// @formatter:on
 
-		try {
-			for (IHeadersDataRow dataRow : getRowsSortedByAlias(query)) {
-				Object[] row = dataRow.getValues();
+		try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.myEng, query)) {
+			while (it.hasNext()) {
+				Object[] row = it.next().getValues();
 				String header = (String) row[0];
 				String type = (String) row[1];
 				if (header.contains("__")) {
@@ -2488,13 +2051,6 @@ public class OwlTemporalEngineMeta {
 	 * METHODS TO MODIFY EXISTING META INFORMATION
 	 */
 
-	/**
-	 * Replaces the data type of a table. The table must already have a data type.
-	 *
-	 * @param uniqueName  the unique name of the table
-	 * @param newDataType the name of the new data type, or null to use
-	 *                    {@code STRING}
-	 */
 	public void modifyDataTypeToVertex(String uniqueName, String newDataType) {
 		// need to get the current value
 		String curType = getHeaderTypeAsString(uniqueName, null);
@@ -2513,14 +2069,6 @@ public class OwlTemporalEngineMeta {
 		setDataTypeToVertex(uniqueName, newDataType);
 	}
 
-	/**
-	 * Replaces the data type of a column. The column must already have a data type.
-	 *
-	 * @param uniqueName  the unique name of the column
-	 * @param parent      the unique name of the table of the column
-	 * @param newDataType the name of the new data type, or null to use
-	 *                    {@code STRING}
-	 */
 	public void modifyDataTypeToProperty(String uniqueName, String parent, String newDataType) {
 		// need to get the current value
 		String curType = getHeaderTypeAsString(uniqueName, parent);
@@ -2539,14 +2087,6 @@ public class OwlTemporalEngineMeta {
 		setDataTypeToProperty(uniqueName, newDataType);
 	}
 
-	/**
-	 * Replaces the additional data type of a column. The column must already have
-	 * an additional data type.
-	 *
-	 * @param uniqueName            the unique name of the column
-	 * @param parent                the unique name of the table of the column
-	 * @param newAdditionalDataType the new additional data type
-	 */
 	public void modifyAdditionalDataTypeToProperty(String uniqueName, String parent, String newAdditionalDataType) {
 		// need to get the current value
 		String curType = getHeaderAdtlType(uniqueName, parent);
@@ -2565,22 +2105,13 @@ public class OwlTemporalEngineMeta {
 		setAddtlDataTypeToProperty(uniqueName, newAdditionalDataType);
 	}
 
-	/**
-	 * Renames a column. The new column name also becomes the alias. The new name
-	 * gets the primary key flag, the data type, the sources and the derived flag of
-	 * the column. Other facts, such as the additional data type and a stored
-	 * selector, are not copied.
-	 *
-	 * @param propertyName    the existing unique name of the column
-	 * @param tableName       the unique name of the table of the column
-	 * @param newPropertyName the new unique name of the column,
-	 *                        {@code TABLE__COLUMN}
-	 */
 	public void modifyPropertyName(String propertyName, String tableName, String newPropertyName) {
-		// stands for a fact that the column does not have
+		/*
+		 * This method is used in instances when we must modify the column name
+		 */
+
 		final String EMPTY_VALUE = "not_present";
 
-		// read all facts of the column first, because the loop below removes them
 		// @formatter:off
 		String headerPropertiesQuery = "select distinct "
 				+ "?parent "
@@ -2612,9 +2143,6 @@ public class OwlTemporalEngineMeta {
 			classLogger.error("Error querying frame metadata in OwlTemporalEngineMeta", e);
 		}
 
-		// A URI cannot be edited, so each fact is removed from the existing URI and
-		// added to the new one. A column with several sources has one row for each
-		// source.
 		for (Object[] headerPropRow : propertyInfo) {
 			String tableUri = SEMOSS_CONCEPT_PREFIX + "/" + headerPropRow[0].toString();
 			String propertyUri = SEMOSS_PROPERTY_PREFIX + "/" + headerPropRow[1].toString();
@@ -2656,21 +2184,17 @@ public class OwlTemporalEngineMeta {
 		}
 	}
 
-	/**
-	 * Renames a table, together with its columns and joins. This is used when a
-	 * frame is copied or moves between R and SQL, because the name of the table
-	 * changes then while the names of the columns stay the same. The new name also
-	 * becomes the alias of the table. Nothing happens when both names are the same.
-	 *
-	 * @param oldTableName the existing unique name of the table
-	 * @param newTableName the new unique name of the table
-	 */
 	public void modifyVertexName(String oldTableName, String newTableName) {
+		/*
+		 * This method is used in instances when we must modify the table name Mostly
+		 * used when pushing a frame from H2 into R and vice versa Since the column
+		 * names stay the same, but tablename/rvarname get modified
+		 */
+
 		if (oldTableName.equals(newTableName)) {
 			return;
 		}
 
-		// stands for a fact that a header does not have
 		final String EMPTY_VALUE = "not_present";
 
 		// first query to get all the information on the header
@@ -2734,7 +2258,7 @@ public class OwlTemporalEngineMeta {
 			classLogger.error("Error querying frame metadata in OwlTemporalEngineMeta", e);
 		}
 
-		// third query to get the relations that start at this table
+		// third query to get all the upstream relationships
 		// @formatter:off
 		String upstreamRelsQuery = "select distinct "
 				+ "?myHeader "
@@ -2758,7 +2282,7 @@ public class OwlTemporalEngineMeta {
 			classLogger.error("Error querying frame metadata in OwlTemporalEngineMeta", e);
 		}
 
-		// fourth query to get the relations that end at this table
+		// fourth query to get all the downstream relationships
 		// @formatter:off
 		String downstreamRelsQuery = "select distinct "
 				+ "?otherHeader "
@@ -2782,7 +2306,7 @@ public class OwlTemporalEngineMeta {
 			classLogger.error("Error querying frame metadata in OwlTemporalEngineMeta", e);
 		}
 
-		// the URI that takes the place of the existing one
+		// the new triple we will be using for replacement
 		String newTableUri = SEMOSS_CONCEPT_PREFIX + "/" + newTableName;
 
 		// now that we have all the info, we remove and insert new triples
@@ -2820,7 +2344,6 @@ public class OwlTemporalEngineMeta {
 			}
 		}
 
-		// the columns get the new table name in front of the two underscores
 		for (Object[] headerPropRow : headerProperties) {
 			String tableUri = SEMOSS_CONCEPT_PREFIX + "/" + headerPropRow[0].toString();
 			String propertyUri = SEMOSS_PROPERTY_PREFIX + "/" + headerPropRow[1].toString();
@@ -2861,8 +2384,6 @@ public class OwlTemporalEngineMeta {
 			}
 		}
 
-		// the name of a relation holds the table names, so its declaration and the link
-		// between the tables both change
 		for (Object[] upRel : upstreamRels) {
 			String myTableUri = SEMOSS_CONCEPT_PREFIX + "/" + upRel[0].toString();
 			String relUri = SEMOSS_RELATION_PREFIX + "/" + upRel[1].toString();
@@ -2877,7 +2398,6 @@ public class OwlTemporalEngineMeta {
 			this.myEng.addStatement(new Object[] { newTableUri, newRelUri, otherTableUri, true });
 		}
 
-		// the same for the relations that end at this table
 		for (Object[] downRel : downstreamRels) {
 			String otherTableUri = SEMOSS_CONCEPT_PREFIX + "/" + downRel[0].toString();
 			String relUri = SEMOSS_RELATION_PREFIX + "/" + downRel[1].toString();
@@ -2893,13 +2413,11 @@ public class OwlTemporalEngineMeta {
 		}
 	}
 
-	/**
-	 * Removes a table, together with its columns and joins.
-	 *
-	 * @param tableName the unique name of the table
-	 */
 	public void dropVertex(String tableName) {
-		// stands for a fact that a header does not have
+		/*
+		 * This method is used when we want to drop an entire table + all its properties
+		 */
+
 		final String EMPTY_VALUE = "not_present";
 
 		// first query to get all the information on the header
@@ -2962,7 +2480,7 @@ public class OwlTemporalEngineMeta {
 			classLogger.error("Error querying frame metadata in OwlTemporalEngineMeta", e);
 		}
 
-		// third query to get the relations that start at this table
+		// third query to get all the upstream relationships
 		// @formatter:off
 		String upstreamRelsQuery = "select distinct "
 				+ "?myHeader "
@@ -2986,7 +2504,7 @@ public class OwlTemporalEngineMeta {
 			classLogger.error("Error querying frame metadata in OwlTemporalEngineMeta", e);
 		}
 
-		// fourth query to get the relations that end at this table
+		// fourth query to get all the downstream relationships
 		// @formatter:off
 		String downstreamRelsQuery = "select distinct "
 				+ "?otherHeader "
@@ -3010,7 +2528,7 @@ public class OwlTemporalEngineMeta {
 			classLogger.error("Error querying frame metadata in OwlTemporalEngineMeta", e);
 		}
 
-		// all facts are known, so remove them one by one, first those of the table
+		// now that we have all the info, we remove and insert new triples
 		for (Object[] headerRow : headerInfo) {
 			String tableUri = SEMOSS_CONCEPT_PREFIX + "/" + headerRow[0].toString();
 			String isPrimKey = headerRow[1].toString();
@@ -3019,6 +2537,7 @@ public class OwlTemporalEngineMeta {
 			String alias = headerRow[4].toString();
 			String derived = headerRow[5].toString();
 
+			// triples to delete and insert
 			this.myEng.removeStatement(new Object[] { tableUri, RDFS.SUBCLASSOF, SEMOSS_CONCEPT_PREFIX, true });
 			if (!isPrimKey.equals(EMPTY_VALUE)) {
 				this.myEng.removeStatement(new Object[] { tableUri, IS_PRIM_KEY_PRED, isPrimKey, false });
@@ -3037,7 +2556,6 @@ public class OwlTemporalEngineMeta {
 			}
 		}
 
-		// then the columns
 		for (Object[] headerPropRow : headerProperties) {
 			String tableUri = SEMOSS_CONCEPT_PREFIX + "/" + headerPropRow[0].toString();
 			String propertyUri = SEMOSS_PROPERTY_PREFIX + "/" + headerPropRow[1].toString();
@@ -3067,7 +2585,6 @@ public class OwlTemporalEngineMeta {
 			}
 		}
 
-		// then the declaration and the link of each relation
 		for (Object[] upRel : upstreamRels) {
 			String myTableUri = SEMOSS_CONCEPT_PREFIX + "/" + upRel[0].toString();
 			String relUri = SEMOSS_RELATION_PREFIX + "/" + upRel[1].toString();
@@ -3087,17 +2604,14 @@ public class OwlTemporalEngineMeta {
 		}
 	}
 
-	/**
-	 * Removes a column from a table.
-	 *
-	 * @param propertyName the unique name of the column
-	 * @param tableName    the unique name of the table of the column
-	 */
 	public void dropProperty(String propertyName, String tableName) {
-		// stands for a fact that the column does not have
+		/*
+		 * This method is used in instances when we want to drop a column from a given
+		 * table
+		 */
+
 		final String EMPTY_VALUE = "not_present";
 
-		// A triple is removed by its exact content, so the query reads the facts first.
 		// @formatter:off
 		String headerPropertiesQuery = "select distinct "
 				+ "?parent "
@@ -3159,11 +2673,6 @@ public class OwlTemporalEngineMeta {
 		}
 	}
 
-	/**
-	 * Copies the metadata into a new object with its own store.
-	 *
-	 * @return the copy
-	 */
 	public OwlTemporalEngineMeta copy() {
 		OwlTemporalEngineMeta newMeta = new OwlTemporalEngineMeta();
 
@@ -3184,8 +2693,6 @@ public class OwlTemporalEngineMeta {
 				Object obj = null;
 				Boolean isConcept = false;
 
-				// the object of these predicates is stored as text, and the object of all
-				// others is stored as a URI
 				if (predUri.equals(IS_PRIM_KEY_PRED) || predUri.equals(IS_DERIVED_PRED)
 						|| predUri.equals(QUERY_STRUCT_PRED) || predUri.equals(ALIAS_PRED)
 						|| predUri.equals(OWL.DATATYPEPROPERTY.toString()) || predUri.equals(ADDTL_DATATYPE_PRED)) {
@@ -3206,23 +2713,18 @@ public class OwlTemporalEngineMeta {
 	}
 
 	/**
-	 * Saves the metadata to a file without encryption.
-	 *
-	 * @param fileName the path of the file
-	 * @throws IOException if the file cannot be written
+	 * Save the owl to a specific location
+	 * 
+	 * @param fileName
 	 */
 	public void save(String fileName) throws IOException {
 		save(fileName, null);
 	}
 
 	/**
-	 * Saves the metadata to a file as RDF/XML, which
-	 * {@link #OwlTemporalEngineMeta(String, Cipher)} can load.
-	 *
-	 * @param fileName the path of the file
-	 * @param cipher   the cipher that encrypts the file, or null to write it
-	 *                 without encryption
-	 * @throws IOException if the file cannot be written
+	 * Save the owl to a specific location
+	 * 
+	 * @param fileName
 	 */
 	public void save(String fileName, Cipher cipher) throws IOException {
 		RepositoryConnection rc = this.myEng.getRepositoryConnection();
@@ -3234,7 +2736,6 @@ public class OwlTemporalEngineMeta {
 				throw new IOException("Error occurred attempting to save frame metadata");
 			}
 		} else {
-			// the cipher stream encrypts the content while it is written
 			try (OutputStream os = new BufferedOutputStream(
 					new CipherOutputStream(new FileOutputStream(fileName), cipher))) {
 				RDFXMLWriter writer = new RDFXMLWriter(os);
@@ -3246,8 +2747,7 @@ public class OwlTemporalEngineMeta {
 	}
 
 	/**
-	 * Removes all facts and closes the store. The metadata cannot be used after
-	 * that.
+	 * Close the meta data
 	 */
 	public void close() {
 		this.myEng.close();

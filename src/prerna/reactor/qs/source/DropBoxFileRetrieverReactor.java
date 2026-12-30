@@ -29,9 +29,15 @@
 package prerna.reactor.qs.source;
 
 import java.io.File;
+import java.io.IOException;
+import java.net.MalformedURLException;
+import java.net.URL;
 import java.util.HashMap;
 import java.util.Hashtable;
 import java.util.Map;
+
+import org.apache.commons.io.FileUtils;
+import org.apache.logging.log4j.Logger;
 
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
@@ -44,13 +50,13 @@ import prerna.query.querystruct.SelectQueryStruct;
 import prerna.reactor.qs.AbstractQueryStructReactor;
 import prerna.security.HttpHelperUtility;
 import prerna.util.BeanFiller;
+import prerna.util.Constants;
 import prerna.util.Utility;
 
-/**
- * Reads a csv file from the user's Dropbox. The file is downloaded to the
- * insight folder, and the import deletes it.
- */
 public class DropBoxFileRetrieverReactor extends AbstractQueryStructReactor {
+
+	// private String[] keysToGet;
+	private static final String CLASS_NAME = DropBoxFileRetrieverReactor.class.getName();
 
 	public DropBoxFileRetrieverReactor() {
 		this.keysToGet = new String[] { "path" };
@@ -58,7 +64,9 @@ public class DropBoxFileRetrieverReactor extends AbstractQueryStructReactor {
 
 	@Override
 	protected SelectQueryStruct createQueryStruct() {
+
 		// get keys
+		Logger logger = getLogger(CLASS_NAME);
 		organizeKeys();
 		String dropboxPath = this.keyValue.get(this.keysToGet[0]);
 		if (dropboxPath == null || dropboxPath.length() <= 0) {
@@ -74,7 +82,7 @@ public class DropBoxFileRetrieverReactor extends AbstractQueryStructReactor {
 				retMap.put("type", "dropbox");
 				retMap.put("message", "Please login to your DropBox account");
 				throwLoginError(retMap);
-			} else {
+			} else if (user != null) {
 				AccessToken msToken = user.getAccessToken(AuthProvider.DROPBOX);
 				accessToken = msToken.getAccess_token();
 			}
@@ -85,24 +93,40 @@ public class DropBoxFileRetrieverReactor extends AbstractQueryStructReactor {
 			throwLoginError(retMap);
 		}
 
-		// the fields of the RemoteItem to fill, and where each one is in the reply
-		String[] beanProps = { "name", "id", "url" };
+		//
+
+		// lists the various files for this user
+		// if the
+		// name of the object to return
+		String objectName = "prerna.om.RemoteItem"; // it will fill this object and return the data
+		String[] beanProps = { "name", "id", "url" }; // add is done when you have a list
 		String jsonPattern = "[metadata.name,metadata.id,link]";
 
-		// ask Dropbox for a temporary link to the file
+		// you fill what you want to send on the API call
 		String url_str = "https://api.dropboxapi.com/2/files/get_temporary_link";
 		Hashtable params = new Hashtable();
 		params.put("path", dropboxPath);
 
 		String output = HttpHelperUtility.makePostCall(url_str, accessToken, params, true);
 
-		// the reply has the url to download the file from
+		// fill the bean with the return. This return will have a url to download the
+		// file from which is done below
 		RemoteItem link = (RemoteItem) BeanFiller.fillFromJson(output, jsonPattern, beanProps, new RemoteItem());
-		// the download goes into the insight folder. Whoever has the link can read the
-		// file, so the client is the one that checks the server's certificate
-		File csvFile = HttpHelperUtility.getRequestFileDownload(HttpHelperUtility.getSystemClient(), link.getUrl(),
-				null, this.insight.getInsightFolder(), Utility.getRandomString(10) + ".csv");
-		String filePath = Utility.normalizePath(csvFile.getAbsolutePath());
+		String filePath = Utility.getDIHelperProperty(Constants.INSIGHT_CACHE_DIR) + "\\"
+				+ Utility.getDIHelperProperty(Constants.CSV_INSIGHT_CACHE_FOLDER);
+		filePath += "\\" + Utility.getRandomString(10) + ".csv";
+		filePath = filePath.replace("\\", "/");
+		try {
+			URL urlDownload = new URL(link.getUrl());
+			File destination = new File(filePath);
+			FileUtils.copyURLToFile(urlDownload, destination);
+		} catch (MalformedURLException e2) {
+			// TODO Auto-generated catch block
+			logger.error(Constants.STACKTRACE, e2);
+		} catch (IOException e1) {
+			// TODO Auto-generated catch block
+			logger.error(Constants.STACKTRACE, e1);
+		}
 		// get datatypes
 		CSVFileHelper helper = new CSVFileHelper();
 		helper.setDelimiter(',');
@@ -118,13 +142,11 @@ public class DropBoxFileRetrieverReactor extends AbstractQueryStructReactor {
 		helper.clear();
 		qs.merge(this.qs);
 		qs.setFilePath(filePath);
-		// a download is fetched again on every run, so the import deletes the file once
-		// its rows are in the frame
-		qs.setSource(CsvQueryStruct.ORIG_SOURCE.API_CALL);
 		qs.setDelimiter(',');
 		qs.setColumnTypes(dataTypes);
 		qs.setAdditionalTypes(additionalDataTypes);
 		return qs;
+
 	}
 
 }

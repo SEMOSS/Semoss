@@ -45,7 +45,6 @@ import prerna.io.connector.ConnectorGuards;
 import prerna.io.connector.IAccessTokenFiller;
 import prerna.security.HttpHelperUtility;
 import prerna.util.SocialPropertiesUtil;
-import prerna.util.ValueUtils;
 
 /**
  * Searches Microsoft Graph for users, optionally scoped to a group.
@@ -62,25 +61,10 @@ public class MicrosoftGraphUserSearchClient {
 
 	private static final Logger classLogger = LogManager.getLogger(MicrosoftGraphUserSearchClient.class);
 
+	private static AccessToken systemAccessToken = null;
+	private static long systemAccessTokenExpirationTime = 0;
+
 	private static final long TOKEN_EXPIRY_BUFFER_MILLIS = 300_000L;
-
-	/**
-	 * The application credentials in use and the provider of their tokens, shared
-	 * by every instance so that searches share one token.
-	 */
-	private static SystemCredentials systemCredentials = null;
-	private static MicrosoftGraphAppTokenProvider systemTokenProvider = null;
-
-	/**
-	 * The application credentials configured in the social properties.
-	 *
-	 * @param tenantId     the tenant to sign in to
-	 * @param clientId     the application (client) id
-	 * @param clientSecret the client secret
-	 * @param scope        the scope to request, or null for the default one
-	 */
-	private record SystemCredentials(String tenantId, String clientId, String clientSecret, String scope) {
-	}
 
 	public static class GraphApiResponse {
 		private final String responseBody;
@@ -171,9 +155,8 @@ public class MicrosoftGraphUserSearchClient {
 			}
 			classLogger.info("MS Graph access token expired, attempting one refresh retry");
 
-			AccessToken retryAccessToken = refreshAccessTokenAfterApiFailure(accessToken,
-					resolvedAccessToken.getAccess_token());
-			if (retryAccessToken == null || ValueUtils.isBlank(retryAccessToken.getAccess_token())) {
+			AccessToken retryAccessToken = refreshAccessTokenAfterApiFailure(accessToken);
+			if (retryAccessToken == null || isBlank(retryAccessToken.getAccess_token())) {
 				throw e;
 			}
 			String jsonResponse = executeGraphRequest(uri, retryAccessToken);
@@ -190,17 +173,30 @@ public class MicrosoftGraphUserSearchClient {
 	private AccessToken resolveAccessToken(AccessToken accessToken) throws IOException {
 		if (accessToken == null) {
 			classLogger.info("Graph call for Access Token is null, will attempt to use system credentials");
-			return getSystemAccessToken();
+			if (systemAccessToken == null || isSystemTokenExpired()) {
+				systemAccessToken = refreshSystemAccessToken();
+			}
+			if (systemAccessToken == null || isBlank(systemAccessToken.getAccess_token())) {
+				throw new IllegalArgumentException("MS Graph access token is not available from system credentials");
+			}
+			return systemAccessToken;
 		}
 
 		// If delegated user token is stale, refresh it before the request.
 		if (isTokenExpired(accessToken)) {
 			AccessToken refreshedUserToken = refreshUserAccessToken(accessToken);
-			if (refreshedUserToken != null && !ValueUtils.isBlank(refreshedUserToken.getAccess_token())) {
+			if (refreshedUserToken != null && !isBlank(refreshedUserToken.getAccess_token())) {
 				return refreshedUserToken;
 			}
 			if (shouldUseSystemCredentials()) {
-				return getSystemAccessToken();
+				if (systemAccessToken == null || isSystemTokenExpired()) {
+					systemAccessToken = refreshSystemAccessToken();
+				}
+				if (systemAccessToken == null || isBlank(systemAccessToken.getAccess_token())) {
+					throw new IllegalArgumentException(
+							"MS Graph access token is not available from system credentials");
+				}
+				return systemAccessToken;
 			}
 		}
 		return accessToken;
@@ -237,7 +233,8 @@ public class MicrosoftGraphUserSearchClient {
 						java.nio.charset.StandardCharsets.UTF_8.toString()));
 				uri = MicrosoftTokenFiller.MS_GRAPH_BASE_API + "/v1.0/users?" + String.join("&", queryParams);
 			} else {
-				uri = MicrosoftTokenFiller.MS_GRAPH_BASE_API + "/v1.0/groups/" + ConnectorGuards.segment(groupId)
+				uri = MicrosoftTokenFiller.MS_GRAPH_BASE_API + "/v1.0/groups/"
+						+ ConnectorGuards.segment(groupId)
 						+ "/members/microsoft.graph.user?" + String.join("&", queryParams);
 			}
 		} else {
@@ -263,26 +260,22 @@ public class MicrosoftGraphUserSearchClient {
 	}
 
 	/**
-	 * Gets another token after Graph refused one.
-	 *
-	 * @param originalAccessToken the delegated user token the caller gave, or null
-	 *                            when it uses the application credentials
-	 * @param refusedToken        the token the refused request was sent with
-	 * @return the token to retry with, or null when there is none
-	 * @throws IOException when the delegated token cannot be refreshed
+	 * 
+	 * @param originalAccessToken
+	 * @return
+	 * @throws IOException
 	 */
-	private AccessToken refreshAccessTokenAfterApiFailure(AccessToken originalAccessToken, String refusedToken)
-			throws IOException {
+	private AccessToken refreshAccessTokenAfterApiFailure(AccessToken originalAccessToken) throws IOException {
 		if (originalAccessToken != null) {
 			AccessToken refreshedUserToken = refreshUserAccessToken(originalAccessToken);
-			if (refreshedUserToken != null && !ValueUtils.isBlank(refreshedUserToken.getAccess_token())) {
+			if (refreshedUserToken != null && !isBlank(refreshedUserToken.getAccess_token())) {
 				return refreshedUserToken;
 			}
 		}
 
 		if (originalAccessToken == null || shouldUseSystemCredentials()) {
-			getSystemTokenProvider().invalidate(refusedToken);
-			return getSystemAccessToken();
+			systemAccessToken = refreshSystemAccessToken();
+			return systemAccessToken;
 		}
 		return null;
 	}
@@ -308,72 +301,52 @@ public class MicrosoftGraphUserSearchClient {
 		}
 	}
 
-	/**
-	 * A token for the application credentials, in the form the Graph requests take.
-	 *
-	 * @return the access token
-	 * @throws IllegalArgumentException when the credentials are not configured
-	 * @throws IllegalStateException    when Microsoft refuses them, with its reason
+	/*
+	 * Refresh the system token below, user level token refreshed in
+	 * IAccessTokenFiller
 	 */
-	private static AccessToken getSystemAccessToken() {
-		AccessToken systemAccessToken = new AccessToken();
-		systemAccessToken.setAccess_token(getSystemTokenProvider().getAccessToken());
-		return systemAccessToken;
-	}
 
 	/**
-	 * The provider of the tokens for the application credentials. An admin can
-	 * reload the social properties while the server runs, so a provider is used
-	 * only while the credentials it was made with are still the configured ones.
-	 *
-	 * @return the provider
-	 * @throws IllegalArgumentException when the credentials are not configured
+	 * This method exchanges application-specific access keys and secret keys for an
+	 * access token.
+	 * 
+	 * @return The access token.
+	 * @throws IOException If an error occurs during the token exchange.
 	 */
-	private static synchronized MicrosoftGraphAppTokenProvider getSystemTokenProvider() {
-		SystemCredentials configured = readSystemCredentials();
-		if (!configured.equals(systemCredentials)) {
-			systemTokenProvider = new MicrosoftGraphAppTokenProvider(configured.tenantId(), configured.clientId(),
-					configured.clientSecret(), configured.scope());
-			systemCredentials = configured;
+	private synchronized AccessToken refreshSystemAccessToken() throws IOException {
+		String clientId = SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_client_id");
+		if (isBlank(clientId)) {
+			clientId = SocialPropertiesUtil.getInstance().getProperty("ms_client_id");
 		}
-		return systemTokenProvider;
-	}
+		String clientSecret = SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_secret_key");
+		if (isBlank(clientSecret)) {
+			clientSecret = SocialPropertiesUtil.getInstance().getProperty("ms_secret_key");
+		}
+		String tenantId = SocialPropertiesUtil.getInstance().getProperty("ms_tenant");
+		if (isBlank(clientId) || isBlank(clientSecret) || isBlank(tenantId)) {
+			classLogger.warn("MS Graph system credentials are not configured, cannot refresh app token");
+			return null;
+		}
 
-	/**
-	 * Reads the application credentials from the social properties. The client id
-	 * and secret of the Microsoft login are used when the directory has none of its
-	 * own.
-	 *
-	 * @return the credentials
-	 * @throws IllegalArgumentException when the tenant, client id or client secret
-	 *                                  is not configured
-	 */
-	private static SystemCredentials readSystemCredentials() {
-		String tenantId = microsoftSetting("tenant");
-		String clientId = microsoftSetting("graphapi_client_id");
-		if (clientId == null) {
-			clientId = microsoftSetting("client_id");
+		String tokenEndpoint = "https://login.microsoftonline.com/" + tenantId + "/oauth2/v2.0/token";
+		String scope = SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_scope");
+		if (isBlank(scope)) {
+			scope = "https://graph.microsoft.com/.default";
 		}
-		String clientSecret = microsoftSetting("graphapi_secret_key");
-		if (clientSecret == null) {
-			clientSecret = microsoftSetting("secret_key");
-		}
-		if (tenantId == null || clientId == null || clientSecret == null) {
-			throw new IllegalArgumentException("MS Graph access token is not available from system credentials."
-					+ " The Microsoft tenant, client id and client secret must be configured.");
-		}
-		return new SystemCredentials(tenantId, clientId, clientSecret, microsoftSetting("graphapi_scope"));
-	}
 
-	/**
-	 * Reads one of the Microsoft settings in the social properties.
-	 *
-	 * @param key the setting's name after the provider key
-	 * @return the value, trimmed, or null when it is not set
-	 */
-	private static String microsoftSetting(String key) {
-		return ValueUtils
-				.trimToNull(SocialPropertiesUtil.getInstance().getProviderProperty(AuthProvider.MICROSOFT, key));
+		Map<String, String> params = new HashMap<>();
+		params.put("client_id", clientId);
+		params.put("scope", scope);
+		params.put("grant_type", "client_credentials");
+		params.put("client_secret", clientSecret);
+
+		AccessToken newToken = HttpHelperUtility.getAccessToken(tokenEndpoint, params, true, true);
+		if (newToken != null) {
+			// Set the token expiration time based on the current time and the expires_in
+			// value, subtracting 5 minutes (300 seconds)
+			systemAccessTokenExpirationTime = System.currentTimeMillis() + ((newToken.getExpires_in() - 300) * 1000);
+		}
+		return newToken;
 	}
 
 	/**
@@ -386,7 +359,7 @@ public class MicrosoftGraphUserSearchClient {
 				? currentAccessToken.getProvider()
 				: AuthProvider.MICROSOFT;
 		String tokenFillerClass = provider.getTokenFillerClass();
-		if (ValueUtils.isBlank(tokenFillerClass)) {
+		if (isBlank(tokenFillerClass)) {
 			return null;
 		}
 		try {
@@ -417,8 +390,8 @@ public class MicrosoftGraphUserSearchClient {
 	 * @return
 	 */
 	private boolean shouldUseSystemCredentials() {
-		return Boolean.parseBoolean(SocialPropertiesUtil.getInstance().getProviderProperty(AuthProvider.MICROSOFT,
-				"graphapi_application_credentials"));
+		return Boolean.parseBoolean(
+				"" + SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_application_credentials"));
 	}
 
 	/**
@@ -427,7 +400,7 @@ public class MicrosoftGraphUserSearchClient {
 	 * @return
 	 */
 	private boolean isTokenExpired(AccessToken accessToken) {
-		if (accessToken == null || ValueUtils.isBlank(accessToken.getAccess_token())) {
+		if (accessToken == null || isBlank(accessToken.getAccess_token())) {
 			return true;
 		}
 
@@ -439,6 +412,24 @@ public class MicrosoftGraphUserSearchClient {
 
 		long tokenExpiry = startTime + (expiresIn * 1000L) - TOKEN_EXPIRY_BUFFER_MILLIS;
 		return System.currentTimeMillis() >= tokenExpiry;
+	}
+
+	/**
+	 * Checks if the current system access token is expired.
+	 * 
+	 * @return True if the token is expired, false otherwise.
+	 */
+	private boolean isSystemTokenExpired() {
+		return System.currentTimeMillis() >= systemAccessTokenExpirationTime;
+	}
+
+	/**
+	 * 
+	 * @param value
+	 * @return
+	 */
+	private boolean isBlank(String value) {
+		return value == null || value.trim().isEmpty();
 	}
 
 }

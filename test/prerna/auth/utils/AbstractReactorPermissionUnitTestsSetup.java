@@ -44,6 +44,7 @@ import org.junit.jupiter.api.BeforeEach;
 import prerna.auth.User;
 import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.CatalogAdminSettings.Resource;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.om.Insight;
 import prerna.om.ThreadStore;
 import prerna.reactor.AbstractReactor;
@@ -51,14 +52,15 @@ import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.SystemEngineRegistry;
 
 /**
- * A disposable security database for tests of who a reactor works for. It holds
- * an admin with no permission on anything, and one database, one project and
- * one insight with an owner, an editor and a user who has asked for access. A
- * test in any package extends it and runs a reactor as one of those users.
+ * A disposable security database for tests of who a reactor works for. It
+ * holds an admin with no permission on anything, and one database, one project
+ * and one insight with an owner, an editor and a user who has asked for access.
+ * A test in any package extends it and runs a reactor as one of those users.
  */
-public abstract class AbstractReactorPermissionUnitTestsSetup extends AbstractClearedSecurityDbUnitTestsSetup {
+public abstract class AbstractReactorPermissionUnitTestsSetup extends AbstractSecurityUtilsUnitTestsSetup {
 
 	protected static final String ENGINE = "engine-1";
 	protected static final String PROJECT = "project-1";
@@ -81,6 +83,8 @@ public abstract class AbstractReactorPermissionUnitTestsSetup extends AbstractCl
 
 	private CatalogAdminSettings.Loaded adminOnlyBefore;
 	private final Map<String, String> adminOnlySettings = new HashMap<>();
+	private IRDBMSEngine securityDb;
+	private List<String> tables = new ArrayList<>();
 
 	/**
 	 * Creates the users, then the database, project and insight the owner owns and
@@ -93,6 +97,10 @@ public abstract class AbstractReactorPermissionUnitTestsSetup extends AbstractCl
 		// The admin only settings are static, so they are saved here and put back
 		// after the test
 		this.adminOnlyBefore = CatalogAdminSettings.loaded;
+		this.securityDb = SystemEngineRegistry.getSecurityDb();
+		// The tables are emptied after each test, so this makes sure the security
+		// database in use is the junit copy
+		assertTrue(this.securityDb.getOwlFilePath().contains("junit"));
 		// Each user's id is its name followed by "id", such as editorid
 		this.admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		this.owner = UnitTestSecurityAuthUtils.createUser("owner", false);
@@ -104,7 +112,7 @@ public abstract class AbstractReactorPermissionUnitTestsSetup extends AbstractCl
 		UnitTestSecurityAuthUtils.createProject(PROJECT, PROJECT, this.owner);
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(this.owner, PROJECT, EDITOR_ID, EDIT);
 		UnitTestSecurityAuthUtils.createInsight(PROJECT, INSIGHT, "an insight", "grid");
-		SecurityInsightUtils.addInsightUser(this.owner, EDITOR_ID, null, PROJECT, INSIGHT, EDIT, null);
+		SecurityInsightUtils.addInsightUser(this.owner, EDITOR_ID, PROJECT, INSIGHT, EDIT, null);
 	}
 
 	/**
@@ -117,6 +125,8 @@ public abstract class AbstractReactorPermissionUnitTestsSetup extends AbstractCl
 	public void clearUsersAndResources() throws Exception {
 		ThreadStore.remove();
 		CatalogAdminSettings.loaded = this.adminOnlyBefore;
+		assertTrue(this.securityDb.getOwlFilePath().contains("junit"));
+		this.tables = UnitTestSecurityAuthUtils.clearSecurityDB(this.securityDb, this.tables);
 	}
 
 	/**

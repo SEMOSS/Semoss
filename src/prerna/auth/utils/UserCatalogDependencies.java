@@ -73,8 +73,7 @@ public final class UserCatalogDependencies {
 	}
 
 	/**
-	 * Reads what a catalog item the user can view, or a discoverable one, depends
-	 * on.
+	 * Reads what a catalog item the user can view depends on.
 	 *
 	 * @param user      the signed in user
 	 * @param catalogId the engine or project
@@ -150,7 +149,7 @@ public final class UserCatalogDependencies {
 			dependency.put("catalog_discoverable", catalogItem != null && catalogItem.isDiscoverable());
 			dependency.put("catalog_global", catalogItem != null && catalogItem.isPublic());
 			dependency.put("permission", grantedLevel == null ? null : grantedLevel.getId());
-			dependency.put("permission_name", grantedLevel == null ? null : grantedLevel.getLevelName());
+			dependency.put("permission_name", grantedLevel == null ? null : grantedLevel.getPermission());
 			dependency.put("access_permission", requestedLevelById.get(id));
 			dependency.put("can_view_dependencies", !idsAtOrAboveOneTheUserCannotUse.contains(id));
 			// What a dependency depends on was read only for one the user can use

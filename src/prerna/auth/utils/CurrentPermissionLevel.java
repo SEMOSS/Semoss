@@ -67,8 +67,7 @@ import prerna.util.Utility;
  * directly or to a team they are in. The permissions of a batch's user, the
  * {@code userCanEdit*} and {@code userIsOwner} checks of
  * {@link SecurityProjectUtils}, {@link SecurityEngineUtils} and
- * {@link SecurityInsightUtils}, the team part of their {@code userCanView*}
- * checks ({@link #teamLevelOf}), the access {@link UserAccess} reports, and the
+ * {@link SecurityInsightUtils}, the access {@link UserAccess} reports, and the
  * admin reads of another person's access on every project or engine
  * ({@link #currentLevelByResourceId} and {@link #joinCurrentLevels}) all read
  * it, so they always agree. Reading it changes nothing: grants that have ended
@@ -125,22 +124,18 @@ final class CurrentPermissionLevel {
 	 * Whether the user's current level on the target, from {@link #levelIdOf}, is
 	 * at least editor, as the {@code userCanEdit*} checks read it.
 	 *
-	 * @param user   the signed in user, or null for none
-	 * @param target the project, engine or insight
 	 * @return whether the user is an editor or an owner of the target now; false
 	 *         when the rows cannot be read
 	 */
 	static boolean canEdit(User user, PermissionTargetResource target) {
 		Integer level = levelIdOfOrNullOnError(user, target);
-		return level != null && AccessPermissionEnum.canEdit(level);
+		return level != null && AccessPermissionEnum.isEditor(level);
 	}
 
 	/**
 	 * Whether the user's current level on the target, from {@link #levelIdOf}, is
 	 * owner, as the {@code userIsOwner} checks read it.
 	 *
-	 * @param user   the signed in user, or null for none
-	 * @param target the project, engine or insight
 	 * @return whether the user is an owner of the target now; false when the rows
 	 *         cannot be read
 	 */
@@ -153,8 +148,6 @@ final class CurrentPermissionLevel {
 	 * Reads the user's current level on the target, treating a failed read as no
 	 * access.
 	 *
-	 * @param user   the signed in user, or null for none
-	 * @param target the project, engine or insight
 	 * @return {@link #levelIdOf}, or null when the rows cannot be read, which is
 	 *         logged
 	 */
@@ -170,8 +163,6 @@ final class CurrentPermissionLevel {
 	 * Reads the user's current level on the target and the team whose grant gives
 	 * it, treating a failed read as no access.
 	 *
-	 * @param user   the signed in user, or null for none
-	 * @param target the project, engine or insight
 	 * @return {@link #levelAndTeamOf}, or null when the rows cannot be read, which
 	 *         is logged
 	 */
@@ -190,8 +181,6 @@ final class CurrentPermissionLevel {
 	 * ended does not count, and neither does a row with no level. On an insight, an
 	 * owner of its project is an owner of the insight.
 	 *
-	 * @param user   the signed in user, or null for none
-	 * @param target the project, engine or insight
 	 * @return the level's id, or null when the user has no access now
 	 * @throws IllegalArgumentException when the rows cannot be read
 	 */
@@ -206,8 +195,6 @@ final class CurrentPermissionLevel {
 	 * insight whose project the user owns, the level is the project's, from the
 	 * user or the team that owns the project.
 	 *
-	 * @param user   the signed in user, or null for none
-	 * @param target the project, engine or insight
 	 * @return the level and its team, or null when the user has no access now
 	 * @throws IllegalArgumentException when the rows cannot be read
 	 */
@@ -228,50 +215,25 @@ final class CurrentPermissionLevel {
 			return null;
 		}
 
-		// The user's own grants, on every login they are signed in with.
-		// currentLevelsQuery asks for the target's rows that have a level and have not
-		// ended, getUserGrantsFilter keeps the user's, and readHighestLevelId gives the
-		// highest level among them, or null for none
+		// The user's own grants, on the id of every login they are signed in with,
+		// since the person permission tables keep only the user id
 		SelectQueryStruct ownLevels = currentLevelsQuery(tables.userTable(), target);
-		ownLevels.addExplicitFilter(AbstractSecurityUtils.getUserGrantsFilter(user, tables.userTable()));
+		ownLevels.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(tables.userTable() + "__USERID", "==",
+				AbstractSecurityUtils.getUserFiltersQs(user)));
 		Integer own = readHighestLevelId(ownLevels, target);
 
-		// The higher of the user's own level and their teams' counts, and their own
-		// when the two are equal
-		return levelInEffect(own, teamLevelOf(user, target));
-	}
-
-	/**
-	 * Reads the highest level the teams a user is in now give them on a project, an
-	 * engine or an insight, from the grants in effect given to those teams. The
-	 * user's own grants are not counted, and on an insight neither is the level on
-	 * its project.
-	 *
-	 * @param user   the signed in user, or null for none
-	 * @param target the project, engine or insight
-	 * @return the level and the team that gives it, or null when none of the user's
-	 *         teams has access now
-	 * @throws IllegalArgumentException when the rows cannot be read
-	 */
-	static LevelAndTeam teamLevelOf(User user, PermissionTargetResource target) {
-		GrantTables tables = GrantTables.of(target.getResourceType());
-		if (user == null || tables == null) {
-			return null;
-		}
-		// currentTeamsFilter keeps the rows of the login provider groups and custom
-		// teams the user is in, and gives null when they are in none, so there is
-		// nothing to read
+		// The grants of the teams the user is in now; no team query runs when they
+		// are in none
+		LevelAndTeam team = null;
 		IQueryFilter teams = currentTeamsFilter(user, tables.teamTable());
-		if (teams == null) {
-			return null;
+		if (teams != null) {
+			SelectQueryStruct teamLevels = currentLevelsQuery(tables.teamTable(), target);
+			teamLevels.addSelector(new QueryColumnSelector(tables.teamTable() + "__ID"));
+			teamLevels.addSelector(new QueryColumnSelector(tables.teamTable() + "__TYPE"));
+			teamLevels.addExplicitFilter(teams);
+			team = readHighestLevelAndTeam(teamLevels, target);
 		}
-		// currentLevelsQuery asks for the target's rows that have a level and have not
-		// ended, and each row is read with the team it belongs to
-		SelectQueryStruct teamLevels = currentLevelsQuery(tables.teamTable(), target);
-		teamLevels.addSelector(new QueryColumnSelector(tables.teamTable() + "__ID"));
-		teamLevels.addSelector(new QueryColumnSelector(tables.teamTable() + "__TYPE"));
-		teamLevels.addExplicitFilter(teams);
-		return readHighestLevelAndTeam(teamLevels, target);
+		return levelInEffect(own, team);
 	}
 
 	/**
@@ -291,18 +253,17 @@ final class CurrentPermissionLevel {
 	 */
 	static Integer levelIdOf(String userId, String userType, PermissionTargetResource target) {
 		GrantTables tables = requireProjectOrEngineTables(target.getResourceType());
-		// The person's own grants on the target that are in effect
+		// The person permission tables keep only the user id, so the own grants
+		// match the id alone; the login type narrows only the team memberships
 		SelectQueryStruct ownLevels = currentLevelsQuery(tables.userTable(), target);
-		ownLevels.addExplicitFilter(AbstractSecurityUtils.getLoginGrantsFilter(tables.userTable(), userId, userType));
+		ownLevels
+				.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(tables.userTable() + "__USERID", "==", userId));
 		Integer own = readHighestLevelId(ownLevels, target);
 
-		// The grants of the custom teams they are
-		// in now, with the team each one belongs to
 		SelectQueryStruct teamLevels = currentLevelsQuery(tables.teamTable(), target);
 		teamLevels.addSelector(new QueryColumnSelector(tables.teamTable() + "__ID"));
 		teamLevels.addSelector(new QueryColumnSelector(tables.teamTable() + "__TYPE"));
 		teamLevels.addExplicitFilter(customTeamsFilter(tables.teamTable(), userId, userType));
-		// The higher of the two counts
 		LevelAndTeam level = levelInEffect(own, readHighestLevelAndTeam(teamLevels, target));
 		return level == null ? null : level.levelId();
 	}
@@ -327,9 +288,7 @@ final class CurrentPermissionLevel {
 	 */
 	static Map<String, LevelAndTeam> currentLevelByResourceId(TargetResourceType type, String userId, String userType) {
 		GrantTables tables = requireProjectOrEngineTables(type);
-		return currentLevelByResourceId(tables,
-				AbstractSecurityUtils.getLoginGrantsFilter(tables.userTable(), userId, userType),
-				customTeamsFilter(tables.teamTable(), userId, userType),
+		return currentLevelByResourceId(tables, userId, customTeamsFilter(tables.teamTable(), userId, userType),
 				"the access of " + Utility.cleanLogString(userId), "the access of " + userId);
 	}
 
@@ -350,7 +309,7 @@ final class CurrentPermissionLevel {
 	 */
 	static Map<String, LevelAndTeam> currentLevelByResourceId(TargetResourceType type, User user) {
 		GrantTables tables = requireProjectOrEngineTables(type);
-		return currentLevelByResourceId(tables, AbstractSecurityUtils.getUserGrantsFilter(user, tables.userTable()),
+		return currentLevelByResourceId(tables, AbstractSecurityUtils.getUserFiltersQs(user),
 				currentTeamsFilter(user, tables.teamTable()), "the user's access", "your access");
 	}
 
@@ -358,23 +317,22 @@ final class CurrentPermissionLevel {
 	 * Reads the level in effect on every project or engine for the logins and teams
 	 * given, for both forms of {@code currentLevelByResourceId}.
 	 *
-	 * @param tables the permission tables of projects or of engines
-	 * @param own    a filter on the person permission table for the logins whose
-	 *               own grants count
-	 * @param teams  a filter on the team permission table for the teams whose
-	 *               grants count, or null for none
-	 * @param logged what is read, for the log when it fails
-	 * @param shown  what is read, for the error when it fails
+	 * @param tables  the permission tables of projects or of engines
+	 * @param userIds the login id, or the login ids, whose own grants count
+	 * @param teams   a filter on the team permission table for the teams whose
+	 *                grants count, or null for none
+	 * @param logged  what is read, for the log when it fails
+	 * @param shown   what is read, for the error when it fails
 	 * @return the level in effect on each project or engine id, with the team that
 	 *         gives it
 	 */
-	private static Map<String, LevelAndTeam> currentLevelByResourceId(GrantTables tables, IQueryFilter own,
+	private static Map<String, LevelAndTeam> currentLevelByResourceId(GrantTables tables, Object userIds,
 			IQueryFilter teams, String logged, String shown) {
 		String userTable = tables.userTable();
 		SelectQueryStruct ownGrants = new SelectQueryStruct();
 		ownGrants.addSelector(new QueryColumnSelector(userTable + "__" + tables.idColumn()));
 		ownGrants.addSelector(new QueryColumnSelector(userTable + "__PERMISSION"));
-		ownGrants.addExplicitFilter(own);
+		ownGrants.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(userTable + "__USERID", "==", userIds));
 		filterToGrantsInEffect(ownGrants, userTable);
 
 		// Each resource keeps the highest level of the person's own grants and,
@@ -410,34 +368,6 @@ final class CurrentPermissionLevel {
 	}
 
 	/**
-	 * Builds a query for the ids of every project or every engine the teams a user
-	 * is in now give them access to, from the grants in effect given to those
-	 * teams, for a list that leaves them out. The user's own grants are not
-	 * counted.
-	 *
-	 * @param type {@link TargetResourceType#PROJECT} or
-	 *             {@link TargetResourceType#ENGINE}
-	 * @param user the signed in user
-	 * @return the query, to use as a subquery on the list's id column; or null when
-	 *         the user is in no team
-	 * @throws IllegalArgumentException when the type is neither
-	 */
-	static SelectQueryStruct teamResourceIdsQuery(TargetResourceType type, User user) {
-		GrantTables tables = requireProjectOrEngineTables(type);
-		// currentTeamsFilter keeps the rows of the login provider groups and custom
-		// teams the user is in, and gives null when they are in none
-		IQueryFilter teams = currentTeamsFilter(user, tables.teamTable());
-		if (teams == null) {
-			return null;
-		}
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector(tables.teamTable() + "__" + tables.idColumn()));
-		qs.addExplicitFilter(teams);
-		filterToGrantsInEffect(qs, tables.teamTable());
-		return qs;
-	}
-
-	/**
 	 * Left joins a person's current levels onto a query of projects or engines, by
 	 * the rules {@link #currentLevelByResourceId} reads them with: the highest
 	 * level of their own grants as {@code <ownAlias>__PERMISSION}, and the highest
@@ -464,7 +394,7 @@ final class CurrentPermissionLevel {
 		String idColumn = tables.idColumn();
 
 		SelectQueryStruct own = highestLevelPerResourceQuery(tables.userTable(), idColumn);
-		own.addExplicitFilter(AbstractSecurityUtils.getLoginGrantsFilter(tables.userTable(), userId, userType));
+		own.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(tables.userTable() + "__USERID", "==", userId));
 		qs.addRelation(new SubqueryRelationship(own, ownAlias, "left.outer.join",
 				new String[] { ownAlias + "__" + idColumn, resourceIdCol, "=" }));
 
@@ -488,17 +418,13 @@ final class CurrentPermissionLevel {
 	 * @return the access, or null when the person has none
 	 */
 	static UserAccess toUserAccess(LevelAndTeam levelAndTeam, BooleanSupplier isPublic) {
-		// A grant gives the access: a team's when the level
-		// came with a team, otherwise the person's own
 		if (levelAndTeam != null) {
-			AccessPermissionEnum level = AccessPermissionEnum.getLevelByIdOrNull(levelAndTeam.levelId());
+			AccessPermissionEnum level = AccessPermissionEnum.findById(levelAndTeam.levelId());
 			if (level != null) {
 				return levelAndTeam.teamId() == null ? UserAccess.direct(level)
 						: UserAccess.team(level, levelAndTeam.teamId(), levelAndTeam.teamType());
 			}
 		}
-		// No grant, so only a public resource gives access, and only to read. isPublic
-		// is asked here and not before, since a grant makes the answer unneeded
 		return isPublic.getAsBoolean() ? UserAccess.publicRead() : null;
 	}
 
@@ -527,7 +453,6 @@ final class CurrentPermissionLevel {
 	 * @return the level in effect and the team that gives it, or null for neither
 	 */
 	private static LevelAndTeam levelInEffect(Integer own, LevelAndTeam team) {
-		// The lower id is the higher level, so the team wins only with a lower one
 		if (team != null && (own == null || team.levelId() < own)) {
 			return team;
 		}
@@ -538,8 +463,6 @@ final class CurrentPermissionLevel {
 	 * Builds a query for the {@code PERMISSION} column of the target's rows in a
 	 * user or group permission table.
 	 *
-	 * @param table  the permission table to read, of people or of teams
-	 * @param target the project, engine or insight
 	 * @return a query for the levels on the target in a permission table, leaving
 	 *         out rows with no level and grants that have ended
 	 */
@@ -572,10 +495,7 @@ final class CurrentPermissionLevel {
 
 	/**
 	 * Keeps a query on a user or group permission table to the grants in effect
-	 * now: rows with a level whose grant has not ended. The filters that pick a
-	 * person's rows, such as {@link AbstractSecurityUtils#getUserGrantsFilter},
-	 * leave out ended grants too. The ones that pick their teams' rows here,
-	 * {@link #currentTeamsFilter} and {@link #customTeamsFilter}, do not.
+	 * now: rows with a level whose grant has not ended.
 	 *
 	 * @param qs    the query
 	 * @param table the permission table it reads
@@ -589,10 +509,6 @@ final class CurrentPermissionLevel {
 	/**
 	 * Keeps a query on a permission table to the target's rows: the project, the
 	 * engine, or the insight in its project.
-	 *
-	 * @param qs     the query, which the filters are added to
-	 * @param table  the permission table it reads
-	 * @param target the project, engine or insight
 	 */
 	static void filterToTarget(SelectQueryStruct qs, String table, PermissionTargetResource target) {
 		if (target.getResourceType() == PermissionTargetResource.TargetResourceType.ENGINE) {
@@ -611,8 +527,6 @@ final class CurrentPermissionLevel {
 	 * each login's groups by that login's group type, and the user's custom teams
 	 * by the custom group type.
 	 *
-	 * @param user       the signed in user
-	 * @param groupTable the group permission table the filter is for
 	 * @return a filter for the rows of the teams the user is in now: the groups
 	 *         their logins carry, and the custom teams whose membership has not
 	 *         ended; or null when they are in none
@@ -716,7 +630,8 @@ final class CurrentPermissionLevel {
 		}
 
 		SelectQueryStruct ownInsights = insightGrantsQuery("USERINSIGHTPERMISSION", projectId);
-		ownInsights.addExplicitFilter(AbstractSecurityUtils.getUserGrantsFilter(user, "USERINSIGHTPERMISSION"));
+		ownInsights.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__USERID", "==",
+				AbstractSecurityUtils.getUserFiltersQs(user)));
 		if (hasRow(ownInsights, project)) {
 			return true;
 		}
@@ -734,8 +649,6 @@ final class CurrentPermissionLevel {
 	 * Builds a query for the insight grants in effect on any insight of a project,
 	 * in a user or group insight permission table.
 	 *
-	 * @param table     the insight permission table to read, of people or of teams
-	 * @param projectId the project
 	 * @return a query for the grants, leaving out rows with no level and grants
 	 *         that have ended
 	 */
@@ -772,14 +685,6 @@ final class CurrentPermissionLevel {
 		return false;
 	}
 
-	/**
-	 * Whether a query of the user's grants finds any row.
-	 *
-	 * @param qs     the query, which is limited to one row
-	 * @param target what the grants are on, for the message when they cannot be
-	 *               read
-	 * @return whether there is a row
-	 */
 	private static boolean hasRow(SelectQueryStruct qs, PermissionTargetResource target) {
 		qs.setLimit(1);
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance()

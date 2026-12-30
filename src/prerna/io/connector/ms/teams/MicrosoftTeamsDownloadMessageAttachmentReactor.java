@@ -40,7 +40,6 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.Utility;
 import prerna.util.ValueUtils;
 
 /**
@@ -105,7 +104,7 @@ public class MicrosoftTeamsDownloadMessageAttachmentReactor extends AbstractMicr
 		}
 		// the file lands in the insight folder, so only the base name is honored. A
 		// name carrying separators would otherwise write outside that folder
-		String fileName = Utility.baseName(this.keyValue.get(ReactorKeysEnum.FILE_NAME.getKey()));
+		String fileName = toBaseName(this.keyValue.get(ReactorKeysEnum.FILE_NAME.getKey()));
 
 		try {
 			User user = this.insight.getUser();
@@ -147,5 +146,25 @@ public class MicrosoftTeamsDownloadMessageAttachmentReactor extends AbstractMicr
 						"Optional id or name of the attachment, as returned on the message. The only attachment is taken when the message has one.")
 				.key(ReactorKeysEnum.FILE_NAME,
 						"Optional name to save the file as in the insight folder. The name the attachment carries is used when omitted, which a pasted image does not have.");
+	}
+
+	/**
+	 * Reduces a requested file name to its base name, so the download cannot be
+	 * steered outside the insight folder.
+	 *
+	 * @param fileName the requested name, may be null or blank
+	 * @return the base name, or null when nothing usable was supplied
+	 */
+	private static String toBaseName(String fileName) {
+		if (fileName == null) {
+			return null;
+		}
+		String trimmed = fileName.trim().replace('\\', '/');
+		int lastSlash = trimmed.lastIndexOf('/');
+		if (lastSlash >= 0) {
+			trimmed = trimmed.substring(lastSlash + 1);
+		}
+		trimmed = trimmed.trim();
+		return trimmed.isEmpty() || trimmed.equals(".") || trimmed.equals("..") ? null : trimmed;
 	}
 }

@@ -167,7 +167,7 @@ public class OpenInsightReactor extends AbstractInsightReactor {
 			}
 		}
 
-		UserTrackingUtils.trackInsightOpen(rdbmsId, this.insight.getUserIdAndType(), getOrigin());
+		UserTrackingUtils.trackInsightOpen(rdbmsId, this.insight.getUserId(), getOrigin());
 
 		InsightUtility.transferDefaultVars(this.insight, newInsight);
 

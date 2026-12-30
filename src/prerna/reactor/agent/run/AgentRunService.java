@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.reactor.agent.run;
 
-import java.sql.Timestamp;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -41,7 +40,6 @@ import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 
 import com.github.f4b6a3.uuid.alt.GUID;
 import com.google.gson.Gson;
@@ -59,8 +57,6 @@ import prerna.engine.impl.model.message.AbstractMessage;
 import prerna.engine.impl.model.message.AgentRunMessageContext;
 import prerna.om.Insight;
 import prerna.om.ThreadStore;
-import prerna.reactor.agent.AgentRunner;
-import prerna.reactor.agent.AgentUserContent;
 import prerna.reactor.agent.ClaudeCodeAgentHarness;
 import prerna.reactor.agent.runtime.SemossAgentHarness;
 import prerna.reactor.agent.stream.AgentRunStreamService;
@@ -122,13 +118,6 @@ public final class AgentRunService {
 	 * a provider call keeps the room longer; its own thread saves the turn later.
 	 */
 	private static final long STOP_SAVE_WAIT_MS = 2000L;
-	/**
-	 * How long a waiting message can stay where it should have moved on before it
-	 * reads as stalled: first in line with nothing working in the room, or claimed
-	 * by a run that never saved it. Its server restarted, or the run that claimed
-	 * it died.
-	 */
-	private static final long STALLED_AFTER_SECONDS = 60L;
 	/** The one instance, which {@link #get} returns. */
 	private static final AgentRunService INSTANCE = new AgentRunService();
 
@@ -140,12 +129,12 @@ public final class AgentRunService {
 	/**
 	 * What closing a user's room covers.
 	 *
-	 * @param rooms each room it closes, the room itself first, with the id and
-	 *              login type of the user it belongs to
+	 * @param rooms each room it closes, the room itself first, with the user it
+	 *              belongs to
 	 * @param runs  the runs in those rooms and every run below them, the last found
 	 *              first, so a child is cancelled before the run waiting on it
 	 */
-	record RoomTree(Map<String, Pair<String, String>> rooms, List<Map<String, Object>> runs) {
+	record RoomTree(Map<String, String> rooms, List<Map<String, Object>> runs) {
 	}
 
 	/**
@@ -222,14 +211,13 @@ public final class AgentRunService {
 		request = request.withNormalizedUserContent();
 		// The run belongs to the primary login of the insight's user
 		String userId = resolveUserId(request.getInsight());
-		String userType = resolveUserType(request.getInsight());
 		// A guardrail, the room's user or an admin closed it; no agent runs in it
 		// again.
-		if (ModelInferenceLogsUtils.isRoomInActive(Pair.with(userId, userType), request.getRoomId())) {
+		if (ModelInferenceLogsUtils.isRoomInActive(userId, request.getRoomId())) {
 			throw new IllegalStateException(ROOM_CLOSED_MESSAGE);
 		}
 		// The AGENT_RUN row, SUBMITTED, with the user's id and login type
-		AgentRunStore.insertSubmitted(runId, request, userId, userType);
+		AgentRunStore.insertSubmitted(runId, request, userId, resolveUserType(request.getInsight()));
 		// A harness that publishes stream items gets the run's live stream on this
 		// server, which pollers drain
 		if (supportsCanonicalStreaming(request.getHarnessType())) {
@@ -349,6 +337,15 @@ public final class AgentRunService {
 	}
 
 	/**
+	 * Wake up the queue loop to scan for SUBMITTED runs. A resumed run wakes it
+	 * through {@link #signalWorkerForResume} or
+	 * {@link #signalWorkerForAutomationResume} instead.
+	 */
+	public void signalWorker() {
+		queueLoop.signal();
+	}
+
+	/**
 	 * Queue one terminal child's single-message delivery behind its parent room
 	 * turn.
 	 */
@@ -364,13 +361,13 @@ public final class AgentRunService {
 		try {
 			// The child rows read are the signed in user's; with no user the method returns
 			// without waking the loop
-			Pair<String, String> user = resolveUser(insight);
-			if (user == null) {
+			String userId = resolveUserId(insight);
+			if (userId == null) {
 				return;
 			}
 			// Each child that ended but whose result is missing from the parent's room, or
 			// whose follow-up run is missing, goes back on the delivery queue
-			for (String childRunId : ChildRunCompletionService.findUndeliveredChildIdsForRoom(parentRoomId, user)) {
+			for (String childRunId : ChildRunCompletionService.findUndeliveredChildIdsForRoom(parentRoomId, userId)) {
 				queueLoop.enqueueChildCompletion(childRunId);
 			}
 		} catch (Exception e) {
@@ -384,9 +381,9 @@ public final class AgentRunService {
 
 	/**
 	 * Wake up the queue loop and remember the insight for a resumed run. Called by
-	 * {@code AgentToolDecisionHandler}, which runs on the user's HTTP request
-	 * thread and has a valid Insight. This ensures the queue loop can resume the
-	 * run on this node without needing cross-node insight reconstruction.
+	 * {@code RunMCPToolReactor} which runs on the user's HTTP request thread and
+	 * has a valid Insight. This ensures the queue loop can resume the run on this
+	 * node without needing cross-node insight reconstruction.
 	 */
 	public void signalWorkerForResume(String runId, prerna.om.Insight insight) {
 		// The approving user's insight is kept for the resumed run's thread
@@ -480,7 +477,7 @@ public final class AgentRunService {
 		}
 
 		// The messages come from the caller's copy of the run's room
-		return attachMessages(run, runId, resolveUser(insight));
+		return attachMessages(run, runId, resolveUserId(insight));
 	}
 
 	/**
@@ -509,11 +506,10 @@ public final class AgentRunService {
 		populatePendingActions(run, runId);
 		// Messages are read from the owner's room, as the owner sees them
 		if (includeMessages) {
-			attachMessages(run, runId, runOwner(run));
+			attachMessages(run, runId, ValueUtils.trimToNull(run.get("userId")));
 		}
-		// The owner's id and login type are left out of what the editor gets
+		// The owner's id is left out of what the editor gets
 		run.remove("userId");
-		run.remove("userType");
 		return run;
 	}
 
@@ -544,7 +540,7 @@ public final class AgentRunService {
 		populatePendingActions(run, trimmed);
 		// Messages are read from the room of the run's user
 		if (includeMessages) {
-			attachMessages(run, trimmed, runOwner(run));
+			attachMessages(run, trimmed, ValueUtils.trimToNull(run.get("userId")));
 		}
 		return run;
 	}
@@ -622,7 +618,7 @@ public final class AgentRunService {
 		List<String> closedRoomIds = new ArrayList<>();
 		// Each room is marked inactive for its user. A room read as inactive afterwards
 		// has its Redis copy of the messages dropped and counts as closed
-		for (Map.Entry<String, Pair<String, String>> room : tree.rooms().entrySet()) {
+		for (Map.Entry<String, String> room : tree.rooms().entrySet()) {
 			if (!ModelInferenceLogsUtils.doSetRoomToInactive(room.getValue(), room.getKey())) {
 				logger.warn("Unable to close roomId={}; its runs are still cancelled", room.getKey());
 			} else if (ModelInferenceLogsUtils.isRoomInActive(room.getValue(), room.getKey())) {
@@ -676,8 +672,8 @@ public final class AgentRunService {
 		String owner = userId.trim();
 		String type = ValueUtils.trimToNull(userType);
 		// Each room found, mapped to its owner, starting with the room itself
-		Map<String, Pair<String, String>> rooms = new LinkedHashMap<>();
-		rooms.put(roomId.trim(), Pair.with(owner, type));
+		Map<String, String> rooms = new LinkedHashMap<>();
+		rooms.put(roomId.trim(), owner);
 		// Two work lists: the rooms whose runs are still to be read, and the runs whose
 		// subagent runs are still to be read
 		Deque<String> roomsToRead = new ArrayDeque<>(List.of(roomId.trim()));
@@ -706,7 +702,7 @@ public final class AgentRunService {
 				runsToFollow.add(runId);
 				// Its room is read too when not known yet, such as a subagent's room
 				String runRoomId = ValueUtils.trimToNull(run.get("roomId"));
-				if (runRoomId != null && rooms.putIfAbsent(runRoomId, Pair.with(owner, type)) == null) {
+				if (runRoomId != null && rooms.putIfAbsent(runRoomId, owner) == null) {
 					roomsToRead.add(runRoomId);
 				}
 			}
@@ -924,154 +920,6 @@ public final class AgentRunService {
 	}
 
 	/**
-	 * Whether one of the caller's runs is working in a room: running, paused for
-	 * input, or resumed and about to continue.
-	 *
-	 * @param roomId  the room
-	 * @param insight the caller's insight
-	 * @return whether a run works there now
-	 */
-	public boolean isRunWorking(String roomId, Insight insight) {
-		return AgentRunStore.getWorkingRunMap(roomId, insight) != null;
-	}
-
-	/**
-	 * Whether one of the caller's subagents still works in a room's folder, which
-	 * it can share with the run that started it and go on using after that run has
-	 * ended.
-	 *
-	 * @param roomId  the room whose folder is shared
-	 * @param insight the caller's insight
-	 * @return whether a subagent is using the folder or is about to
-	 */
-	public boolean isSubagentUsingFolderOf(String roomId, Insight insight) {
-		return AgentRunStore.isSubagentUsingFolderOf(roomId, insight);
-	}
-
-	/**
-	 * Returns the caller's run working in a room, and the messages they sent while
-	 * a run worked there that still wait, oldest first. A room that is not the
-	 * caller's has neither.
-	 *
-	 * @param roomId  the room
-	 * @param insight the caller's insight
-	 * @return {@code activeRun}: the working run's runId, status and steerable, or
-	 *         null; and {@code waiting}: each message's runId, delivery, input,
-	 *         hasAttachments, dateCreated and state, WAITING or STALLED
-	 * @throws IllegalArgumentException when the room id is blank
-	 */
-	public Map<String, Object> getQueue(String roomId, Insight insight) {
-		// A room id is required
-		if (roomId == null || roomId.trim().isEmpty()) {
-			throw new IllegalArgumentException("roomId is required");
-		}
-		String room = roomId.trim();
-		// The caller's run that holds the room's turn: running, paused, or resumed
-		Map<String, Object> working = AgentRunStore.getWorkingRunMap(room, insight);
-		Map<String, Object> activeRun = null;
-		if (working != null) {
-			activeRun = new HashMap<>();
-			activeRun.put("runId", working.get("runId"));
-			activeRun.put("status", working.get("status"));
-			// Only the SEMOSS harness reads a message between its steps, and not in a run
-			// whose progress says it takes none
-			boolean takesNone = working.get("progress") instanceof Map<?, ?> progress
-					&& Boolean.FALSE.equals(progress.get("steerable"));
-			activeRun.put("steerable", isSemossHarness((String) working.get("harnessType")) && !takesNone);
-		}
-		// The caller's messages that never started, oldest first
-		List<AgentRunStore.WaitingRun> rows = AgentRunStore.getWaitingRuns(room, resolveUser(insight));
-		Timestamp stalledBefore = Timestamp
-				.valueOf(Utility.getCurrentSqlTimestampUTC().toLocalDateTime().minusSeconds(STALLED_AFTER_SECONDS));
-		// With nothing working, the first in line starts within a second or so. When it
-		// has not for a while, the server that took it in no longer holds it, and
-		// nothing behind it starts either
-		boolean lineStalled = false;
-		if (working == null && !rows.isEmpty()) {
-			Timestamp since = rows.getFirst().dateCreated();
-			Timestamp lastEnd = AgentRunStore.getLastCompletedAt(room, resolveUser(insight));
-			if (since == null || (lastEnd != null && lastEnd.after(since))) {
-				since = lastEnd;
-			}
-			lineStalled = since != null && since.before(stalledBefore);
-		}
-		List<Map<String, Object>> waiting = new ArrayList<>();
-		for (AgentRunStore.WaitingRun row : rows) {
-			AgentRunRequest request = row.request();
-			// Only what the person sent while a run worked: a run the platform queued,
-			// such as the follow-up to a child's result, is not theirs to remove
-			if (request == null || request.getDelivery() == null) {
-				continue;
-			}
-			Map<String, Object> message = new HashMap<>();
-			message.put("runId", row.runId());
-			message.put("delivery", request.getDelivery());
-			// The words the person typed, as a run's question shows them
-			message.put("input", AgentRunner.userText(request.getAgentParamMap(), request.getInput()));
-			if (AgentUserContent.isRich(request.getAgentParamMap())) {
-				message.put(AgentUserContent.FORMAT_KEY, request.getAgentParamMap().get(AgentUserContent.FORMAT_KEY));
-			}
-			message.put("hasAttachments", request.hasMedia());
-			message.put("dateCreated", ValueUtils.toStringOrNull(row.dateCreated()));
-			// A claim is a run reading the message now; one that stays was cut off
-			boolean stalled = row.claimedAt() == null ? lineStalled : row.claimedAt().before(stalledBefore);
-			message.put("state", stalled ? "STALLED" : "WAITING");
-			waiting.add(message);
-		}
-		Map<String, Object> queue = new HashMap<>();
-		queue.put("roomId", room);
-		queue.put("activeRun", activeRun);
-		queue.put("waiting", waiting);
-		return queue;
-	}
-
-	/**
-	 * Removes one of the caller's messages that still waits, so it never runs. The
-	 * removal is one conditional update: when the message started as a run, or the
-	 * working run read it, first, nothing is removed and the answer says so.
-	 *
-	 * @param runId   the waiting message's run
-	 * @param insight the caller's insight
-	 * @return runId, removed, and the row's status and queueState after the call
-	 * @throws IllegalArgumentException when the id is blank, or the caller has no
-	 *                                  run with it
-	 */
-	public Map<String, Object> removeQueued(String runId, Insight insight) {
-		// A run id is required
-		if (runId == null || runId.trim().isEmpty()) {
-			throw new IllegalArgumentException("runId is required");
-		}
-		String id = runId.trim();
-		// The caller's own message; another user's reads as missing
-		AgentRunRecord record = AgentRunStore.getRun(id, insight);
-		if (record == null) {
-			throw new IllegalArgumentException("No AGENT_RUN found for runId=" + id);
-		}
-		// Only a message sent while a run worked, which is what the queue lists. A
-		// claim older than the limit was cut off before the message was saved
-		boolean removed = record.request() != null && record.request().getDelivery() != null
-				&& AgentRunStore.removeWaitingRun(id, Timestamp.valueOf(
-						Utility.getCurrentSqlTimestampUTC().toLocalDateTime().minusSeconds(STALLED_AFTER_SECONDS)));
-		if (removed) {
-			// Its stream ends here when this server took the message in. The queue loop of
-			// the server that holds the sender's context lets it go on its next pass
-			AgentRunStreamService.get().markTerminal(id);
-		}
-		Map<String, Object> result = new HashMap<>();
-		result.put("runId", id);
-		result.put("removed", removed);
-		// What became of it, so a caller that lost the race can say why
-		Map<String, Object> run = AgentRunStore.getRunMap(id, insight);
-		if (run != null) {
-			result.put("status", run.get("status"));
-			if (run.containsKey("queueState")) {
-				result.put("queueState", run.get("queueState"));
-			}
-		}
-		return result;
-	}
-
-	/**
 	 * Cancels a run without the caller-facing checks {@link #stop} performs. Used
 	 * for cascades, where the run is being cancelled on the platform's behalf
 	 * rather than a user's.
@@ -1127,11 +975,6 @@ public final class AgentRunService {
 		// The run's progress, when the run map has it
 		if (run.containsKey("progress")) {
 			snapshot.put("progress", run.get("progress"));
-		}
-		// Only on a message that never ran as a run of its own: READ when the working
-		// run read it, REMOVED when its sender removed it
-		if (run.containsKey("queueState")) {
-			snapshot.put("queueState", run.get("queueState"));
 		}
 		// The other fields a poll carries, when the run map has them
 		for (String key : List.of("artifacts", "reviewOutcome", "warnings", "taskOutcome")) {
@@ -1229,17 +1072,15 @@ public final class AgentRunService {
 	 * Adds the room messages a run wrote to its run map, under messages, read from
 	 * the given user's copy of the run's room.
 	 *
-	 * @param run   the run map
-	 * @param runId the run
-	 * @param user  the id and login type of the user whose copy of the room is
-	 *              read, or null
+	 * @param run    the run map
+	 * @param runId  the run
+	 * @param userId the user whose copy of the room is read, or null
 	 * @return the same run map
 	 */
-	private static Map<String, Object> attachMessages(Map<String, Object> run, String runId,
-			Pair<String, String> user) {
+	private static Map<String, Object> attachMessages(Map<String, Object> run, String runId, String userId) {
 		String roomId = ValueUtils.trimToNull(run.get("roomId"));
 		// The run's room as the user holds it; none without a room id or a user
-		Room room = roomId != null && user != null ? ModelInferenceLogsUtils.getRoomById(roomId, user) : null;
+		Room room = roomId != null && userId != null ? ModelInferenceLogsUtils.getRoomById(roomId, userId) : null;
 		// The messages tagged with the run, in the shape the UIs read
 		List<Map<String, Object>> messages = room == null ? new ArrayList<>() : collectRunMessages(room, runId);
 		// One CLI harness keeps its activity in a transcript, which is merged in
@@ -1307,28 +1148,6 @@ public final class AgentRunService {
 			return null;
 		}
 		return user.getPrimaryLoginToken().getId();
-	}
-
-	/**
-	 * Reads the id and login type of the insight user's primary login.
-	 *
-	 * @param insight the caller's insight
-	 * @return the id and login type, or null when there is no primary login
-	 */
-	private static Pair<String, String> resolveUser(Insight insight) {
-		String userId = resolveUserId(insight);
-		return userId == null ? null : Pair.with(userId, resolveUserType(insight));
-	}
-
-	/**
-	 * Reads the owner of a run read as a map, from its userId and userType.
-	 *
-	 * @param run the run map
-	 * @return the owner's id and login type, or null when the run has no owner
-	 */
-	private static Pair<String, String> runOwner(Map<String, Object> run) {
-		String userId = ValueUtils.trimToNull(run.get("userId"));
-		return userId == null ? null : Pair.with(userId, ValueUtils.trimToNull(run.get("userType")));
 	}
 
 	/**

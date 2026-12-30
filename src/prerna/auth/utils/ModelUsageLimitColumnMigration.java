@@ -166,9 +166,9 @@ final class ModelUsageLimitColumnMigration {
 	@Deprecated
 	static boolean copyLimits(IRDBMSEngine securityDb, String table, List<String> columns) {
 		if ("ENGINEPERMISSION".equals(table)) {
-			// a person's limit on a model is copied with no login type, as the grants it
-			// moves from have none yet; setLimit gives it the one login type SMSS_USER
-			// has for the user id, and start up fills in the rest it can
+			// a person's limit on a model is copied with no login type, since a grant keeps
+			// only the user id; setLimit gives it the one login type SMSS_USER has for the
+			// user id, and start up fills in the rest it can
 			return copyLimits(securityDb, table, columns, ENGINE_LIMIT_COLUMNS, "ENGINEID", "USERID",
 					(engineId, userId) -> ModelUsageLimitKey.direct(engineId, userId, null), true);
 		}
@@ -235,8 +235,7 @@ final class ModelUsageLimitColumnMigration {
 			try {
 				int[] counts = QueryExecutionUtility.write(securityDb, connection -> copyLimits(connection, table,
 						allCols, oldColumns, firstSubjectColumn, secondSubjectColumn, keyOf, onModels));
-				// After the commit, so the limits cached on this server are read again
-				AccessChangeVersion.markChanged();
+				SecurityModelUsageLimitUtils.markChanged();
 				classLogger.info("Copied {} model usage limits from {} and skipped {} rows", counts[0], table,
 						counts[1]);
 				return true;
@@ -248,8 +247,8 @@ final class ModelUsageLimitColumnMigration {
 					return true;
 				}
 				if (attempt >= COPY_ATTEMPTS) {
-					classLogger.error("Unable to copy the model usage limits from {}. Its limit columns are kept, and "
-							+ "the copy runs again on the next start.", table, e);
+					classLogger.error("Unable to copy the model usage limits from " + table
+							+ ". Its limit columns are kept, and the copy runs again on the next start.", e);
 					return false;
 				}
 				classLogger.warn("Unable to copy the model usage limits from {}, such as while another server "
@@ -265,25 +264,9 @@ final class ModelUsageLimitColumnMigration {
 	}
 
 	/**
-	 * Copies the limits kept in one table's columns to the usage limit tables, in
-	 * the caller's transaction.
+	 * The copy, in the caller's transaction
 	 *
-	 * @param connection          the security database connection, in the caller's
-	 *                            transaction
-	 * @param table               the table whose columns keep the limits
-	 * @param allCols             every column the table has
-	 * @param oldColumns          the columns that keep a limit, the metric it
-	 *                            counts first
-	 * @param firstSubjectColumn  the first column that names whose limit a row
-	 *                            keeps
-	 * @param secondSubjectColumn the second column that names it
-	 * @param keyOf               makes the limit's key from the values of those two
-	 *                            columns
-	 * @param onModels            whether the limits are on one model each, rather
-	 *                            than across all models
 	 * @return how many limits were copied and how many rows skipped
-	 * @throws Exception when the limits cannot be copied, which rolls the whole
-	 *                   copy back
 	 */
 	private static int[] copyLimits(Connection connection, String table, List<String> allCols, String[] oldColumns,
 			String firstSubjectColumn, String secondSubjectColumn, BiFunction<String, String, ModelUsageLimitKey> keyOf,

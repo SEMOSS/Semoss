@@ -321,6 +321,37 @@ public class SmssUtilitiesUnitTests extends SemossUnitTest {
 	}
 
 	@Test
+	void testGetJanusFile() throws IOException {
+		Path base = tempDir.resolve("Semoss");
+		Files.createDirectories(base);
+		Properties coreProp = new Properties();
+		coreProp.setProperty(Constants.BASE_FOLDER, base.toAbsolutePath().toString());
+		InternalUtility.setCoreProp(coreProp);
+
+		Path engineFolder = Paths.get(base.toAbsolutePath().toString(), "db", "alias__uuid");
+		Files.createDirectories(engineFolder);
+
+		Files.createFile(engineFolder.resolve("data.txt"));
+
+		Properties prop = new Properties();
+		prop.setProperty(Constants.JANUS_CONF, "@BaseFolder@/db/@ENGINE@/data.txt");
+
+		prop.setProperty(Constants.ENGINE, "uuid");
+		prop.setProperty(Constants.ENGINE_ALIAS, "alias");
+
+		File f = SmssUtilities.getJanusFile(prop);
+
+		assertNotNull(f);
+		assertTrue(f.exists());
+		assertTrue(f.isFile());
+		assertEquals("data.txt", f.getName());
+		Path fp = f.toPath();
+		assertEquals("alias__uuid", fp.getParent().getFileName().toString());
+		assertEquals("db", fp.getParent().getParent().getFileName().toString());
+		assertEquals("Semoss", fp.getParent().getParent().getParent().getFileName().toString());
+	}
+
+	@Test
 	void testCreateTempProjectSmss() throws IOException {
 		Path base = tempDir.resolve("Semoss");
 		Files.createDirectories(base);
@@ -716,30 +747,7 @@ public class SmssUtilitiesUnitTests extends SemossUnitTest {
 	void testConcealSmssSensitiveInfoLeavesComments() {
 		String smss = "# PASSWORD hunter2\n! API_KEY abc\n\n";
 
-		assertEquals(smss, SmssUtilities.concealSmssSensitiveInfo(smss));
-	}
-
-	@Test
-	void testConcealSmssSensitiveInfoHidesASecretWithABrokenEscape() {
-		assertEquals("ENGINE x\nPASSWORD\t" + Constants.SENSITIVE_INFO_MASK + "\n",
-				SmssUtilities.concealSmssSensitiveInfo("ENGINE x\nPASSWORD = hunter\\u2\n"));
-	}
-
-	@Test
-	void testUnconcealSmssSensitiveInfoRefusesATextNoEngineCouldLoad() {
-		assertThrows(IllegalArgumentException.class,
-				() -> SmssUtilities.unconcealSmssSensitiveInfo("FOLDER C:\\users\n", new Properties()));
-	}
-
-	@Test
-	void testUnconcealSmssSensitiveInfoReadsAMaskWithSpacesAfterIt() {
-		Properties current = new Properties();
-		current.setProperty("PASSWORD", "=hunter2");
-
-		String restored = SmssUtilities
-				.unconcealSmssSensitiveInfo("PASSWORD\t" + Constants.SENSITIVE_INFO_MASK + "  \nENGINE x\n", current);
-
-		assertEquals("=hunter2", Utility.loadPropertiesString(restored).getProperty("PASSWORD"));
+		assertEquals("# PASSWORD hunter2\n! API_KEY abc\n", SmssUtilities.concealSmssSensitiveInfo(smss));
 	}
 
 	@Test

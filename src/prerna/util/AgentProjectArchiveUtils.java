@@ -147,7 +147,7 @@ public final class AgentProjectArchiveUtils {
 			resources.add(row);
 		}
 		JsonElement config = workspace.get("config_json");
-		ModelInferenceLogsUtils.importWorkspaceEntry(projectId, User.getPrimaryUserIdAndTypePair(user),
+		ModelInferenceLogsUtils.importWorkspaceEntry(projectId, user.getPrimaryLoginToken().getId(),
 				string(workspace, "name", true), string(workspace, "description", false),
 				string(workspace, "system_prompt", false), workspace.get("is_active").getAsBoolean(),
 				config == null || config.isJsonNull() ? null : config.toString(), resources, replace);

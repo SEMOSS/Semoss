@@ -34,10 +34,8 @@ import java.util.UUID;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 
 import prerna.auth.AuthProvider;
-import prerna.auth.User;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.query.querystruct.SelectQueryStruct;
@@ -147,16 +145,11 @@ public class SecurityAPIUserUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Creates an API user, whose account awaits its first sign in, with a new
-	 * client id and secret key.
 	 * 
-	 * @param createdBy the signed in user creating it, recorded as the account's
-	 *                  creator, or null when no one is signed in
-	 * @param name      the API user's name
-	 * @return the client id and the secret key, which is not stored and is returned
-	 *         only this once
+	 * @param name
+	 * @return
 	 */
-	public static Map<String, String> createAPIUser(User createdBy, String name) {
+	public static Map<String, String> createAPIUser(String name) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		Map<String, String> details = new HashMap<>();
 		// The client id and secret key are random UUIDs. Only the secret key's
@@ -167,12 +160,10 @@ public class SecurityAPIUserUtils extends AbstractSecurityUtils {
 		String hashedPassword = (AbstractSecurityUtils.hash(secretKey, salt));
 
 		java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
-		Pair<String, String> creator = createdBy == null ? null : User.getPrimaryUserIdAndTypePair(createdBy);
 
 		String insertQuery = "INSERT INTO " + SMSS_USER_TABLE_NAME
 				+ " (ID, NAME, USERNAME, EMAIL, TYPE, ADMIN, PASSWORD, SALT, DATECREATED, "
-				+ "LOCKED, PHONE, PHONEEXTENSION, COUNTRYCODE, CREATEDBY, CREATEDBYTYPE, AWAITINGFIRSTLOGIN) "
-				+ "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+				+ "LOCKED, PHONE, PHONEEXTENSION, COUNTRYCODE) " + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)";
 
 		try {
 			QueryExecutionUtility.executeUpdate(securityDb, insertQuery, ps -> {
@@ -192,14 +183,6 @@ public class SecurityAPIUserUtils extends AbstractSecurityUtils {
 				ps.setNull(parameterIndex++, java.sql.Types.VARCHAR);
 				ps.setNull(parameterIndex++, java.sql.Types.VARCHAR);
 				ps.setNull(parameterIndex++, java.sql.Types.VARCHAR);
-				if (creator == null) {
-					ps.setNull(parameterIndex++, java.sql.Types.VARCHAR);
-					ps.setNull(parameterIndex++, java.sql.Types.VARCHAR);
-				} else {
-					ps.setString(parameterIndex++, creator.getValue0());
-					ps.setString(parameterIndex++, creator.getValue1());
-				}
-				ps.setBoolean(parameterIndex++, true);
 			});
 		} catch (RuntimeException e) {
 			throw e;

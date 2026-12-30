@@ -43,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -85,9 +86,8 @@ import prerna.util.sql.AbstractSqlQueryUtil;
  * </p>
  *
  * <p>
- * Every write ends with {@link AccessChangeVersion#markChanged()}, called once
- * its transaction has committed, so the limits cached on this server are read
- * again.
+ * Every write ends with {@link #markChanged()}, called once its transaction has
+ * committed, so the limits cached on this server are read again.
  * </p>
  *
  * <ul>
@@ -99,9 +99,13 @@ import prerna.util.sql.AbstractSqlQueryUtil;
  * <li><b>One row per key.</b> Nothing in the database enforces it, so a read
  * takes the row changed last should two exist, and the next write for the key
  * replaces both.</li>
- * <li><b>A Direct Limit and its login type.</b> A Direct Limit keeps the login
- * type of its grant in {@code ENGINEPERMISSION}. Read a Direct Limit with
- * {@link #findDirectLimit}.</li>
+ * <li><b>A Direct Limit and its login type.</b> {@code ENGINEPERMISSION} keeps
+ * only the user id, but a Direct Limit keeps the login type too; one whose type
+ * is not known is kept with none and applies to the user id on any login. Read
+ * a Direct Limit with {@link #findDirectLimit}, which falls back to it.</li>
+ * <li><b>The version is per server.</b> On a cluster, the other servers read a
+ * change when the paths they cached expire, within half a minute
+ * ({@code ModelUsageGuard}).</li>
  * </ul>
  */
 public final class SecurityModelUsageLimitUtils {
@@ -116,18 +120,18 @@ public final class SecurityModelUsageLimitUtils {
 			+ "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)";
 	private static final String INSERT_RULE = "INSERT INTO MODELUSAGELIMITRULE (LIMITID, METRIC, AMOUNT, "
 			+ "LIMITWINDOW, WINDOWLENGTH, COUNTS) VALUES (?,?,?,?,?,?)";
-	/**
-	 * The condition that a Direct Limit has no grant left to apply to: no grant on
-	 * its model with its id and its login type. A limit kept with no login type, as
-	 * the first admin's is before their first sign in, belongs to the grant kept
-	 * with none.
-	 */
-	private static final String NO_GRANT_FOR_LIMIT = "NOT EXISTS (SELECT 1 FROM ENGINEPERMISSION P "
-			+ "WHERE P.USERID = MODELUSAGELIMIT.SUBJECTID AND P.ENGINEID = MODELUSAGELIMIT.ENGINEID "
-			+ "AND (P.TYPE = MODELUSAGELIMIT.SUBJECTTYPE "
-			+ "OR (P.TYPE IS NULL AND MODELUSAGELIMIT.SUBJECTTYPE IS NULL)))";
 	private static final String SELECT_LOGIN_TYPES = "SELECT DISTINCT TYPE FROM SMSS_USER WHERE ID = ? "
 			+ "AND TYPE IS NOT NULL AND TYPE <> ''";
+	/**
+	 * Gives each grant's limit kept with no login type the login type of its user
+	 * id, when the id has exactly one login in SMSS_USER
+	 */
+	private static final String FILL_DIRECT_LOGIN_TYPES = "UPDATE MODELUSAGELIMIT SET SUBJECTTYPE = "
+			+ "(SELECT MIN(U.TYPE) FROM SMSS_USER U WHERE U.ID = MODELUSAGELIMIT.SUBJECTID "
+			+ "AND U.TYPE IS NOT NULL AND U.TYPE <> '') "
+			+ "WHERE LIMITTYPE = ? AND ENGINEID IS NOT NULL AND SUBJECTTYPE IS NULL "
+			+ "AND (SELECT COUNT(DISTINCT U.TYPE) FROM SMSS_USER U WHERE U.ID = MODELUSAGELIMIT.SUBJECTID "
+			+ "AND U.TYPE IS NOT NULL AND U.TYPE <> '') = 1";
 
 	// Shared rules first, then each person's; within each, by metric and window in
 	// the order their enums list them, then by window length
@@ -137,8 +141,39 @@ public final class SecurityModelUsageLimitUtils {
 			.thenComparing(rule -> rule.getWindow() == null ? 0 : rule.getWindow().ordinal())
 			.thenComparing(ModelUsageLimitRule::getWindowLength);
 
+	/**
+	 * Bumped after every write has committed, so cached limits know they may be out
+	 * of date
+	 */
+	private static final AtomicLong VERSION = new AtomicLong();
+
 	private SecurityModelUsageLimitUtils() {
 
+	}
+
+	/**
+	 * The version of the limits on this server, which a cache such as
+	 * {@code ModelUsageGuard}'s compares to tell whether what it read is out of
+	 * date.
+	 *
+	 * @return a number that changes whenever a limit, or a grant or a team
+	 *         membership that decides which limit applies, is written on this
+	 *         server
+	 */
+	public static long version() {
+		return VERSION.get();
+	}
+
+	/**
+	 * Marks the limits as changed. Every write that changes a limit, or a grant or
+	 * a team membership that decides which limit applies, calls it once its
+	 * transaction has committed: a cache that read the limits during the
+	 * transaction then reads them again, rather than keep what it read under the
+	 * new version. The writing methods here, such as {@link #setLimit}, leave it to
+	 * their callers, since they run inside the caller's transaction.
+	 */
+	static void markChanged() {
+		VERSION.incrementAndGet();
 	}
 
 	/*
@@ -170,25 +205,28 @@ public final class SecurityModelUsageLimitUtils {
 
 	/**
 	 * The limit on a person's grant on a model, from the model's limits. A grant's
-	 * limit is kept with the person's login type, as the grant is.
+	 * limit is kept with the person's login type; one whose login type is not known
+	 * is kept with none, and applies to the user id on any login.
 	 *
 	 * @param limits   the model's limits, from {@link #getEngineLimits}
 	 * @param engineId the model
 	 * @param userId   the user id
 	 * @param type     the login type, or null when it is not known
-	 * @return the limit kept with the login type; with no login type given, the one
-	 *         kept with none, else the only one the user id has; or null when none
-	 *         is defined
+	 * @return the limit kept with the login type, else the one kept with none,
+	 *         else, with no login type given, the only one the user id has; or null
+	 *         when none is defined
 	 */
 	public static ModelUsageLimit findDirectLimit(Map<ModelUsageLimitKey, ModelUsageLimit> limits, String engineId,
 			String userId, String type) {
 		if (limits == null || engineId == null || userId == null) {
 			return null;
 		}
-		if (type != null) {
-			return limits.get(ModelUsageLimitKey.direct(engineId, userId, type));
-		}
 		ModelUsageLimitKey untyped = ModelUsageLimitKey.direct(engineId, userId, null);
+		// A login type given: the limit kept with it, else the one kept with none
+		if (type != null) {
+			ModelUsageLimit typed = limits.get(ModelUsageLimitKey.direct(engineId, userId, type));
+			return typed != null ? typed : limits.get(untyped);
+		}
 		// No login type given: the limit kept with none, else the user id's only one
 		if (limits.containsKey(untyped)) {
 			return limits.get(untyped);
@@ -217,7 +255,6 @@ public final class SecurityModelUsageLimitUtils {
 	 * @param userId     the user id
 	 * @return its login type when it has exactly one login in SMSS_USER with a
 	 *         login type, or null
-	 * @throws Exception when the logins cannot be read
 	 */
 	static String loginTypeOf(Connection connection, String userId) throws Exception {
 		if (userId == null || userId.isBlank()) {
@@ -226,6 +263,26 @@ public final class SecurityModelUsageLimitUtils {
 		List<String> types = QueryExecutionUtility.queryList(connection, SELECT_LOGIN_TYPES,
 				ps -> ps.setString(1, userId), rs -> rs.getString(1));
 		return types.size() == 1 ? types.get(0) : null;
+	}
+
+	/**
+	 * Gives the grants' limits kept with no login type the login type of their user
+	 * id, where it has exactly one login. The rest stay with none and apply to the
+	 * user id on any login. Run at start up.
+	 *
+	 * @param securityDb the security database
+	 */
+	static void fillDirectLimitLoginTypes(IRDBMSEngine securityDb) {
+		try {
+			int filled = QueryExecutionUtility.write(securityDb, connection -> QueryExecutionUtility
+					.executeUpdate(connection, FILL_DIRECT_LOGIN_TYPES, ps -> ps.setString(1, Type.USER.name())));
+			if (filled > 0) {
+				classLogger.info("Gave {} usage limits on people's grants their login type", filled);
+				markChanged();
+			}
+		} catch (Exception e) {
+			classLogger.warn("Unable to give the usage limits on people's grants their login type", e);
+		}
 	}
 
 	/**
@@ -308,14 +365,6 @@ public final class SecurityModelUsageLimitUtils {
 		return getLimit(ModelUsageLimitKey.teamTotal(teamId, teamType));
 	}
 
-	/**
-	 * Reads limits with their rules in one query. A key whose limit is on several
-	 * rows takes it from the one changed last.
-	 *
-	 * @param sql    the query on the limits and their rules
-	 * @param values the values to bind, in order
-	 * @return each key's limit; a key with no row is not in the map
-	 */
 	private static Map<ModelUsageLimitKey, ModelUsageLimit> readLimits(String sql, List<?> values) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		Map<ModelUsageLimitKey, Boolean> unlimited = new LinkedHashMap<>();
@@ -402,16 +451,6 @@ public final class SecurityModelUsageLimitUtils {
 		return row.getValue0().compareTo(other.getValue0()) > 0;
 	}
 
-	/**
-	 * Builds a rule from the columns of its row.
-	 *
-	 * @param metric       what it counts, the name of a {@link Metric}
-	 * @param amount       how much it allows
-	 * @param window       the window it counts in, the name of a {@link Window}
-	 * @param windowLength how many minutes or hours the window is, or null for 1
-	 * @param counts       whose use it counts, the name of a {@link Counts}
-	 * @return the rule
-	 */
 	private static ModelUsageLimitRule ruleOf(String metric, Long amount, String window, Integer windowLength,
 			String counts) {
 		int length = windowLength == null ? 1 : windowLength;
@@ -428,8 +467,7 @@ public final class SecurityModelUsageLimitUtils {
 	 * deleted, its rules first, and one new row is written, which keeps when the
 	 * limit was first added and by whom. So a key has one row, even when two writes
 	 * made more than one. Validate the limit first with {@link #requireValid}. The
-	 * caller calls {@link AccessChangeVersion#markChanged()} once its transaction
-	 * has committed.
+	 * caller calls {@link #markChanged()} once its transaction has committed.
 	 * <p>
 	 * It is package-private, and runs in the caller's transaction, because every
 	 * limit is written by code that has already checked who may change it: a
@@ -440,10 +478,10 @@ public final class SecurityModelUsageLimitUtils {
 	 * @param connection the security database connection, in the caller's
 	 *                   transaction
 	 * @param limitKey   which limit. A person's grant on a model is kept with their
-	 *                   login type, read from SMSS_USER when it is not given.
+	 *                   login type, read from SMSS_USER when it is not given, and
+	 *                   writing it replaces the row kept with no login type.
 	 * @param limit      the limit, or null to remove it, leaving no limit defined
 	 * @param by         who is changing it, as user id and login type
-	 * @throws Exception when the security database cannot be written
 	 */
 	static void setLimit(Connection connection, ModelUsageLimitKey limitKey, ModelUsageLimit limit,
 			Pair<String, String> by) throws Exception {
@@ -521,11 +559,6 @@ public final class SecurityModelUsageLimitUtils {
 
 	/**
 	 * Removes every limit on a model, for when the model is deleted.
-	 *
-	 * @param connection the security database connection, in the caller's
-	 *                   transaction
-	 * @param engineId   the model
-	 * @throws Exception when the security database cannot be written
 	 */
 	static void deleteEngineLimits(Connection connection, String engineId) throws Exception {
 		deleteWhere(connection, "ENGINEID = ?", List.of(engineId));
@@ -538,7 +571,6 @@ public final class SecurityModelUsageLimitUtils {
 	 * @param connection        the caller's transaction
 	 * @param granteeEngineId   the app or engine
 	 * @param granteeEngineType its catalog type, {@code PROJECT} for an app
-	 * @throws Exception when the security database cannot be written
 	 */
 	static void deleteGranteeLimits(Connection connection, String granteeEngineId, String granteeEngineType)
 			throws Exception {
@@ -552,7 +584,6 @@ public final class SecurityModelUsageLimitUtils {
 	 *
 	 * @param connection the caller's transaction
 	 * @param engineId   the engine
-	 * @throws Exception when the security database cannot be written
 	 */
 	static void deleteEngineGranteeLimits(Connection connection, String engineId) throws Exception {
 		deleteWhere(connection, "LIMITTYPE = ? AND SUBJECTID = ? AND SUBJECTTYPE <> ?",
@@ -565,7 +596,6 @@ public final class SecurityModelUsageLimitUtils {
 	 *
 	 * @param connection the caller's connection
 	 * @param limitType  the {@code LIMITTYPE} to remove
-	 * @throws Exception when the security database cannot be written
 	 */
 	static void deleteLimitsOfType(Connection connection, String limitType) throws Exception {
 		deleteWhere(connection, "LIMITTYPE = ?", List.of(limitType));
@@ -574,12 +604,6 @@ public final class SecurityModelUsageLimitUtils {
 	/**
 	 * Removes a team's limits on every model and its total, for when the team is
 	 * deleted.
-	 *
-	 * @param connection the security database connection, in the caller's
-	 *                   transaction
-	 * @param teamId     the team id
-	 * @param teamType   the team's type
-	 * @throws Exception when the security database cannot be written
 	 */
 	static void deleteTeamLimits(Connection connection, String teamId, String teamType) throws Exception {
 		deleteWhere(connection, "LIMITTYPE = ? AND SUBJECTID = ? AND SUBJECTTYPE = ?",
@@ -588,12 +612,6 @@ public final class SecurityModelUsageLimitUtils {
 
 	/**
 	 * Removes a person's all-models default, for when the person is deleted.
-	 *
-	 * @param connection the security database connection, in the caller's
-	 *                   transaction
-	 * @param userId     the person's user id
-	 * @param type       the person's login type
-	 * @throws Exception when the security database cannot be written
 	 */
 	static void deleteAllModelsDefault(Connection connection, String userId, String type) throws Exception {
 		deleteWhere(connection, "ENGINEID IS NULL AND LIMITTYPE = ? AND SUBJECTID = ? AND SUBJECTTYPE = ?",
@@ -601,93 +619,40 @@ public final class SecurityModelUsageLimitUtils {
 	}
 
 	/**
-	 * Removes the limit on a person's grant on a model, for when the grant is
-	 * removed: the limit kept with the grant's login type, or the one kept with
-	 * none for a grant kept with none. Any other limit of the id on the model that
-	 * no grant is left for goes too, as {@link #deleteDirectLimitsWithoutGrant}
-	 * finds them.
-	 *
-	 * @param connection the security database connection, in the caller's
-	 *                   transaction
-	 * @param engineId   the model
-	 * @param userId     the person's user id
-	 * @param userType   the login type of the grant removed, or null for a grant
-	 *                   kept with none
-	 * @throws Exception when the security database cannot be written
+	 * Removes the limits on a person's grant on a model, on every login type, for
+	 * when the grant is removed: ENGINEPERMISSION keeps only the user id, so the
+	 * grant was the same for each of them.
 	 */
-	static void deleteDirectLimits(Connection connection, String engineId, String userId, String userType)
-			throws Exception {
-		if (userType == null) {
-			deleteWhere(connection, "ENGINEID = ? AND LIMITTYPE = ? AND SUBJECTID = ? AND SUBJECTTYPE IS NULL",
-					List.of(engineId, Type.USER.name(), userId));
-		} else {
-			deleteWhere(connection, "ENGINEID = ? AND LIMITTYPE = ? AND SUBJECTID = ? AND SUBJECTTYPE = ?",
-					List.of(engineId, Type.USER.name(), userId, userType));
-		}
-		deleteWhere(connection, "ENGINEID = ? AND LIMITTYPE = ? AND SUBJECTID = ? AND " + NO_GRANT_FOR_LIMIT,
-				List.of(engineId, Type.USER.name(), userId));
-	}
-
-	/**
-	 * Removes the Direct Limit of a person on a model that is kept with no login
-	 * type, for when its user id has logins of several types or no account, so the
-	 * limit cannot say whose it is.
-	 *
-	 * @param connection the security database connection, in the caller's
-	 *                   transaction
-	 * @param engineId   the model
-	 * @param userId     the person's user id
-	 * @return how many limits it removed; 0 when another server removed it first
-	 * @throws Exception when the limit cannot be removed
-	 */
-	static int deleteUntypedDirectLimit(Connection connection, String engineId, String userId) throws Exception {
-		return deleteWhere(connection, "ENGINEID = ? AND LIMITTYPE = ? AND SUBJECTID = ? AND SUBJECTTYPE IS NULL",
+	static void deleteDirectLimits(Connection connection, String engineId, String userId) throws Exception {
+		deleteWhere(connection, "ENGINEID = ? AND LIMITTYPE = ? AND SUBJECTID = ?",
 				List.of(engineId, Type.USER.name(), userId));
 	}
 
 	/**
 	 * Removes the limits on a person's grants that no longer exist, for when their
-	 * grants are removed or replaced, such as by the login sync. A limit stays
-	 * while its login holds a grant on the model.
-	 *
-	 * @param connection the security database connection, in the caller's
-	 *                   transaction
-	 * @param userId     the person's user id
-	 * @throws Exception when the security database cannot be written
+	 * grants are removed or replaced, such as by the login sync.
 	 */
 	static void deleteDirectLimitsWithoutGrant(Connection connection, String userId) throws Exception {
-		deleteWhere(connection, "ENGINEID IS NOT NULL AND LIMITTYPE = ? AND SUBJECTID = ? AND " + NO_GRANT_FOR_LIMIT,
+		deleteWhere(connection,
+				"ENGINEID IS NOT NULL AND LIMITTYPE = ? AND SUBJECTID = ? AND NOT EXISTS (SELECT 1 FROM "
+						+ "ENGINEPERMISSION P WHERE P.USERID = MODELUSAGELIMIT.SUBJECTID "
+						+ "AND P.ENGINEID = MODELUSAGELIMIT.ENGINEID)",
 				List.of(Type.USER.name(), userId));
 	}
 
 	/**
 	 * Deletes the limit rows that match, their rules first. The caller calls
-	 * {@link AccessChangeVersion#markChanged()} once its transaction has committed.
-	 *
-	 * @param connection the security database connection, in the caller's
-	 *                   transaction
-	 * @param where      the condition on {@code MODELUSAGELIMIT} that picks the
-	 *                   rows
-	 * @param values     the values the condition binds, in order
-	 * @return how many limit rows it deleted
-	 * @throws Exception when the security database cannot be written
+	 * {@link #markChanged()} once its transaction has committed.
 	 */
-	private static int deleteWhere(Connection connection, String where, List<String> values) throws Exception {
+	private static void deleteWhere(Connection connection, String where, List<String> values) throws Exception {
 		// The rules go first, while the limit rows that select them are still there
 		QueryExecutionUtility.executeUpdate(connection,
 				"DELETE FROM MODELUSAGELIMITRULE WHERE LIMITID IN (SELECT ID FROM MODELUSAGELIMIT WHERE " + where + ")",
 				ps -> bindAll(ps, values));
-		return QueryExecutionUtility.executeUpdate(connection, "DELETE FROM MODELUSAGELIMIT WHERE " + where,
+		QueryExecutionUtility.executeUpdate(connection, "DELETE FROM MODELUSAGELIMIT WHERE " + where,
 				ps -> bindAll(ps, values));
 	}
 
-	/**
-	 * Binds values to a statement's parameters in order, from the first.
-	 *
-	 * @param ps     the statement
-	 * @param values the values
-	 * @throws SQLException when a value cannot be bound
-	 */
 	private static void bindAll(PreparedStatement ps, List<String> values) throws SQLException {
 		for (int i = 0; i < values.size(); i++) {
 			ps.setString(i + 1, values.get(i));
@@ -700,13 +665,19 @@ public final class SecurityModelUsageLimitUtils {
 	 *
 	 * @param key    which limit
 	 * @param values the values to bind, which this adds to
-	 * @return the condition that matches every row of the key
+	 * @return the condition that matches every row of the key; for a grant's limit
+	 *         with a login type, the row kept with no login type too, so writing
+	 *         the limit replaces it
 	 */
 	private static String keyMatches(ModelUsageLimitKey key, List<String> values) {
 		values.add(key.type().name());
-		return "LIMITTYPE = ? AND " + matches("ENGINEID", key.engineId(), values) + " AND "
-				+ matches("SUBJECTID", key.subjectId(), values) + " AND "
-				+ matches("SUBJECTTYPE", key.subjectType(), values);
+		String subject = "LIMITTYPE = ? AND " + matches("ENGINEID", key.engineId(), values) + " AND "
+				+ matches("SUBJECTID", key.subjectId(), values) + " AND ";
+		if (key.isDirect() && key.subjectType() != null) {
+			values.add(key.subjectType());
+			return subject + "(SUBJECTTYPE = ? OR SUBJECTTYPE IS NULL)";
+		}
+		return subject + matches("SUBJECTTYPE", key.subjectType(), values);
 	}
 
 	/**
@@ -724,15 +695,6 @@ public final class SecurityModelUsageLimitUtils {
 		return null;
 	}
 
-	/**
-	 * Writes a condition that matches a column to a value, or to being empty when
-	 * there is no value, since an equals sign never matches a null.
-	 *
-	 * @param column the column
-	 * @param value  the value, or null for an empty column
-	 * @param values the values to bind, which this adds to when there is one
-	 * @return the condition
-	 */
 	private static String matches(String column, String value, List<String> values) {
 		if (value == null) {
 			return column + " IS NULL";
@@ -751,7 +713,6 @@ public final class SecurityModelUsageLimitUtils {
 	 * @param adminUtils the admin utilities, which prove the user is an admin
 	 * @param user       the admin
 	 * @param limit      the limit, or null to remove it
-	 * @throws Exception when the security database cannot be written
 	 */
 	public static void setPlatformDefault(SecurityAdminUtils adminUtils, User user, ModelUsageLimit limit)
 			throws Exception {
@@ -766,7 +727,6 @@ public final class SecurityModelUsageLimitUtils {
 	 * @param teamId     the team id
 	 * @param teamType   the team's type
 	 * @param limit      the limit, or null to remove it
-	 * @throws Exception                when the security database cannot be written
 	 * @throws IllegalArgumentException when the team does not exist
 	 */
 	public static void setTeamTotal(SecurityAdminUtils adminUtils, User user, String teamId, String teamType,
@@ -780,16 +740,6 @@ public final class SecurityModelUsageLimitUtils {
 		saveAsAdmin(adminUtils, user, ModelUsageLimitKey.teamTotal(teamId, teamType), limit);
 	}
 
-	/**
-	 * Checks a limit that is not on one model, saves it as an admin and records the
-	 * change on the audit trail.
-	 *
-	 * @param adminUtils the admin utilities, which prove the user is an admin
-	 * @param user       the admin
-	 * @param key        which limit
-	 * @param limit      the limit, or null to remove it
-	 * @throws Exception when the security database cannot be written
-	 */
 	private static void saveAsAdmin(SecurityAdminUtils adminUtils, User user, ModelUsageLimitKey key,
 			ModelUsageLimit limit) throws Exception {
 		requireAdmin(adminUtils);
@@ -801,16 +751,10 @@ public final class SecurityModelUsageLimitUtils {
 			setLimit(connection, key, valid, by);
 			return null;
 		});
-		AccessChangeVersion.markChanged();
+		markChanged();
 		ModelUsageLimitAudit.recordAdminChange(user, key, before, valid);
 	}
 
-	/**
-	 * Refuses a call made without the admin utilities, which only an admin is
-	 * given.
-	 *
-	 * @param adminUtils the admin utilities, or null
-	 */
 	private static void requireAdmin(SecurityAdminUtils adminUtils) {
 		if (adminUtils == null) {
 			throw new IllegalArgumentException("Admin mode needs the admin utilities");
@@ -862,7 +806,6 @@ public final class SecurityModelUsageLimitUtils {
 			if (rule == null) {
 				continue;
 			}
-			// A rule with no amount is kept, so findProblem can say what is wrong with it
 			if (rule.getAmount() == null || rule.getAmount() != 0L) {
 				rules.add(rule);
 			}
@@ -905,10 +848,7 @@ public final class SecurityModelUsageLimitUtils {
 		if (limit == null) {
 			return null;
 		}
-		// A ceiling is a total: the model's, or a team's across all models
 		boolean ceiling = key.isCeiling();
-		// Unlimited has no rules. A total and the General Platform Limit cannot be
-		// Unlimited, since having no limit defined already means that
 		if (limit.isUnlimited()) {
 			if (!limit.getRules().isEmpty()) {
 				return "An Unlimited limit has no rules";
@@ -918,13 +858,9 @@ public final class SecurityModelUsageLimitUtils {
 			}
 			return null;
 		}
-		// A shared rule counts several people together,
-		// so it needs a limit that several people use
 		boolean canShare = key.type() == Type.TEAM || key.type() == Type.PUBLIC || key.type() == Type.MODEL
 				|| key.type() == Type.ENGINE;
 		Set<String> measures = new HashSet<>();
-		// Each rule on its own: complete, a length its window allows, an amount, and a
-		// kind of counting that fits where the limit is defined
 		for (ModelUsageLimitRule rule : limit.getRules()) {
 			if (rule.getMetric() == null || rule.getWindow() == null || rule.getCounts() == null) {
 				return "Each rule needs a metric, a window and whose use it counts";
@@ -947,8 +883,6 @@ public final class SecurityModelUsageLimitUtils {
 			if (rule.getMetric() == Metric.COST && key.engineId() != null && !costLimitsAvailable) {
 				return "This model has no known prices, so its limits cannot count cost";
 			}
-			// Two rules that count the same thing over
-			// the same window would contradict each other
 			if (!measures.add(rule.getMetric() + ":" + rule.getWindow() + ":" + rule.getWindowLength() + ":"
 					+ rule.getCounts())) {
 				return "A limit has only one rule for each metric, window and whose use it counts";
@@ -957,17 +891,8 @@ public final class SecurityModelUsageLimitUtils {
 		return null;
 	}
 
-	/**
-	 * Checks a rule's window length: 1 for any window, or several minutes or hours
-	 * up to a maximum.
-	 *
-	 * @param rule the rule
-	 * @return why the length is not allowed, or null when it is
-	 */
 	private static String findWindowLengthProblem(ModelUsageLimitRule rule) {
 		Integer length = rule.getWindowLengthOrNull();
-		// A length of 1, or none given, is allowed for every window. Only minute and
-		// hour windows can be longer, each up to its own maximum
 		if (length == null || length == 1) {
 			return null;
 		}
@@ -983,12 +908,6 @@ public final class SecurityModelUsageLimitUtils {
 		return "Only minute and hour windows can be more than one minute or hour long";
 	}
 
-	/**
-	 * Names a limit for the message of a problem with it.
-	 *
-	 * @param key which limit
-	 * @return the limit's name, to start a sentence with
-	 */
 	private static String describe(ModelUsageLimitKey key) {
 		switch (key.type()) {
 		case MODEL:
@@ -1000,7 +919,7 @@ public final class SecurityModelUsageLimitUtils {
 		case PUBLIC:
 			return "The Public Use Limit";
 		case ENGINE:
-			return key.isProjectGrantee() ? "An app's limit" : "An engine's limit";
+			return key.isAppGrantee() ? "An app's limit" : "An engine's limit";
 		default:
 			return "A person's limit";
 		}
