@@ -300,11 +300,12 @@ public final class SandboxedJavaExecution {
 
 	/**
 	 * The sandbox root set on the current thread, without the global fallback, so
-	 * work handed to another thread can open files in the same folder.
+	 * work handed to another thread can open files in the same folder, and a pixel
+	 * run inside another can put the outer one's folder back when it ends.
 	 *
 	 * @return the user's chroot folder, or null when none is set on this thread
 	 */
-	static String sandboxRootForCurrentThread() {
+	public static String sandboxRootForCurrentThread() {
 		return THREAD_SANDBOX_ROOT.get();
 	}
 

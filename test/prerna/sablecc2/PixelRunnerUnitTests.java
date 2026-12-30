@@ -28,28 +28,77 @@
 package prerna.sablecc2;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.when;
 
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
 
+import prerna.auth.User;
+import prerna.om.Insight;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.security.SecretRedactor;
 import prerna.usertracking.AuditSanitizer;
+import prerna.util.Constants;
+import prerna.util.SandboxedJavaExecution;
+import prerna.util.SymlinkHelper;
+import prerna.util.Utility;
 
 class PixelRunnerUnitTests {
 
 	private static final String OWNER = "pixel-runner-model";
 	private static final String KEY = "sk-live-0a1b2c3d4e5f6a7b8c9d";
 
+	@TempDir
+	Path folder;
+
 	@AfterEach
 	void forgetRecordedSecrets() {
 		SecretRedactor.forgetSecrets(OWNER);
+		SandboxedJavaExecution.clearSandboxRootForCurrentThread();
+	}
+
+	@Test
+	void aPixelRunInsideAnotherLeavesTheOuterOneItsSandboxFolder() {
+		String outer = this.folder.resolve("outer").toString();
+		String inner = this.folder.resolve("inner").toString();
+		SandboxedJavaExecution.setSandboxRootForCurrentThread(outer);
+
+		assertEquals(inner, sandboxRootWhileRunning("1;", inner));
+
+		assertEquals(outer, SandboxedJavaExecution.sandboxRootForCurrentThread());
+	}
+
+	@Test
+	void aNestedPixelThatDoesNotParseLeavesTheOuterOneItsSandboxFolder() {
+		String outer = this.folder.resolve("outer").toString();
+		SandboxedJavaExecution.setSandboxRootForCurrentThread(outer);
+
+		sandboxRootWhileRunning("Broken(", this.folder.resolve("inner").toString());
+
+		assertEquals(outer, SandboxedJavaExecution.sandboxRootForCurrentThread());
+	}
+
+	@Test
+	void aPixelThatIsNotNestedLeavesNoSandboxFolderOnTheThread() {
+		String root = this.folder.toString();
+
+		assertEquals(root, sandboxRootWhileRunning("1;", root));
+
+		assertNull(SandboxedJavaExecution.sandboxRootForCurrentThread());
 	}
 
 	@Test
@@ -112,6 +161,34 @@ class PixelRunnerUnitTests {
 		runner.addResult("Engine();", error, true);
 
 		assertSame(error, runner.getResults().get(0));
+	}
+
+	/**
+	 * Runs a pixel with chroot on, as a user with the given folder.
+	 *
+	 * @return the sandbox folder on the thread when the pixel's result came in, or
+	 *         null when it had none
+	 */
+	private static String sandboxRootWhileRunning(String pixel, String userFolder) {
+		SymlinkHelper symlinks = mock(SymlinkHelper.class);
+		when(symlinks.getUserChrootFolder()).thenReturn(userFolder);
+		User user = mock(User.class);
+		when(user.getUserSymlinkHelper()).thenReturn(symlinks);
+		Insight insight = new Insight();
+		insight.setUser(user);
+		AtomicReference<String> seen = new AtomicReference<>();
+		PixelRunner runner = new PixelRunner() {
+			@Override
+			public void addResult(String pixelExpression, NounMetadata result, boolean isMeta) {
+				seen.set(SandboxedJavaExecution.sandboxRootForCurrentThread());
+				super.addResult(pixelExpression, result, isMeta);
+			}
+		};
+		try (MockedStatic<Utility> utility = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
+			utility.when(() -> Utility.getDIHelperProperty(Constants.CHROOT_ENABLE)).thenReturn("true");
+			runner.runPixel(pixel, insight);
+		}
+		return seen.get();
 	}
 
 	private static void recordKey() {
