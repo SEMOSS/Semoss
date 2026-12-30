@@ -30,7 +30,6 @@ package prerna.auth;
 import java.io.Serializable;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -65,7 +64,7 @@ public enum AuthProvider implements Serializable {
 	GITLAB("GITLAB", "GitLab", true, GitLabTokenFiller.class.getName()),
 	JIRA("JIRA", "Jira", true, JiraTokenFiller.class.getName()),
 	KEYCLOAK("KEYCLOAK", "Keycloak", true, GenericTokenFiller.class.getName()),
-	// Microsoft settings are also read under the alias prefix ms
+	// legacy social.properties prefix for Microsoft is "ms" (not "microsoft")
 	MICROSOFT("MICROSOFT", "Microsoft", true, MicrosoftTokenFiller.class.getName(), "ms"),
 	SALESFORCE("SALESFORCE", "Salesforce", true, SalesforceTokenFiller.class.getName()),
 	SERVICENOW("SERVICENOW", "ServiceNow", true, ServiceNowTokenFiller.class.getName()),
@@ -104,18 +103,19 @@ public enum AuthProvider implements Serializable {
 	private String displayName;
 	private boolean isOAuth;
 	private String tokenFillerClass;
-	private String socialPrefixAlias;
+	private String socialPrefix;
 
 	AuthProvider(String label, String displayName, boolean isOAuth, String tokenFillerClass) {
-		this(label, displayName, isOAuth, tokenFillerClass, null);
+		// default the social.properties prefix to the lower-cased label
+		this(label, displayName, isOAuth, tokenFillerClass, label.toLowerCase(Locale.ROOT));
 	}
 
-	AuthProvider(String label, String displayName, boolean isOAuth, String tokenFillerClass, String socialPrefixAlias) {
+	AuthProvider(String label, String displayName, boolean isOAuth, String tokenFillerClass, String socialPrefix) {
 		this.label = label;
 		this.displayName = displayName;
 		this.isOAuth = isOAuth;
 		this.tokenFillerClass = tokenFillerClass;
-		this.socialPrefixAlias = socialPrefixAlias;
+		this.socialPrefix = socialPrefix;
 	}
 
 	public String getLabel() {
@@ -123,25 +123,15 @@ public enum AuthProvider implements Serializable {
 	}
 
 	/**
-	 * The key this provider's settings use in social.properties: its lower-cased
-	 * name, such as {@code microsoft} for {@code microsoft_client_id}. Settings are
-	 * written under this key and read under it first.
+	 * The canonical key used for this provider in the social.properties file (and
+	 * therefore the {@code {socialPrefix}_} property prefix). Usually the
+	 * lower-cased label, but overridden where the config key diverges (e.g.
+	 * Microsoft -&gt; {@code "ms"}).
 	 *
-	 * @return the social.properties key (no trailing underscore)
+	 * @return the social.properties prefix key (no trailing underscore)
 	 */
 	public String getSocialPrefix() {
-		return name().toLowerCase(Locale.ROOT);
-	}
-
-	/**
-	 * The keys this provider's settings may use in social.properties, in the order
-	 * they are read: {@link #getSocialPrefix()}, then the provider's alias when it
-	 * has one, such as {@code microsoft} then {@code ms}.
-	 *
-	 * @return the social.properties keys (no trailing underscore)
-	 */
-	public List<String> getSocialPrefixes() {
-		return socialPrefixAlias == null ? List.of(getSocialPrefix()) : List.of(getSocialPrefix(), socialPrefixAlias);
+		return socialPrefix;
 	}
 
 	/**
@@ -166,11 +156,11 @@ public enum AuthProvider implements Serializable {
 	}
 
 	/**
-	 * Resolve the social.properties key for a raw {@code /login/{provider}} path
-	 * value. Known providers (including aliases such as {@code ms}) resolve to
-	 * their {@link #getSocialPrefix()}, such as {@code microsoft}; unknown values
-	 * are returned as-is so a fully config-driven generic provider still reads its
-	 * own {@code {value}_} properties.
+	 * Resolve the canonical social.properties prefix for a raw
+	 * {@code /login/{provider}} path value. Known providers (including aliases such
+	 * as {@code microsoft}/{@code ms}) resolve to their {@link #getSocialPrefix()};
+	 * unknown values are returned as-is so a fully config-driven generic provider
+	 * still reads its own {@code {value}_} properties.
 	 *
 	 * @param pathValue the raw provider path segment
 	 * @return the canonical social.properties prefix key (no trailing underscore)
@@ -235,10 +225,9 @@ public enum AuthProvider implements Serializable {
 	public static Map<String, AuthProvider> getSocialPropKeysToEnum() {
 		Map<String, AuthProvider> vals = new HashMap<>();
 		for (AuthProvider auth : AuthProvider.values()) {
-			// each key a provider's settings may use, such as microsoft and its alias ms
-			for (String key : auth.getSocialPrefixes()) {
-				vals.put(key, auth);
-			}
+			vals.put(auth.name().toLowerCase(Locale.ROOT), auth);
+			// Prefixes also register aliases such as "ms".
+			vals.put(auth.getSocialPrefix(), auth);
 		}
 		return vals;
 	}

@@ -130,20 +130,15 @@ class ProviderLoginReactorUnitTests {
 		}
 	}
 
-	private static List<Arguments> reactors() throws ClassNotFoundException {
+	private static List<Arguments> reactors() {
 		List<Arguments> reactors = new ArrayList<>();
 		for (AuthProvider provider : List.of(AuthProvider.MICROSOFT, AuthProvider.GOOGLE)) {
 			String providerPackage = "prerna.io.connector." + (provider == AuthProvider.MICROSOFT ? "ms" : "google");
 			int before = reactors.size();
-			try (ScanResult scan = new ClassGraph().enableClasspath().enableClassInfo().acceptPackages(providerPackage)
-					.scan()) {
-				for (ClassInfo info : scan.getAllSubclasses(AbstractReactor.class.getName())) {
+			try (ScanResult scan = new ClassGraph().enableClassInfo().acceptPackages(providerPackage).scan()) {
+				for (ClassInfo info : scan.getSubclasses(AbstractReactor.class.getName())) {
 					if (!info.isAbstract()) {
-						// loaded without running static initializers
-						Class<? extends AbstractReactor> reactorClass = Class
-								.forName(info.getName(), false, ProviderLoginReactorUnitTests.class.getClassLoader())
-								.asSubclass(AbstractReactor.class);
-						reactors.add(Arguments.of(reactorClass, provider));
+						reactors.add(Arguments.of(info.loadClass(AbstractReactor.class), provider));
 					}
 				}
 			}

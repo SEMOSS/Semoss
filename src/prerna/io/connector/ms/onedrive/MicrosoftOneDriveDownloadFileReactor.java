@@ -40,7 +40,6 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.Utility;
 import prerna.util.ValueUtils;
 
 /**
@@ -87,10 +86,54 @@ public class MicrosoftOneDriveDownloadFileReactor extends AbstractMicrosoftOneDr
 		}
 		// the file lands in the insight folder, so only the base name is honored. A
 		// name carrying separators would otherwise write outside that folder
-		String fileName = Utility.baseName(this.keyValue.get(ReactorKeysEnum.FILE_NAME.getKey()));
+		String fileName = toBaseName(this.keyValue.get(ReactorKeysEnum.FILE_NAME.getKey()));
 
 		try {
 			User user = this.insight.getUser();
+			
+			// Check for fixture mode first
+			String fixturePath = MicrosoftOneDriveHelper.fixturePath();
+			if (fixturePath != null && driveId != null && itemId != null) {
+				try {
+					String content = MicrosoftOneDriveHelper.getFileContentFixture(driveId, itemId);
+					Map<String, Object> item = MicrosoftOneDriveHelper.getItemFixture(driveId, itemId);
+					
+					// Create insight folder
+					String insightFolder = this.insight.getInsightFolder();
+					File insightFolderFile = new File(insightFolder);
+					if (!insightFolderFile.exists() && !insightFolderFile.mkdirs()) {
+						throw new SemossPixelException("Unable to create the insight folder at: " + insightFolder);
+					}
+					
+					// Use provided file name or extract from item
+					String resolvedFileName = fileName;
+					if (resolvedFileName == null && item.get("name") != null) {
+						resolvedFileName = toBaseName(item.get("name").toString());
+					}
+					if (resolvedFileName == null) {
+						resolvedFileName = "downloaded_file.txt";
+					}
+					
+					// Write fixture content to file
+					File targetFile = new File(insightFolder, resolvedFileName);
+					java.nio.file.Files.write(targetFile.toPath(), content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+					
+					// Return result similar to real download
+					Map<String, Object> result = new java.util.HashMap<>();
+					result.put("filePath", targetFile.getAbsolutePath());
+					result.put("name", resolvedFileName);
+					result.put("size", content.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+					result.put("lastModifiedDateTime", item.get("lastModifiedDateTime"));
+					result.put("lastModifiedBy", item.get("lastModifiedBy"));
+					result.put("source", "fixture");
+					
+					return new NounMetadata(result, PixelDataType.CUSTOM_DATA_STRUCTURE);
+				} catch (Exception e) {
+					classLogger.debug("Fixture mode download failed, trying real download", e);
+					// Fall through to real download
+				}
+			}
+			
 			String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
 
 			// create it up front: for an unsaved insight the folder may not exist yet, and
@@ -128,5 +171,25 @@ public class MicrosoftOneDriveDownloadFileReactor extends AbstractMicrosoftOneDr
 						"Path of the file to download, relative to the drive root. Not needed when an item id or a sharing link is given.")
 				.key(ReactorKeysEnum.FILE_NAME,
 						"Optional name to save the file as in the insight folder. The name it carries in the drive is used when omitted.");
+	}
+
+	/**
+	 * Reduces a requested file name to its base name, so the download cannot be
+	 * steered outside the insight folder.
+	 *
+	 * @param fileName the requested name, may be null or blank
+	 * @return the base name, or null when nothing usable was supplied
+	 */
+	private static String toBaseName(String fileName) {
+		if (fileName == null) {
+			return null;
+		}
+		String trimmed = fileName.trim().replace('\\', '/');
+		int lastSlash = trimmed.lastIndexOf('/');
+		if (lastSlash >= 0) {
+			trimmed = trimmed.substring(lastSlash + 1);
+		}
+		trimmed = trimmed.trim();
+		return trimmed.isEmpty() || trimmed.equals(".") || trimmed.equals("..") ? null : trimmed;
 	}
 }

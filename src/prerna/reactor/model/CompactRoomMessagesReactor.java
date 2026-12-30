@@ -37,7 +37,6 @@ import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
@@ -101,8 +100,8 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 		if (roomId == null || roomId.isEmpty()) {
 			throw new IllegalArgumentException("Room ID is required");
 		}
-		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
-		ModelInferenceLogsUtils.validUserRoom(roomId, userIdAndType);
+		String userId = user.getPrimaryLoginToken().getId();
+		ModelInferenceLogsUtils.validUserRoom(roomId, userId);
 
 		String parentMessageId = this.keyValue.get(ReactorKeysEnum.PARENT_MESSAGE_ID.getKey());
 		if (parentMessageId == null || parentMessageId.isEmpty()) {
@@ -291,7 +290,7 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 		messages.add(toolPruneResponse);
 
 		try {
-			RoomMessageStore.persist(room, User.getPrimaryUserIdAndTypePair(this.insight.getUser()));
+			RoomMessageStore.persist(room, this.insight.getUser().getPrimaryLoginToken().getId());
 		} catch (Exception e) {
 			// Roll back the in-memory mutations so the cached Room stays in sync with the
 			// DB.
@@ -453,9 +452,9 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 
 		// Pair the compacted input with a response message so the branch is complete
 		ResponseMessage compactedResponse = ResponseMessage.builder().withText(compactedTextMessage).build();
-		branch.stream().filter(m -> m.getGoogleInteractions() != null).findFirst()
-				.ifPresent(m -> compactedResponse.setGoogleInteractions(
-						GoogleInteractionsState.contextBoundary(m.getGoogleInteractions(), compactedTextMessage)));
+		branch.stream().filter(m -> m.getGoogleInteractions() != null).findFirst().ifPresent(m ->
+				compactedResponse.setGoogleInteractions(GoogleInteractionsState.contextBoundary(
+						m.getGoogleInteractions(), compactedTextMessage)));
 		compactedResponse.setParentMessageId(compactedMessage.getMessageId());
 		compactedResponse.setVisible(false);
 
@@ -469,7 +468,7 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 		messages.add(compactedResponse);
 
 		try {
-			RoomMessageStore.persist(room, User.getPrimaryUserIdAndTypePair(this.insight.getUser()));
+			RoomMessageStore.persist(room, this.insight.getUser().getPrimaryLoginToken().getId());
 		} catch (Exception e) {
 			// Roll back the in-memory mutations so the cached Room stays in sync with the
 			// DB.

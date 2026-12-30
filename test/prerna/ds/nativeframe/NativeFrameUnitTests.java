@@ -321,6 +321,15 @@ public class NativeFrameUnitTests {
 		}
 
 		@Test
+		void testCacheable_neo4j() {
+			NativeFrame frame = new NativeFrame("test");
+			IDatabaseEngine mockEngine = mock(IDatabaseEngine.class);
+			when(mockEngine.getDatabaseType()).thenReturn(IDatabaseEngine.DATABASE_TYPE.NEO4J);
+			frame.getQueryStruct().setEngine(mockEngine);
+			assertTrue(frame.engineQueryCacheable());
+		}
+
+		@Test
 		void testCacheable_jena() {
 			NativeFrame frame = new NativeFrame("test");
 			IDatabaseEngine mockEngine = mock(IDatabaseEngine.class);
@@ -339,10 +348,10 @@ public class NativeFrameUnitTests {
 		}
 
 		@Test
-		void testNotCacheable_tinker() {
+		void testNotCacheable_datastax() {
 			NativeFrame frame = new NativeFrame("test");
 			IDatabaseEngine mockEngine = mock(IDatabaseEngine.class);
-			when(mockEngine.getDatabaseType()).thenReturn(IDatabaseEngine.DATABASE_TYPE.TINKER);
+			when(mockEngine.getDatabaseType()).thenReturn(IDatabaseEngine.DATABASE_TYPE.DATASTAX_GRAPH);
 			frame.getQueryStruct().setEngine(mockEngine);
 			assertFalse(frame.engineQueryCacheable());
 		}

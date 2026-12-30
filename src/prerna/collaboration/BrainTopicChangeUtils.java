@@ -41,7 +41,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -78,8 +77,10 @@ public final class BrainTopicChangeUtils {
 	private static final String FOLDER_TOPIC = "BRAIN_TOPIC_FOLDER";
 	// OneDrive and Teams files linked to the topics; likewise only when there are some
 	private static final String FILE_TOPIC = "BRAIN_TOPIC_FILE";
-	// tables dropped since; older snapshots may still hold rows for them
-	private static final Set<String> RETIRED = Set.of("WORK_TASK_TOPIC");
+	// OneDrive, Teams and SharePoint folders linked to the topics
+	private static final String LINK_TOPIC = "BRAIN_TOPIC_LINK";
+	// work items linked to the topics; likewise only when there are some
+	private static final String TASK_TOPIC = "WORK_TASK_TOPIC";
 	// memories linked to the topics, keyed by memory: the rows and every link they have
 	private static final String MEMORY = "BRAIN_MEMORY";
 	private static final String MEMORY_LINK = "BRAIN_MEMORY_LINK";
@@ -256,7 +257,7 @@ public final class BrainTopicChangeUtils {
 								+ CollaborationDbUtils.placeholders(topicIds.size()) + ")",
 						params(ownerId, ownerType, topicIds));
 			}
-			for (String table : List.of(ROOM_TOPIC, FOLDER_TOPIC, FILE_TOPIC)) {
+			for (String table : List.of(ROOM_TOPIC, FOLDER_TOPIC, TASK_TOPIC, FILE_TOPIC, LINK_TOPIC)) {
 				CollaborationDbUtils.update(conn,
 						"DELETE FROM " + table + OWNED + " AND TOPIC_ID IN ("
 								+ CollaborationDbUtils.placeholders(topicIds.size()) + ")",
@@ -269,9 +270,6 @@ public final class BrainTopicChangeUtils {
 						params(ownerId, ownerType, threadIds));
 			}
 			for (Map.Entry<String, Object> table : before.entrySet()) {
-				if (RETIRED.contains(table.getKey())) {
-					continue;
-				}
 				insertRows(conn, table.getKey(), (List<Map<String, Object>>) table.getValue());
 			}
 			// links on other rows go back only where nothing else changed them
@@ -347,11 +345,23 @@ public final class BrainTopicChangeUtils {
 		if (!folders.isEmpty()) {
 			rows.put(FOLDER_TOPIC, folders);
 		}
+		List<Map<String, Object>> tasks = readRows(conn, "SELECT * FROM " + TASK_TOPIC + OWNED + " AND TOPIC_ID IN ("
+				+ CollaborationDbUtils.placeholders(topicIds.size()) + ") ORDER BY TOPIC_ID, TASK_ID",
+				params(ownerId, ownerType, topicIds));
+		if (!tasks.isEmpty()) {
+			rows.put(TASK_TOPIC, tasks);
+		}
 		List<Map<String, Object>> files = readRows(conn, "SELECT * FROM " + FILE_TOPIC + OWNED + " AND TOPIC_ID IN ("
 				+ CollaborationDbUtils.placeholders(topicIds.size()) + ") ORDER BY TOPIC_ID, ITEM_ID",
 				params(ownerId, ownerType, topicIds));
 		if (!files.isEmpty()) {
 			rows.put(FILE_TOPIC, files);
+		}
+		List<Map<String, Object>> links = readRows(conn, "SELECT * FROM " + LINK_TOPIC + OWNED
+				+ " AND TOPIC_ID IN (" + CollaborationDbUtils.placeholders(topicIds.size())
+				+ ") ORDER BY TOPIC_ID, LINK_ID", params(ownerId, ownerType, topicIds));
+		if (!links.isEmpty()) {
+			rows.put(LINK_TOPIC, links);
 		}
 		if (!memoryIds.isEmpty()) {
 			String inMemories = " AND MEMORY_ID IN (" + CollaborationDbUtils.placeholders(memoryIds.size()) + ")";

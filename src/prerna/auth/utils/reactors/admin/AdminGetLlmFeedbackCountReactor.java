@@ -30,8 +30,6 @@ package prerna.auth.utils.reactors.admin;
 import java.util.List;
 import java.util.Map;
 
-import org.javatuples.Pair;
-
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
@@ -40,14 +38,12 @@ import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.ValueUtils;
 
 public class AdminGetLlmFeedbackCountReactor extends AbstractReactor {
 
 	public AdminGetLlmFeedbackCountReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.START_DATE.getKey(), ReactorKeysEnum.END_DATE.getKey(),
-				ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.USER_ID.getKey(), ReactorKeysEnum.USER_TYPE.getKey(),
-				ReactorKeysEnum.ENGINE.getKey() };
+				ReactorKeysEnum.PROJECT.getKey(), "userId", ReactorKeysEnum.ENGINE.getKey() };
 	}
 
 	@Override
@@ -62,12 +58,11 @@ public class AdminGetLlmFeedbackCountReactor extends AbstractReactor {
 		String startDate = this.keyValue.get(this.keysToGet[0]);
 		String endDate = this.keyValue.get(this.keysToGet[1]);
 		String projectId = this.keyValue.get(this.keysToGet[2]);
-		String userId = ValueUtils.trimToNull(this.keyValue.get(this.keysToGet[3]));
-		String userType = ValueUtils.trimToNull(this.keyValue.get(this.keysToGet[4]));
-		String engineId = this.keyValue.get(this.keysToGet[5]);
+		String userId = this.keyValue.get(this.keysToGet[3]);
+		String engineId = this.keyValue.get(this.keysToGet[4]);
 
 		List<Map<String, Object>> feedbackCounts = ModelInferenceLogsUtils.getFeedbackCountForAdmin(startDate, endDate,
-				projectId, userId == null ? null : Pair.with(userId, userType), engineId);
+				projectId, userId, engineId);
 
 		return new NounMetadata(feedbackCounts, PixelDataType.FORMATTED_DATA_SET);
 	}
@@ -78,7 +73,6 @@ public class AdminGetLlmFeedbackCountReactor extends AbstractReactor {
 				"Admin Only: Returns the total, positive and negative counts of feedback on model responses, optionally filtered by date range, project, user and model engine.")
 				.key(ReactorKeysEnum.ENGINE, "The id of the model engine whose feedback to count.")
 				.key(ReactorKeysEnum.PROJECT, "The id of the project whose rooms' feedback to count.")
-				.key(ReactorKeysEnum.USER_ID, "The user id to filter feedback counts by").key(ReactorKeysEnum.USER_TYPE,
-						"The login type of that user, such as NATIVE; left out, the id matches under any login type");
+				.key("userId", "The user id to filter feedback counts by");
 	}
 }

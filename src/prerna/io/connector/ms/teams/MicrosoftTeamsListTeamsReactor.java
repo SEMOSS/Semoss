@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.io.connector.ms.teams;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -41,7 +42,6 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.ValueUtils;
 
 /**
  * Lists the teams the user has joined.
@@ -73,7 +73,7 @@ public class MicrosoftTeamsListTeamsReactor extends AbstractMicrosoftReactor {
 		int limit = 0;
 		if (limitStr != null && !limitStr.trim().isEmpty()) {
 			try {
-				limit = ValueUtils.parseWholeNumber(limitStr);
+				limit = Integer.parseInt(limitStr);
 			} catch (NumberFormatException e) {
 				classLogger.error("Invalid Microsoft Teams list limit '{}'", limitStr, e);
 				throw new SemossPixelException("Limit must be a positive integer.");
@@ -84,10 +84,22 @@ public class MicrosoftTeamsListTeamsReactor extends AbstractMicrosoftReactor {
 		}
 
 		try {
+			String fixturePath = MicrosoftTeamsHelper.fixturePath();
+			if (fixturePath != null) {
+				List<Map<String, Object>> teams = MicrosoftTeamsHelper.listTeamsFixture(limit);
+				Map<String, Object> output = new LinkedHashMap<>();
+				output.put("count", teams.size());
+				output.put("teams", teams);
+				return new NounMetadata(output, PixelDataType.CUSTOM_DATA_STRUCTURE);
+			}
+
 			User user = this.insight.getUser();
 			String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
-			List<Map<String, Object>> result = MicrosoftTeamsHelper.listTeams(accessToken, limit);
-			return new NounMetadata(result, PixelDataType.CUSTOM_DATA_STRUCTURE);
+			List<Map<String, Object>> teams = MicrosoftTeamsHelper.listTeams(accessToken, limit);
+			Map<String, Object> output = new LinkedHashMap<>();
+			output.put("count", teams.size());
+			output.put("teams", teams);
+			return new NounMetadata(output, PixelDataType.CUSTOM_DATA_STRUCTURE);
 		} catch (SemossPixelException e) {
 			classLogger.error("Error while listing Microsoft Teams", e);
 			throw e;
@@ -100,8 +112,8 @@ public class MicrosoftTeamsListTeamsReactor extends AbstractMicrosoftReactor {
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("List the Microsoft Teams that the user has joined.")
-				.key(ReactorKeysEnum.LIMIT, key -> key.minimum(1).description(
-						"Optional maximum number of teams to return. All teams are returned when omitted."));
+		return super.getReactorDefinition().description("List the Microsoft Teams that the user has joined.").key(
+				ReactorKeysEnum.LIMIT,
+				"Optional maximum number of teams to return. All teams are returned when omitted.");
 	}
 }

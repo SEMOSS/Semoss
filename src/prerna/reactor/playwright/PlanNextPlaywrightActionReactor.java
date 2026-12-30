@@ -429,7 +429,8 @@ public class PlanNextPlaywrightActionReactor extends AbstractReactor {
 		if (session == null) {
 			throw new IllegalArgumentException("Browser session '" + sessionId + "' not found");
 		}
-		if (!session.isOwnedBy(this.insight.getUser())) {
+		String userId = this.insight.getUser().getPrimaryLoginToken().getId();
+		if (!userId.equals(session.getUserId())) {
 			throw new IllegalArgumentException("Browser session does not belong to the current user");
 		}
 		Page page = session.getActivePage();

@@ -31,6 +31,7 @@ import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
+import java.io.Reader;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -51,6 +52,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.util.Timeout;
@@ -66,7 +68,6 @@ import prerna.io.connector.ConnectorGuards;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
 import prerna.io.connector.ms.MicrosoftTokenFiller;
 import prerna.security.HttpHelperUtility;
-import prerna.security.SecretRedactor;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
 
@@ -147,13 +148,14 @@ public class MicrosoftOneDriveHelper {
 	private static final String CONFLICT_FAIL = "fail";
 	private static final String CONFLICT_RENAME = "rename";
 	private static final String CONFLICT_REPLACE = "replace";
-	static final List<String> CONFLICT_BEHAVIORS = Arrays.asList(CONFLICT_FAIL, CONFLICT_RENAME, CONFLICT_REPLACE);
+	private static final List<String> CONFLICT_BEHAVIORS = Arrays.asList(CONFLICT_FAIL, CONFLICT_RENAME,
+			CONFLICT_REPLACE);
 
 	/** What a sharing link lets whoever holds it do. */
-	static final List<String> LINK_TYPES = Arrays.asList("view", "edit", "embed");
+	private static final List<String> LINK_TYPES = Arrays.asList("view", "edit", "embed");
 
 	/** Who a sharing link works for. */
-	static final List<String> LINK_SCOPES = Arrays.asList("anonymous", "organization", "users");
+	private static final List<String> LINK_SCOPES = Arrays.asList("anonymous", "organization", "users");
 
 	/**
 	 * Graph recommends a resumable upload session for anything larger than 4MB.
@@ -194,11 +196,111 @@ public class MicrosoftOneDriveHelper {
 	 */
 	private static final String MATCH_EVERYTHING = "*";
 
+	private static final String FIXTURE_SETTING = "COLLABORATION_FIXTURE_MAIL";
+
 	/**
 	 * Utility class constructor intentionally hidden.
 	 */
 	private MicrosoftOneDriveHelper() {
 
+	}
+
+	public static String fixturePath() {
+		try {
+			String fixture = Utility.getDIHelperProperty(FIXTURE_SETTING);
+			if (fixture == null || fixture.isBlank()) {
+				fixture = System.getenv(FIXTURE_SETTING);
+			}
+			if (fixture == null || fixture.isBlank()) {
+				classLogger.debug("No fixture setting found for COLLABORATION_FIXTURE_MAIL");
+				return null;
+			}
+			fixture = fixture.trim();
+			classLogger.debug("Found fixture mail path: {}", fixture);
+			Path mailPath = Path.of(fixture);
+			Path onedriveM365Path = mailPath.resolveSibling("onedrive-m365.json");
+			classLogger.debug("Looking for OneDrive M365 fixture at: {}", onedriveM365Path);
+			if (Files.exists(onedriveM365Path)) {
+				classLogger.debug("OneDrive M365 fixture found, using fixture mode");
+				return onedriveM365Path.toString();
+			} else {
+				classLogger.debug("OneDrive M365 fixture not found at: {}", onedriveM365Path);
+				return null;
+			}
+		} catch (Exception e) {
+			classLogger.error("Error checking for OneDrive fixture", e);
+			return null;
+		}
+	}
+
+	static class OneDriveFixtureSource {
+		private static final Map<String, Object> LOADED = new ConcurrentHashMap<>();
+		private final List<Map<String, Object>> drives = new ArrayList<>();
+		private final List<Map<String, Object>> items = new ArrayList<>();
+
+		@SuppressWarnings("unchecked")
+		private OneDriveFixtureSource(String path) {
+			try (Reader reader = Files.newBufferedReader(Path.of(path), StandardCharsets.UTF_8)) {
+				Map<String, Object> fixture = new Gson().fromJson(reader, Map.class);
+				if (fixture.get("drives") instanceof List<?> drivesList) {
+					for (Object item : drivesList) {
+						drives.add((Map<String, Object>) item);
+					}
+				}
+				if (fixture.get("items") instanceof List<?> itemsList) {
+					for (Object item : itemsList) {
+						items.add((Map<String, Object>) item);
+					}
+				}
+			} catch (Exception e) {
+				throw new IllegalStateException("Cannot read the " + FIXTURE_SETTING + " file at " + path, e);
+			}
+		}
+
+		static OneDriveFixtureSource of(String path) {
+			return (OneDriveFixtureSource) LOADED.computeIfAbsent(path, p -> new OneDriveFixtureSource(p));
+		}
+
+		List<Map<String, Object>> listFiles(String driveId, String itemId, String path, int limit) {
+			List<Map<String, Object>> result = new ArrayList<>();
+			for (Map<String, Object> item : items) {
+				Object itemDriveId = item.get("driveId");
+				Object itemParentId = item.get("parentId");
+				boolean matchesDrive = driveId == null || (itemDriveId != null && itemDriveId.equals(driveId));
+				boolean matchesParent = itemId == null || (itemParentId != null && itemParentId.equals(itemId));
+				if (matchesDrive && matchesParent) {
+					result.add(item);
+					if (limit > 0 && result.size() >= limit) {
+						break;
+					}
+				}
+			}
+			return result;
+		}
+
+		Map<String, Object> getItem(String driveId, String itemId) {
+			for (Map<String, Object> item : items) {
+				Object itemDriveId = item.get("driveId");
+				Object itemItemId = item.get("id");
+				if (itemItemId != null && itemItemId.equals(itemId)
+						&& (driveId == null || (itemDriveId != null && itemDriveId.equals(driveId)))) {
+					return item;
+				}
+			}
+			return null;
+		}
+
+		String getFileContent(String driveId, String itemId) {
+			Map<String, Object> item = getItem(driveId, itemId);
+			if (item == null) {
+				return null;
+			}
+			Object content = item.get("content");
+			if (content instanceof String) {
+				return (String) content;
+			}
+			return null;
+		}
 	}
 
 	/**
@@ -703,8 +805,9 @@ public class MicrosoftOneDriveHelper {
 			// really lives
 			if (item.get(DOWNLOAD_URL) == null && !ValueUtils.isBlank(resolvedDriveId)
 					&& !ValueUtils.isBlank(resolvedItemId)) {
-				Map<String, Object> remote = readItem(accessToken, GRAPH_BASE + "/drives/"
-						+ ConnectorGuards.segment(resolvedDriveId) + ITEMS + ConnectorGuards.segment(resolvedItemId));
+				Map<String, Object> remote = readItem(accessToken,
+						GRAPH_BASE + "/drives/" + ConnectorGuards.segment(resolvedDriveId) + ITEMS
+								+ ConnectorGuards.segment(resolvedItemId));
 				if (remote != null) {
 					item = remote;
 				}
@@ -1258,8 +1361,7 @@ public class MicrosoftOneDriveHelper {
 					: ConnectorGuards.requireUnder(url, MicrosoftTokenFiller.MS_GRAPH_BASE_API);
 			File saved = HttpHelperUtility.getRequestFileDownload(url, headers, null, null, null, folder,
 					temp.getName());
-			// only the temp file named above is moved or
-			// deleted, never a path the helper hands back
+			// only the temp file named above is moved or deleted, never a path the helper hands back
 			if (saved == null || !temp.getCanonicalFile().equals(saved.getCanonicalFile())) {
 				throw new IllegalStateException("The download was not saved as " + temp.getName());
 			}
@@ -1297,8 +1399,12 @@ public class MicrosoftOneDriveHelper {
 	 * write outside the destination.
 	 */
 	public static String baseName(String name) {
-		String base = Utility.baseName(name);
-		if (base == null) {
+		if (name == null) {
+			throw new IllegalArgumentException("Not a file name: null");
+		}
+		String base = name.replace('\\', '/');
+		base = base.substring(base.lastIndexOf('/') + 1).trim();
+		if (base.isEmpty() || base.equals(".") || base.equals("..")) {
 			throw new IllegalArgumentException("Not a file name: " + name);
 		}
 		return base;
@@ -1410,8 +1516,8 @@ public class MicrosoftOneDriveHelper {
 			try {
 				HttpHelperUtility.deleteRequestStringBody(uploadUrl, null, null, null, null);
 			} catch (Exception notCancelled) {
-				// the url is what signs the request, so the
-				// failure, which quotes it, is not logged
+				// the url is what signs the request, so the failure, which quotes it, is not
+				// logged
 				classLogger.warn("Could not cancel the upload session of {}; Graph refuses another upload of that "
 						+ "file until the session expires", fileName);
 			}
@@ -1430,20 +1536,17 @@ public class MicrosoftOneDriveHelper {
 	 * @return the failure itself when it does not quote the url, or one that says
 	 *         the same without it
 	 */
+	// shortcut: HttpHelperUtility logs the url itself when the connection drops,
+	// before it throws;
+	// have it leave query strings out of its own lines once that has to be closed
+	// too
 	private static Exception withoutUrl(Exception e, String url, String what) {
 		String why = e.getMessage();
-		if (why == null) {
-			return e;
-		}
-		// HttpHelperUtility quotes the url with its secrets
-		// already redacted, so that form is what its message
-		// holds; the url as it is covers a message from elsewhere
-		String redacted = SecretRedactor.redactError(url);
-		if (!why.contains(url) && !why.contains(redacted)) {
+		if (why == null || !why.contains(url)) {
 			return e;
 		}
 		// without the failure as its cause, which says the same and is printed with it
-		return new IllegalArgumentException(why.replace(url, what).replace(redacted, what));
+		return new IllegalArgumentException(why.replace(url, what));
 	}
 
 	/**
@@ -1895,4 +1998,48 @@ public class MicrosoftOneDriveHelper {
 		}
 	}
 
+	public static List<Map<String, Object>> listFilesFixture(String driveId, String itemId, String path, int limit)
+			throws Exception {
+		String fixturePath = fixturePath();
+		if (fixturePath == null) {
+			throw new IllegalStateException("Fixture mode is not enabled. Set " + FIXTURE_SETTING
+					+ " environment variable or DI property and ensure onedrive-m365.json exists next to mail.json.");
+		}
+		OneDriveFixtureSource source = OneDriveFixtureSource.of(fixturePath);
+		List<Map<String, Object>> items = new ArrayList<>();
+		for (Map<String, Object> item : source.listFiles(driveId, itemId, path, limit)) {
+			items.add(MicrosoftOneDriveItemMapper.toDriveItem(item, driveId));
+		}
+		return items;
+	}
+
+	public static Map<String, Object> getItemFixture(String driveId, String itemId) throws Exception {
+		String fixturePath = fixturePath();
+		if (fixturePath == null) {
+			throw new IllegalStateException("Fixture mode is not enabled. Set " + FIXTURE_SETTING
+					+ " environment variable or DI property and ensure onedrive-m365.json exists next to mail.json.");
+		}
+		OneDriveFixtureSource source = OneDriveFixtureSource.of(fixturePath);
+		Map<String, Object> item = source.getItem(driveId, itemId);
+		if (item == null) {
+			throw new IllegalStateException("Microsoft Graph returned no OneDrive item for drive = " + driveId
+					+ ", item = " + itemId + " in fixture data");
+		}
+		return MicrosoftOneDriveItemMapper.toDriveItem(item, driveId);
+	}
+
+	public static String getFileContentFixture(String driveId, String itemId) throws Exception {
+		String fixturePath = fixturePath();
+		if (fixturePath == null) {
+			throw new IllegalStateException("Fixture mode is not enabled. Set " + FIXTURE_SETTING
+					+ " environment variable or DI property and ensure onedrive-m365.json exists next to mail.json.");
+		}
+		OneDriveFixtureSource source = OneDriveFixtureSource.of(fixturePath);
+		String content = source.getFileContent(driveId, itemId);
+		if (content == null) {
+			throw new IllegalStateException(
+					"No content found for item in fixture data for drive = " + driveId + ", item = " + itemId);
+		}
+		return content;
+	}
 }

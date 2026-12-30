@@ -349,13 +349,11 @@ public class MicrosoftOutlookMessageMapper {
 		Map<String, Object> folder = node.folder();
 		Object total = folder.get("totalItemCount");
 		Object unread = folder.get("unreadItemCount");
-		Object children = folder.get("childFolderCount");
 		String id = ValueUtils.toStringOrNull(folder.get("id"));
 		return new MailFolder(id, ValueUtils.toStringOrNull(folder.get("displayName")), MailFolder.FOLDER,
 				id != null && id.equals(inboxId) ? MailFolder.INBOX : null, node.parentId(), node.path(), node.depth(),
 				total instanceof Number ? ((Number) total).longValue() : null,
-				unread instanceof Number ? ((Number) unread).longValue() : null,
-				children instanceof Number ? ((Number) children).longValue() : null);
+				unread instanceof Number ? ((Number) unread).longValue() : null);
 	}
 
 	/**

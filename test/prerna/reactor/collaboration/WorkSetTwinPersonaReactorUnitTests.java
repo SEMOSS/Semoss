@@ -49,9 +49,8 @@ import prerna.om.Insight;
 import prerna.sablecc2.om.NounStore;
 
 /**
- * Who may switch a persona on or off for a Digital Twin: only the person who
- * created the twin, whose persona it is, and nobody else is told whether a
- * project is a twin.
+ * Who may switch a persona on or off for a Digital Twin: only the person who created the twin, whose persona it is,
+ * and nobody else is told whether a project is a twin.
  */
 class WorkSetTwinPersonaReactorUnitTests {
 
@@ -84,10 +83,10 @@ class WorkSetTwinPersonaReactorUnitTests {
 		reactor.setInsight(mock(Insight.class));
 		NounStore store = new NounStore("set-twin-persona");
 		if (project != null) {
-			store.makeGenRowStruct("project").addLiteral(project);
+			store.makeNoun("project").addLiteral(project);
 		}
 		if (enabled != null) {
-			store.makeGenRowStruct("enabled").addLiteral(enabled);
+			store.makeNoun("enabled").addLiteral(enabled);
 		}
 		reactor.setNounStore(store);
 		return reactor;
