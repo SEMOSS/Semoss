@@ -39,7 +39,10 @@ import prerna.util.sql.AbstractSqlQueryUtil;
 
 public class LocalMasterOwlCreator extends AbstractOwlCreator {
 
-	/** A database's join names the two ENGINECONCEPT rows it joins by their PHYSICALNAMEID */
+	/**
+	 * A database's join names the two ENGINECONCEPT rows it joins by their
+	 * PHYSICALNAMEID
+	 */
 	private static final String SOURCE_CONCEPT_RELATION = "ENGINECONCEPT.PHYSICALNAMEID.ENGINERELATION.SOURCECONCEPTID";
 	private static final String TARGET_CONCEPT_RELATION = "ENGINECONCEPT.PHYSICALNAMEID.ENGINERELATION.TARGETCONCEPTID";
 
@@ -85,8 +88,8 @@ public class LocalMasterOwlCreator extends AbstractOwlCreator {
 				Pair.with("METAVALUE", CLOB_DATATYPE_NAME)));
 
 		// one row per database copied in: its ID, ENGINENAME, TYPE (TYPE:RDBMS, TYPE:RDF,
-		// TYPE:TINKER, TYPE:R or TYPE:JANUS_GRAPH) and MODIFIEDDATE, the time of the OWL file it
-		// was copied from, which tells synchronizeEngineMetadata when to copy it again
+		// TYPE:TINKER or TYPE:R) and MODIFIEDDATE, the time of the OWL file it was copied from,
+		// which tells synchronizeEngineMetadata when to copy it again
 		addTable("ENGINE", Arrays.asList(
 				Pair.with("ID", VARCHAR_255),
 				Pair.with("ENGINENAME", VARCHAR_255),

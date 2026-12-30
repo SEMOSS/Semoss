@@ -165,7 +165,7 @@ public enum ReactorKeysEnum {
 	MAP("map", 													"Map that is the equivalent of a JSON for key-value properties"),
 	MAX("max", 													"Maximum value of something. Typically a threshold"),
 	MCP("mcp",                                         			"List of MCPs for the reactor to use"),
-	MCP_AUTH_SCHEME("mcpAuthScheme", 							"Authentication scheme sent to an external MCP server, such as Bearer or Basic; Bearer when a token is given without one"),
+	MCP_AUTH_SCHEME("mcpAuthScheme", 							"External MCP authentication scheme: private_key_jwt for a server-managed signing profile, or a static scheme such as Bearer (default) or Basic"),
 	MCP_AUTH_TOKEN("mcpAuthToken", 								"Credential sent to an external MCP server"),
 	MCP_ENDPOINT("mcpEndpoint", 								"The http or https url of an external MCP server"),
 	MCP_METADATA("mcpMetadata", 								"""
@@ -222,6 +222,8 @@ public enum ReactorKeysEnum {
 	ORIGIN("origin",											"Where user came from when accessing insight"),						
 	ORNAMENTS_KEY("ornaments", 									"Panel ornaments"),
 	OUTPUT_FILE_PATH("outputFilePath", 							"Output file path to be used to destinguish if a reactor already has filePath passed in for an input file"),
+	OVERLAP("overlap", 											"What a scheduled job does when a run is due while an earlier run is still going: ALLOW, WAIT or SKIP"),
+	MAX_WAIT_MINUTES("maxWaitMinutes", 							"For a scheduled job whose overlap is WAIT, the most minutes a scheduled run waits past its time before it is skipped; 0 for no limit"),
 	OVERRIDE("override", 										"Indicates if the existing value will be overridden or if a new value will be created"),
 	PANEL("panel", 												"Id of the panel"),
 	PANEL_ORDER_IDS("panelOrderIds",							"Order of the panels in insight"),

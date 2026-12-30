@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import re
 import sys
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -16,17 +17,105 @@ from urllib.parse import unquote, urlsplit
 FRONTMATTER_DELIMITER = "---"
 RESERVED = {"index.md", "log.md"}
 ARCHIVE_LOG = re.compile(r"^log-\d{4}\.md$")
+ARCHIVE_PREFIX = "_archive/"
 MARKDOWN_LINK = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
 WIKILINK = re.compile(r"\[\[[^\]]+\]\]")
 FOOTNOTE = re.compile(r"\[\^([A-Za-z0-9_.-]+)\]")
 FOOTNOTE_DEFINITION = re.compile(r"(?m)^\[\^([A-Za-z0-9_.-]+)\]:")
 INDEX_LINK = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+\.md(?:#[^)]*)?)\)")
 KEBAB_PATH = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-PAGE_TYPES = ("concept", "project", "person", "system", "decision", "analysis", "source")
-DEFAULT_FOLDERS = {"concepts", "analyses", "references"}
+PAGE_TYPES = (
+    "workstream",
+    "reference",
+    "decision",
+    "analysis",
+    "note",
+    "concept",
+    "project",
+    "person",
+    "system",
+    "source",
+)
+DEFAULT_FOLDERS = {"concepts", "analyses", "references", "_archive"}
+TEMPLATE_LINE_CAPS = {"workstream": 150, "reference": 150, "decision": 120, "analysis": 200, "note": 150}
+DEFAULT_MAX_ACTIVE_PAGES = 40
+COLD_PAGE_DAYS = 90
+CUSTOM_TEMPLATE_LINE = re.compile(r"^\s*-\s*`([a-z0-9][a-z0-9-]*)`\s*(?:\(([^)]*)\))?\s*:\s*(.+?)\s*$")
+SCHEMA_CAP_LINE = re.compile(r"Active page cap\s*:\s*(\d+)", re.IGNORECASE)
 SCALAR_TIMESTAMP = re.compile(r"^(generated|updated)[ \t]*:[ \t]*(\S.*?)[ \t]*$", re.M)
 INLINE_SOURCES = re.compile(r"^sources[ \t]*:[ \t]*(\S.*?)[ \t]*$", re.M)
 SHA256 = re.compile(r"^[0-9a-fA-F]{64}$")
+STOP_WORDS = {
+    "a", "an", "the", "and", "or", "of", "to", "in", "on", "for", "with", "at",
+    "by", "from", "is", "are", "was", "were", "notes", "note", "page", "summary",
+    "overview", "update", "updates", "status", "doc", "docs", "project", "tracker",
+}
+
+
+def _parse_schema_overrides(root: Path) -> tuple[dict[str, tuple[str, int]], int | None]:
+    """Read custom page types, folders, line caps, and optional active page cap from schema.md."""
+    schema_path = root / "schema.md"
+    if not schema_path.is_file():
+        return {}, None
+    try:
+        text = schema_path.read_text(encoding="utf-8")
+    except OSError:
+        return {}, None
+    custom: dict[str, tuple[str, int]] = {}
+    cap_override: int | None = None
+    m_cap = SCHEMA_CAP_LINE.search(text)
+    if m_cap:
+        try:
+            cap_override = max(5, min(200, int(m_cap.group(1))))
+        except ValueError:
+            cap_override = None
+    in_custom = False
+    for line in text.splitlines():
+        if re.match(r"^##\s+Custom Templates\s*$", line, re.IGNORECASE):
+            in_custom = True
+            continue
+        if in_custom and line.startswith("## "):
+            in_custom = False
+            continue
+        if not in_custom:
+            continue
+        m = CUSTOM_TEMPLATE_LINE.match(line)
+        if not m:
+            continue
+        kind = m.group(1).strip().lower()
+        meta = (m.group(2) or "").strip()
+        folder = "concepts"
+        max_lines = 150
+        if meta:
+            m_folder = re.search(r"`?([a-z0-9][a-z0-9-]*)/`?", meta)
+            if m_folder and m_folder.group(1) not in {"_archive", "references"}:
+                folder = m_folder.group(1)
+            m_lines = re.search(r"max\s+(\d+)\s+lines?", meta, re.IGNORECASE)
+            if m_lines:
+                max_lines = max(40, min(400, int(m_lines.group(1))))
+        custom[kind] = (folder, max_lines)
+    return custom, cap_override
+
+
+def _max_active_pages(schema_cap: int | None = None) -> int:
+    if schema_cap is not None:
+        return schema_cap
+    raw = os.environ.get("COLLAB_WIKI_MAX_PAGES", "").strip()
+    if raw:
+        try:
+            return max(5, int(raw))
+        except ValueError:
+            pass
+    return DEFAULT_MAX_ACTIVE_PAGES
+
+
+def _title_tokens(text: str) -> set[str]:
+    words = re.findall(r"[a-z0-9]+", (text or "").lower())
+    out: set[str] = set()
+    for w in words:
+        if (len(w) > 1 or w.isdigit()) and w not in STOP_WORDS:
+            out.add(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
+    return out
 
 
 @dataclass(frozen=True)
@@ -197,11 +286,51 @@ def find_orphans(root: Path) -> list[str]:
                     pass
     orphans: list[str] = []
     for doc in documents:
-        if is_reserved(doc.rel) or doc.rel == "schema.md" or doc.rel.startswith("references/sources/"):
+        if (
+            is_reserved(doc.rel)
+            or doc.rel == "schema.md"
+            or doc.rel.startswith("references/sources/")
+            or doc.rel.startswith(ARCHIVE_PREFIX)
+        ):
             continue
         if doc.rel not in inbound:
             orphans.append(doc.rel)
     return orphans
+
+
+def _doc_timestamp(doc: Document) -> datetime | None:
+    for _, val in timestamp_values(doc.frontmatter):
+        cleaned = val.strip().strip('"\'')
+        if parse_timestamp(cleaned):
+            try:
+                return datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+            except ValueError:
+                pass
+    try:
+        return datetime.fromtimestamp(doc.path.stat().st_mtime, tz=timezone.utc)
+    except OSError:
+        return None
+
+
+def find_cold_pages(root: Path, days: int = COLD_PAGE_DAYS) -> list[str]:
+    """Return active compiled pages untouched for longer than `days` days."""
+    root = root.resolve()
+    if not root.is_dir():
+        return []
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    cold: list[str] = []
+    for doc in load_documents(root):
+        if (
+            is_reserved(doc.rel)
+            or doc.rel == "schema.md"
+            or doc.rel.startswith("references/sources/")
+            or doc.rel.startswith(ARCHIVE_PREFIX)
+        ):
+            continue
+        ts = _doc_timestamp(doc)
+        if ts is not None and ts < cutoff:
+            cold.append(doc.rel)
+    return cold
 
 
 def lint(root: Path) -> list[Issue]:
@@ -220,6 +349,13 @@ def lint(root: Path) -> list[Issue]:
     if "log.md" not in by_rel:
         issues.append(Issue("ERROR", "log.md", "root log is missing"))
 
+    custom_templates, schema_cap = _parse_schema_overrides(root)
+    allowed_types = set(PAGE_TYPES) | set(custom_templates.keys())
+    allowed_folders = set(DEFAULT_FOLDERS) | {folder for folder, _ in custom_templates.values()}
+    line_caps = dict(TEMPLATE_LINE_CAPS)
+    for c_kind, (_, c_lines) in custom_templates.items():
+        line_caps[c_kind] = c_lines
+
     concepts = [doc for doc in documents if not is_reserved(doc.rel)]
     for doc in concepts:
         if doc.frontmatter is None:
@@ -230,13 +366,17 @@ def lint(root: Path) -> list[Issue]:
         kind = doc.fields.get("type", "")
         slug = kind.lower().replace(" ", "-")
         if kind and doc.rel != "schema.md":
-            if slug not in PAGE_TYPES:
-                issues.append(Issue("WARNING", doc.rel, f"type {kind!r} is not one of: {', '.join(PAGE_TYPES)}"))
+            if slug not in allowed_types:
+                issues.append(
+                    Issue("WARNING", doc.rel, f"type {kind!r} is not one of: {', '.join(sorted(allowed_types))}")
+                )
             elif kind != slug:
                 issues.append(Issue("WARNING", doc.rel, f"type {kind!r} should be lowercase: {slug!r}"))
         top = doc.rel.split("/", 1)[0] if "/" in doc.rel else ""
-        if top and top not in DEFAULT_FOLDERS:
-            issues.append(Issue("WARNING", doc.rel, f"folder {top}/ is an older layout; new pages go in concepts/ or analyses/"))
+        if top and top not in allowed_folders:
+            issues.append(
+                Issue("WARNING", doc.rel, f"folder {top}/ is not declared in schema.md; new pages go in concepts/, analyses/, or a custom template folder")
+            )
         for key, value in timestamp_values(doc.frontmatter):
             if not parse_timestamp(value):
                 issues.append(Issue("ERROR", doc.rel, f"{key} must be an ISO 8601 timestamp with UTC offset"))
@@ -309,12 +449,75 @@ def lint(root: Path) -> list[Issue]:
                         visited_indexes.add(rel)
                         queue.append(by_rel[rel])
         for doc in concepts:
-            if doc.rel not in indexed and not doc.rel.startswith("references/sources/"):
+            if (
+                doc.rel not in indexed
+                and not doc.rel.startswith("references/sources/")
+                and not doc.rel.startswith(ARCHIVE_PREFIX)
+            ):
                 issues.append(Issue("ERROR", doc.rel, "concept is missing from the root index"))
+
+    # Semantic governance checks: active page cap, per-page line limits, near-duplicate titles
+    active_concepts = [
+        doc
+        for doc in concepts
+        if doc.rel != "schema.md"
+        and not doc.rel.startswith("references/sources/")
+        and not doc.rel.startswith(ARCHIVE_PREFIX)
+    ]
+    cap = _max_active_pages(schema_cap)
+    if len(active_concepts) > cap:
+        issues.append(
+            Issue(
+                "ERROR",
+                "index.md",
+                f"active page count ({len(active_concepts)}) exceeds cap ({cap}); archive or merge stale pages",
+            )
+        )
+    elif len(active_concepts) >= int(cap * 0.8):
+        issues.append(
+            Issue(
+                "WARNING",
+                "index.md",
+                f"active page count ({len(active_concepts)}) is approaching cap ({cap}); consider archiving cold pages",
+            )
+        )
+
+    for doc in active_concepts:
+        kind = doc.fields.get("type", "").strip().lower()
+        line_cap = line_caps.get(kind, 200)
+        line_count = len(doc.text.splitlines())
+        if line_count > line_cap:
+            issues.append(
+                Issue(
+                    "WARNING",
+                    doc.rel,
+                    f"page has {line_count} lines (recommended cap for {kind or 'page'} is {line_cap}); compact sections",
+                )
+            )
+
+    seen_tokens: list[tuple[str, str, set[str]]] = []
+    for doc in active_concepts:
+        title = doc.fields.get("title") or Path(doc.rel).stem.replace("-", " ")
+        toks = _title_tokens(title) | _title_tokens(Path(doc.rel).stem.replace("-", " "))
+        if len(toks) >= 2:
+            for other_rel, other_title, other_toks in seen_tokens:
+                if len(other_toks) < 2:
+                    continue
+                overlap = len(toks & other_toks) / min(len(toks), len(other_toks))
+                if overlap >= 0.6:
+                    issues.append(
+                        Issue(
+                            "WARNING",
+                            doc.rel,
+                            f"near-duplicate of {other_rel} ({other_title!r}); consider merging instead of splitting",
+                        )
+                    )
+                    break
+            seen_tokens.append((doc.rel, title, toks))
 
     for path in root.rglob("*.md"):
         for component in path.relative_to(root).with_suffix("").parts:
-            if component in {"index", "log"} or ARCHIVE_LOG.fullmatch(path.name):
+            if component in {"index", "log", "_archive"} or ARCHIVE_LOG.fullmatch(path.name):
                 continue
             if not KEBAB_PATH.fullmatch(component):
                 issues.append(Issue("WARNING", path.relative_to(root).as_posix(), "path is not lowercase kebab-case"))

@@ -52,9 +52,9 @@ import com.google.gson.reflect.TypeToken;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IReactorFunctionEngine;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
-import prerna.io.connector.secrets.ISecrets;
-import prerna.io.connector.secrets.SecretsFactory;
+import prerna.io.connector.secrets.SecretsUtility;
 import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.NounStore;
@@ -73,7 +73,7 @@ public abstract class AbstractReactorFunctionEngine extends AbstractReactor impl
 	protected String engineName;
 
 	protected String smssFilePath;
-	protected Properties smssProp;
+	protected CaseInsensitiveProperties smssProp;
 
 	protected String functionName;
 	protected String functionDescription;
@@ -223,23 +223,45 @@ public abstract class AbstractReactorFunctionEngine extends AbstractReactor impl
 	@Override
 	public void open(String smssFilePath) throws Exception {
 		setSmssFilePath(smssFilePath);
-		open(Utility.loadProperties(smssFilePath));
+		open(new CaseInsensitiveProperties(Utility.loadProperties(smssFilePath)));
 	}
 
+	/**
+	 * Opens this engine with the given settings. They are made case-insensitive and
+	 * become the engine's own before {@link #openEngine} receives them.
+	 *
+	 * @param smssProp the settings
+	 * @throws Exception if the engine cannot be opened
+	 */
 	@Override
 	public void open(Properties smssProp) throws Exception {
+		openEngine(wrapAndSet(smssProp));
+	}
+
+	/**
+	 * Sets the engine's settings and returns them, so the argument of
+	 * {@link #openEngine} and the engine's own settings are one object.
+	 *
+	 * @param smssProp the settings as they were passed in
+	 * @return the engine's settings
+	 */
+	private CaseInsensitiveProperties wrapAndSet(Properties smssProp) {
 		setSmssProp(smssProp);
+		return this.smssProp;
+	}
+
+	/**
+	 * Does the work of opening this engine. An engine with steps of its own
+	 * overrides this, and calls it on its parent first.
+	 *
+	 * @param smssProp the engine's settings, the same object as the one it holds
+	 * @throws Exception if the engine cannot be opened
+	 */
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
 		this.engineId = this.smssProp.getProperty(Constants.ENGINE);
 		this.engineName = this.smssProp.getProperty(Constants.ENGINE_ALIAS);
 
-		ISecrets secretStore = SecretsFactory.getSecretConnector();
-		if (secretStore != null) {
-			Map<String, Object> engineSecrets = secretStore.getEngineSecrets(getCatalogType(), this.engineId,
-					this.engineName);
-			if (engineSecrets != null && !engineSecrets.isEmpty()) {
-				this.smssProp.putAll(engineSecrets);
-			}
-		}
+		this.smssProp.putAll(SecretsUtility.getEngineSettings(getCatalogType(), this.engineId, this.engineName));
 		SecretRedactor.recordSecrets(this.engineId, this.smssProp);
 
 		this.functionName = smssProp.getProperty(IFunctionEngine.NAME_KEY);
@@ -389,7 +411,7 @@ public abstract class AbstractReactorFunctionEngine extends AbstractReactor impl
 
 	@Override
 	public void setSmssProp(Properties smssProp) {
-		this.smssProp = smssProp;
+		this.smssProp = CaseInsensitiveProperties.of(smssProp);
 	}
 
 	@Override

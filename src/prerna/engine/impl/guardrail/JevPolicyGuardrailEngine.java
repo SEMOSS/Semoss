@@ -55,6 +55,7 @@ import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.ITypeSafeEngine;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.function.FunctionParameter;
 import prerna.engine.impl.model.responses.TypeSafeModelEngineResponse;
 import prerna.om.Insight;
@@ -195,8 +196,8 @@ public class JevPolicyGuardrailEngine extends AbstractGuardrailReactorFunctionEn
 	}
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 		this.defaults = fromProperties(smssProp);
 		this.functionName = smssProp.getProperty(IFunctionEngine.NAME_KEY);
 		this.functionDescription = "Evaluates text against a configurable policy criterion using a typed Jev (TypeSafe) "
@@ -314,7 +315,8 @@ public class JevPolicyGuardrailEngine extends AbstractGuardrailReactorFunctionEn
 		return judge.evaluate(textToEvaluate, questions, insight, parameters);
 	}
 
-	// maps each policy's answer to a decision; any unusable answer fails the whole evaluation
+	// maps each policy's answer to a decision; any
+	// unusable answer fails the whole evaluation
 	static List<PolicyResult> decideAll(TypeSafeModelEngineResponse response, CallConfig call) {
 		if (!(response.getResponse().get("answers") instanceof Map)) {
 			throw new IllegalStateException("Jev response did not include answers");
@@ -327,8 +329,7 @@ public class JevPolicyGuardrailEngine extends AbstractGuardrailReactorFunctionEn
 			}
 			@SuppressWarnings("unchecked")
 			Map<String, Object> answer = (Map<String, Object>) answers.get(spec.name);
-			double threshold = spec.confidenceThreshold != null ? spec.confidenceThreshold
-					: call.confidenceThreshold;
+			double threshold = spec.confidenceThreshold != null ? spec.confidenceThreshold : call.confidenceThreshold;
 			Decision decision = QUESTION_TYPE_CHOICE.equals(spec.questionType)
 					? decideChoice(answer, spec.violationChoices, spec.criteria.keySet(), threshold)
 					: decideNoul(answer, spec.yesViolates, threshold);
@@ -461,8 +462,8 @@ public class JevPolicyGuardrailEngine extends AbstractGuardrailReactorFunctionEn
 		return new GuardrailNounMetadata(pass, returnPrompt, details);
 	}
 
-	private GuardrailNounMetadata buildMultiVerdict(String textToEvaluate, CallConfig call,
-			List<PolicyResult> results, Object model) {
+	private GuardrailNounMetadata buildMultiVerdict(String textToEvaluate, CallConfig call, List<PolicyResult> results,
+			Object model) {
 		Map<String, Object> details = new LinkedHashMap<>();
 		details.put("judgeModelEngineId", this.defaults.judgeEngineId);
 		if (model != null) {
@@ -510,7 +511,8 @@ public class JevPolicyGuardrailEngine extends AbstractGuardrailReactorFunctionEn
 		details.put("indeterminatePolicies", indeterminate);
 		details.put("violated", !violated.isEmpty());
 
-		// a confident violation of any policy blocks; otherwise any undecided policy follows LOW_CONFIDENCE_VERDICT
+		// a confident violation of any policy blocks; otherwise
+		// any undecided policy follows LOW_CONFIDENCE_VERDICT
 		boolean pass;
 		if (!violated.isEmpty()) {
 			details.put("outcome", "VIOLATION");
@@ -867,7 +869,8 @@ public class JevPolicyGuardrailEngine extends AbstractGuardrailReactorFunctionEn
 				confidenceThreshold, lowConfidenceVerdict, judgeErrorVerdict, blockedMessage, timeoutSeconds, policies);
 	}
 
-	// parses a JSON array of named policies; unknown fields fail so a typo cannot silently change a policy
+	// parses a JSON array of named policies; unknown fields fail so a typo cannot
+	// silently change a policy
 	static List<PolicySpec> parsePolicies(String value, String source) {
 		JsonElement root;
 		try {
@@ -896,7 +899,8 @@ public class JevPolicyGuardrailEngine extends AbstractGuardrailReactorFunctionEn
 				}
 			}
 			String where = source + " policy '" + name + "'";
-			String questionType = normalizeType(policyString(policy, "type", where, QUESTION_TYPE_NOUL, false), where + " type");
+			String questionType = normalizeType(policyString(policy, "type", where, QUESTION_TYPE_NOUL, false),
+					where + " type");
 			String instructions = policyString(policy, "instructions", where, null, true);
 			Map<String, Object> criteria = null;
 			Set<String> violationChoices = null;
@@ -947,7 +951,8 @@ public class JevPolicyGuardrailEngine extends AbstractGuardrailReactorFunctionEn
 		return text;
 	}
 
-	// criteria and violationChoices as JSON text, accepting a native object/array or a JSON string; a bare choice name is a one element list
+	// criteria and violationChoices as JSON text, accepting a native object/array
+	// or a JSON string; a bare choice name is a one element list
 	private static String policyJson(JsonObject policy, String field, String where) {
 		JsonElement element = policy.get(field);
 		if (element == null || element.isJsonNull()) {

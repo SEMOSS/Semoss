@@ -29,48 +29,60 @@ package prerna.engine.impl.vector.interceptor;
 
 import java.lang.reflect.Constructor;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import net.sf.cglib.proxy.MethodInterceptor;
 import prerna.engine.api.IVectorDatabaseEngine;
 import prerna.util.SafeClassNameValidator;
 
 public abstract class AbstractInterceptor implements MethodInterceptor {
-	
+
+	private static final Logger classLogger = LogManager.getLogger(AbstractInterceptor.class);
+
 	protected final IVectorDatabaseEngine proxyEngine;
 	protected final IVectorDatabaseEngine targetEngine;
 	protected final Object[] constructorArgs;
-	
-	public AbstractInterceptor(IVectorDatabaseEngine proxyEngine, IVectorDatabaseEngine targetEngine, Object[] constructorArgs) {
-		if(targetEngine == null) {
+
+	public AbstractInterceptor(IVectorDatabaseEngine proxyEngine, IVectorDatabaseEngine targetEngine,
+			Object[] constructorArgs) {
+		if (targetEngine == null) {
 			throw new IllegalArgumentException("The vector database target for the proxy is undefined");
 		}
 		this.proxyEngine = proxyEngine;
 		this.targetEngine = targetEngine;
 		this.constructorArgs = constructorArgs;
 	}
-	
+
 	@SuppressWarnings("unchecked")
-	public static MethodInterceptor buildInterceptor(String interceptorClassName,IVectorDatabaseEngine proxy, IVectorDatabaseEngine target, Object[] constructorArgs) throws Exception {
+	public static MethodInterceptor buildInterceptor(String interceptorClassName, IVectorDatabaseEngine proxy,
+			IVectorDatabaseEngine target, Object[] constructorArgs) throws Exception {
+		// IL4: the class name comes from engine configuration; only allow-listed classes load
 		if (!SafeClassNameValidator.isAllowed(interceptorClassName)) {
 			throw new IllegalArgumentException("Disallowed interceptor class: " + interceptorClassName);
 		}
 		Class<? extends MethodInterceptor> interceptorClass;
 		try {
 			interceptorClass = (Class<? extends MethodInterceptor>) Class.forName(interceptorClassName);
-		} catch(ClassNotFoundException | ClassCastException e) {
-			e.printStackTrace();
+		} catch (ClassNotFoundException | ClassCastException e) {
+			classLogger.error("Unable to load the vector database interceptor {}: {}", interceptorClassName,
+					e.getMessage(), e);
 			throw e;
 		}
 		return buildInterceptor(interceptorClass, proxy, target, constructorArgs);
 	}
-	
+
 	@SuppressWarnings("unchecked")
-	public static <T extends MethodInterceptor> T buildInterceptor(Class<T> interceptorClass,IVectorDatabaseEngine proxy, IVectorDatabaseEngine target, Object[] constructorArgs) throws Exception {
+	public static <T extends MethodInterceptor> T buildInterceptor(Class<T> interceptorClass,
+			IVectorDatabaseEngine proxy, IVectorDatabaseEngine target, Object[] constructorArgs) throws Exception {
 		Constructor<?> constructor;
 		try {
-			constructor = interceptorClass.getConstructor(IVectorDatabaseEngine.class, IVectorDatabaseEngine.class, Object[].class);
+			constructor = interceptorClass.getConstructor(IVectorDatabaseEngine.class, IVectorDatabaseEngine.class,
+					Object[].class);
 			return (T) constructor.newInstance(proxy, target, constructorArgs);
-		} catch(NoSuchMethodException | SecurityException e) {
-			e.printStackTrace();
+		} catch (NoSuchMethodException | SecurityException e) {
+			classLogger.error("Unable to create the vector database interceptor {}: {}", interceptorClass.getName(),
+					e.getMessage(), e);
 			throw e;
 		}
 	}

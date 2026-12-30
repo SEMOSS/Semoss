@@ -1488,6 +1488,33 @@ public class ClusterUtil {
 	}
 
 	/**
+	 * Downloads one folder of a user's asset project from cloud storage into a local
+	 * folder of the caller's, without loading or writing the asset project on this
+	 * node. Use it to read another user's files: {@link #pullUserAsset(String)}
+	 * mirrors the whole project and deletes what its owner has saved here and not
+	 * pushed yet. Does nothing outside a cluster.
+	 *
+	 * @param projectId           the user's asset project
+	 * @param storageRelativePath the folder inside it, such as
+	 *                            app_root/version/assets/reports
+	 * @param localFolderPath     the local folder its files are copied into
+	 * @throws SemossPixelException if the download fails, which stops the pixel
+	 */
+	public static void pullUserAssetFolder(String projectId, String storageRelativePath, String localFolderPath) {
+		if (ClusterUtil.IS_CLUSTER) {
+			try {
+				CentralCloudStorage.getInstance().pullUserAssetFolder(projectId, storageRelativePath, localFolderPath);
+			} catch (Exception e) {
+				classLogger.error("Failed to pull folder '{}' of user asset project '{}' from cloud storage",
+						storageRelativePath, projectId, e);
+				SemossPixelException err = new SemossPixelException("Failed to pull user asset folder");
+				err.setContinueThreadOfExecution(false);
+				throw err;
+			}
+		}
+	}
+
+	/**
 	 * Downloads a user's asset project from cloud storage. When it is open on this
 	 * node, it is closed first and opened again from the new files after. Does
 	 * nothing outside a cluster.

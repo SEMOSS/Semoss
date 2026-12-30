@@ -49,21 +49,21 @@ public class VectorDatabaseCSVWriterUnitTests extends SemossUnitTest {
 	public static final String PART = "Part";
 	public static final String TOKENS = "Tokens";
 	public static final String CONTENT = "Content";
-	
+
 	final private String source = "source";
 	final private String modality = "modality";
 	final private String divider = "divider";
 	final private String part = "part";
 	final private int tokens = 10;
 	final private String content = "content";
-	
+
 	@Test
 	void testWriterConstructor() throws Exception {
 		String mainDir = tempDir.toString();
 		Path mainDirPath = Paths.get(mainDir);
 		String fileName = "newFile1.csv";
 		Path newFilePath = mainDirPath.resolve(fileName);
-		VectorDatabaseCSVWriter writer =  null;
+		VectorDatabaseCSVWriter writer = null;
 		try {
 			writer = new VectorDatabaseCSVWriter(newFilePath.toString());
 			assertTrue(Files.exists(newFilePath));
@@ -73,30 +73,46 @@ public class VectorDatabaseCSVWriterUnitTests extends SemossUnitTest {
 			writer.close();
 		}
 	}
-	
+
 	@Test
 	void testWriteHeader() throws Exception {
 		String mainDir = tempDir.toString();
 		Path mainDirPath = Paths.get(mainDir);
 		String fileName = "newFile1.csv";
 		Path newFilePath = mainDirPath.resolve(fileName);
-		VectorDatabaseCSVWriter writer =  null;
+		VectorDatabaseCSVWriter writer = null;
 		try {
 			writer = new VectorDatabaseCSVWriter(newFilePath.toString());
 			assertTrue(Files.exists(newFilePath));
 			writer.writeRow(source, divider, content);
-			
+
 			String titleStr = String.join(",", Arrays.asList(SOURCE, MODALITY, DIVIDER, PART, CONTENT));
 			String contentStr = String.join("\",\"", Arrays.asList(source, "text", divider, "0", content));
 			contentStr = "\"" + contentStr + "\"";
 			List<String> lines = Arrays.asList(titleStr, contentStr);
-			
-		    assertLinesMatch(lines, Files.readAllLines(newFilePath));
-		    assertEquals(1, writer.getRowsInCsv());
+
+			assertLinesMatch(lines, Files.readAllLines(newFilePath));
+			assertEquals(1, writer.getRowsInCsv());
 		} catch (Throwable t) {
 			throw t;
 		} finally {
 			writer.close();
 		}
+	}
+
+	@Test
+	void aRowCanKeepTheLineBreaksOfItsContent() throws Exception {
+		Path file = tempDir.resolve("lineBreaks.csv");
+		Files.deleteIfExists(file);
+		try (VectorDatabaseCSVWriter writer = new VectorDatabaseCSVWriter(file.toString())) {
+			writer.writeRowWithLineBreaks("a.md", "1", "# Title\n\nsays \"hi\" to C:\\");
+			writer.writeRow("a.md", "2", "# Title\n\nsays \"hi\" to C:\\");
+
+			assertEquals(2, writer.getRowsInCsv());
+		}
+
+		assertEquals("Source,Modality,Divider,Part,Content\r\n"
+				+ "\"a.md\",\"text\",\"1\",\"0\",\"# Title\n\nsays 'hi' to C:\\\\\"\r\n"
+				+ "\"a.md\",\"text\",\"2\",\"0\",\"# Title  says 'hi' to C:\\\\\"\r\n", Files.readString(file));
 	}
 }

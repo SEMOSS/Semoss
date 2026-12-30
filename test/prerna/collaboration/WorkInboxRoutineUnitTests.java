@@ -99,10 +99,12 @@ import prerna.reactor.automation.run.AutomationRunStore;
 import prerna.reactor.automation.run.RunAutomationDefinitionReactor;
 import prerna.reactor.agent.skill.SkillProjects;
 import prerna.reactor.automation.utils.AutomationRuntimeUtils;
+import prerna.reactor.collaboration.WorkSaveChatCustomRoutineReactor;
 import prerna.reactor.scheduler.SchedulerDatabaseUtility;
 import prerna.reactor.scheduler.SchedulerFactorySingleton;
 import prerna.rpa.config.JobConfigKeys;
 import prerna.rpa.quartz.jobs.insight.RunPixelJobFromDB;
+import prerna.sablecc2.om.NounStore;
 import prerna.util.Constants;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
@@ -335,6 +337,74 @@ class WorkInboxRoutineUnitTests {
 			settings.putAll(Map.of("name", "Pipeline", "prompt", "Summarize the pipeline", "tools",
 					List.of(salesDb, jira, policies)));
 			assertEquals(List.of(jira, policies), WorkCustomRoutine.KIND.agent().config(user, settings).get("mcps"));
+		}
+	}
+
+	@Test
+	void chatAddsSkillsWithoutRemovingExistingOnesAndEditorCanStillReplaceThem() {
+		try (MockedStatic<SecurityProjectUtils> projects = mockStatic(SecurityProjectUtils.class);
+				MockedStatic<SkillProjects> skills = mockStatic(SkillProjects.class)) {
+			skills.when(() -> SkillProjects.isSkillProject(anyString())).thenReturn(true);
+			projects.when(() -> SecurityProjectUtils.userCanViewProject(eq(user), anyString())).thenReturn(true);
+			String id = (String) WorkCustomRoutine.saveAddingSkills(user, null,
+					Map.of("enabled", false, "name", "Pipeline", "prompt", "Summarize", "skills",
+							List.of("first"))).get("id");
+			WorkSaveChatCustomRoutineReactor chat = new WorkSaveChatCustomRoutineReactor() {
+				@Override
+				protected User getUser() {
+					return user;
+				}
+			};
+			chat.setNounStore(new NounStore("routine"));
+			chat.getNounStore().makeGenRowStruct("routineId").addLiteral(id);
+			chat.getNounStore().makeGenRowStruct("skills").addLiteral("second,second");
+			assertEquals(List.of("first", "second"), ((Map<?, ?>) chat.execute().getValue()).get("skills"));
+			projects.when(() -> SecurityProjectUtils.userCanViewProject(user, "first")).thenReturn(false);
+			assertEquals(List.of("first", "second", "third"), WorkCustomRoutine.saveAddingSkills(user, id,
+					Map.of("skills", List.of("first", "third"))).get("skills"));
+			assertEquals(List.of("first", "second", "third"),
+					WorkCustomRoutine.saveAddingSkills(user, id, Map.of("skills", List.of())).get("skills"));
+			projects.when(() -> SecurityProjectUtils.userCanViewProject(user, "unavailable")).thenReturn(false);
+			assertThrows(IllegalArgumentException.class,
+					() -> WorkCustomRoutine.saveAddingSkills(user, id, Map.of("skills", List.of("unavailable"))));
+			assertThrows(IllegalArgumentException.class,
+					() -> WorkCustomRoutine.saveAddingSkills(user, id, Map.of("skills", List.of(Map.of("id", "third")))));
+			assertThrows(IllegalArgumentException.class, () -> WorkCustomRoutine.saveAddingSkills(user, id,
+					Map.of("skills", List.of("4", "5", "6", "7", "8", "9", "10", "11"))));
+			assertEquals(List.of("first", "second", "third"), WorkRoutine.get(WorkCustomRoutine.KIND, user, id).get("skills"));
+			assertEquals(List.of("second"), WorkCustomRoutine.save(user, id, Map.of("skills", List.of("second")))
+					.get("skills"));
+		}
+	}
+
+	@Test
+	void customRoutineWebSearchNeedsBothTheServerSettingAndTheOwnersSelection() {
+		Map<String, Object> web = Map.of("id", Constants.MCP_WEB_SEARCH, "name", "Web Search MCP", "type", "PROJECT");
+		Map<String, Object> jira = Map.of("id", "jira-app", "name", "Jira", "type", "PROJECT");
+		try (MockedStatic<SecurityProjectUtils> projects = mockStatic(SecurityProjectUtils.class);
+				MockedStatic<CollaborationUtils> collaboration = mockStatic(CollaborationUtils.class);
+				MockedStatic<WorkTwinAvatar> avatar = mockStatic(WorkTwinAvatar.class)) {
+			projects.when(() -> SecurityProjectUtils.userCanViewProject(user, "jira-app")).thenReturn(true);
+			projects.when(() -> SecurityProjectUtils.userCanViewProject(user, Constants.MCP_WEB_SEARCH)).thenReturn(true);
+			utility.when(Utility::isWebSearchEnabled).thenCallRealMethod();
+			utility.when(() -> Utility.getDIHelperProperty(Constants.WEB_SEARCH_ENABLED)).thenReturn("true");
+			assertEquals(true, BrainProfileUtils.getSettings(user).get("webSearchEnabled"));
+			Map<String, Object> created = WorkCustomRoutine.save(user, null,
+					Map.of("enabled", false, "name", "News", "prompt", "Summarize today's news"));
+			assertFalse(WorkCustomRoutine.KIND.agent().config(user, created).containsKey("mcps"));
+
+			String id = (String) created.get("id");
+			WorkCustomRoutine.save(user, id, Map.of("tools", List.of(jira, web)));
+			Map<String, Object> saved = WorkRoutine.get(WorkCustomRoutine.KIND, user, id);
+			assertEquals(List.of(jira, web), WorkCustomRoutine.KIND.agent().config(user, saved).get("mcps"));
+
+			// Even an already saved selection stops working when the flag is turned off.
+			utility.when(() -> Utility.getDIHelperProperty(Constants.WEB_SEARCH_ENABLED)).thenReturn("false");
+			assertEquals(false, BrainProfileUtils.getSettings(user).get("webSearchEnabled"));
+			assertEquals(List.of(jira), WorkCustomRoutine.KIND.agent().config(user, saved).get("mcps"));
+			WorkCustomRoutine.save(user, id, Map.of("tools", List.of(jira)));
+			assertThrows(IllegalArgumentException.class,
+					() -> WorkCustomRoutine.save(user, id, Map.of("tools", List.of(jira, web))));
 		}
 	}
 
@@ -654,11 +724,12 @@ class WorkInboxRoutineUnitTests {
 			automations.verify(() -> RunAutomationDefinitionReactor.runDefinition(eq(insight), anyString(),
 					eq(WorkInboxRoutine.AUTOMATION_ID), files.capture(),
 					eq(Map.ofEntries(Map.entry("owner_email", "owner@example.com"),
+							Map.entry("brand", CollaborationBrand.asInputs()),
 							Map.entry("timezone", "America/New_York"), Map.entry("lookback_hours", 24),
 							Map.entry("preferences", ""),
 							Map.entry("sections", List.of("priorities", "replies", "meetings", "actions")),
 							Map.entry("priority_count", 5), Map.entry("write_drafts", true),
-							Map.entry("skip_reply_subjects", WorkExpenseRoutine.SUBJECTS),
+							Map.entry("skip_reply_subjects", List.of("Meeting Approval", "Business Approval")),
 							Map.entry("drafted", Map.of()), Map.entry("section_wait_seconds", 660),
 							Map.entry("brain_enabled", true))),
 					eq(AutomationConstants.TRIGGER_SCHEDULED), isNull()));
@@ -996,10 +1067,10 @@ class WorkInboxRoutineUnitTests {
 		spaced.put("preferences", "  Keep drafts short.\nSign off with my first name.  ");
 		assertEquals("Keep drafts short.\nSign off with my first name.",
 				WorkInboxRoutine.validate(spaced).get("preferences"));
-		Map<String, Object> longest = agendaConfig(false);
+		Map<String, Object> longest = config(false);
 		longest.put("preferences", "x".repeat(WorkRoutine.MAX_PREFERENCES));
 		assertEquals(WorkRoutine.MAX_PREFERENCES,
-				((String) WorkAgendaRoutine.validate(longest).get("preferences")).length());
+				((String) WorkInboxRoutine.validate(longest).get("preferences")).length());
 		for (Object invalid : List.<Object>of("x".repeat(WorkRoutine.MAX_PREFERENCES + 1), 7,
 				List.of("Keep it short"))) {
 			Map<String, Object> input = config(false);
@@ -1013,7 +1084,7 @@ class WorkInboxRoutineUnitTests {
 	void theAssistantChangesOnlyThePreferencesOfARoutineThatIsSetUp() {
 		// not set up yet, a routine that takes no preferences, one of the owner's own,
 		// and none
-		for (String routine : List.of(WorkInboxRoutine.ID, WorkExpenseRoutine.ID, "custom-routine", "")) {
+		for (String routine : List.of(WorkInboxRoutine.ID, WorkExecutiveEmailRoutine.ID, "custom-routine", "")) {
 			assertThrows(IllegalArgumentException.class,
 					() -> WorkRoutinePreferences.save(user, routine, "Keep drafts short."), routine);
 		}
@@ -1110,27 +1181,23 @@ class WorkInboxRoutineUnitTests {
 		Room chat = mock(Room.class);
 		when(chat.getProjectId()).thenReturn(CollaborationUtils.COLLABORATION_PROJECT_ID);
 		when(chat.getOptionsMap())
-				.thenReturn(Map.of(CollaborationUtils.ROOM_OPTION_ROUTINE_CHAT, WorkAgendaRoutine.ID));
+				.thenReturn(Map.of(CollaborationUtils.ROOM_OPTION_ROUTINE_CHAT, WorkInboxRoutine.ID));
 		// nothing set up: nothing to say
 		assertNull(WorkRoutinePreferences.promptBlock(user, chat));
 		Map<String, Object> brief = config(false);
 		brief.put("preferences", "Keep drafts short.\nSign off with my first name.");
 		WorkInboxRoutine.save(user, brief);
-		WorkAgendaRoutine.save(user, agendaConfig(false));
+		WorkExecutiveEmailRoutine.save(user, executiveConfig(false));
 
 		String block = WorkRoutinePreferences.promptBlock(user, chat);
 		assertTrue(block.startsWith("## Routine preferences\n"));
 		assertTrue(block.contains("at most " + WorkRoutine.MAX_PREFERENCES + " characters"));
 		assertTrue(block.contains("### Daily inbox brief\n- routine: inbox-daily-brief\n"));
 		assertTrue(block.contains("- Current preferences:\n> Keep drafts short.\n> Sign off with my first name."));
-		String agendas = block
-				.substring(block.indexOf("### Weekly meeting agendas\n- routine: weekly-meeting-agendas\n"));
-		assertTrue(agendas.contains("This chat was opened from a result of this routine."));
-		assertTrue(agendas.contains("SetRoutinePreferences, routine \"weekly-meeting-agendas\"."));
-		assertTrue(agendas.endsWith("- Current preferences: none yet."));
-		assertEquals(1, block.split("This chat was opened from", -1).length - 1);
-		// event planning was never set up
-		assertFalse(block.contains("Event planning"));
+		assertTrue(block.contains("This chat was opened from a result of this routine."));
+		assertTrue(block.contains("SetRoutinePreferences, routine \"inbox-daily-brief\"."));
+		assertEquals(List.of(WorkInboxRoutine.ID), WorkRoutinePreferences.ROUTINE_IDS);
+		assertFalse(block.contains("Executive Email Assistant"));
 
 		// a routine's own unattended run reads its preferences as an input and cannot
 		// change them
@@ -1147,14 +1214,14 @@ class WorkInboxRoutineUnitTests {
 				List.of("wait_sync", "gather", "drafts", "save_drafts", "prepare", "summarize_meeting", "sections",
 						"arrange", "brief", "deliver"),
 				List.of(),
-				Set.of("owner_email", "timezone", "lookback_hours", "brief_model", "preferences", "sections",
+				Set.of("owner_email", "brand", "timezone", "lookback_hours", "brief_model", "preferences", "sections",
 						"priority_count", "write_drafts", "skip_reply_subjects", "drafted", "section_wait_seconds",
 						"brain_enabled"),
 				// added: the owner's routines printed as sections; plan: what their preferences
 				// change in the brief; brain_enabled: off, the steps skip the Brain sync wait
 				// and read Microsoft 365 live
 				Set.of("context", "drafts", "saved", "prepared", "meeting_notes", "added", "plan", "brief",
-						"brief_model", "owner_email", "timezone", "lookback_hours", "preferences", "sections",
+						"brief_model", "owner_email", "brand", "timezone", "lookback_hours", "preferences", "sections",
 						"priority_count", "write_drafts", "skip_reply_subjects", "drafted", "section_wait_seconds",
 						"brain_enabled"));
 	}
@@ -1203,14 +1270,9 @@ class WorkInboxRoutineUnitTests {
 	void calendarReadsGoOnWhereAPageThatEndedEarlyStopped() {
 		// a page of events ends at about 40,000 characters, often a dozen events, and
 		// names the offset to go on from
-		for (AutomationDefinitionService.DefinitionFiles files : List.of(WorkInboxRoutine.briefDefinition("engine-1"),
-				WorkAgendaRoutine.definition("engine-1"),
-				WorkRoutine.definition(WorkEventPlanningRoutine.KIND, "engine-1"))) {
-			String gather = files.nodeSources().get("gather");
-			assertTrue(
-					gather.contains("\"MicrosoftCalendarListEvents\"") && gather.contains("page.get(\"nextOffset\""));
-			assertFalse(gather.contains("offset += 100"));
-		}
+		String gather = WorkInboxRoutine.briefDefinition("engine-1").nodeSources().get("gather");
+		assertTrue(gather.contains("\"MicrosoftCalendarListEvents\"") && gather.contains("page.get(\"nextOffset\""));
+		assertFalse(gather.contains("offset += 100"));
 	}
 
 	@Test
@@ -1228,7 +1290,7 @@ class WorkInboxRoutineUnitTests {
 		Map<String, Object> agentConfig = Map.of("command", "Prepare the owner's routine.", "routineId",
 				"owned-routine", "harnessType", InboxBriefHarness.NAME);
 		AutomationDefinitionValidator.ValidatedDefinition definition = AutomationDefinitionValidator
-				.parseAndValidate(WorkRoutine.definition(custom ? WorkCustomRoutine.KIND : WorkAgendaRoutine.KIND,
+				.parseAndValidate(WorkRoutine.definition(custom ? WorkCustomRoutine.KIND : WorkExecutiveEmailRoutine.KIND,
 						"owners-model", agentConfig).definition());
 		assertFalse(AutomationRuntime.declaredGlobals(definition).containsKey("brief_model"));
 		Map<?, ?> agent = (Map<?, ?>) definition.nodes().stream()
@@ -1244,7 +1306,7 @@ class WorkInboxRoutineUnitTests {
 	void anAgentStepGetsTheMinutesRdfMapSets(String minutes, String waitTimeoutMs) {
 		utility.when(() -> Utility.getDIHelperProperty(Constants.COLLAB_ROUTINE_TIMEOUT_MINUTES)).thenReturn(minutes);
 		Map<?, ?> agent = (Map<?, ?>) AutomationDefinitionValidator
-				.parseAndValidate(WorkAgendaRoutine.definition("engine-1").definition()).nodes().stream()
+				.parseAndValidate(executiveDefinition().definition()).nodes().stream()
 				.filter(node -> AutomationConstants.NODE_AGENT_RUN
 						.equals(node.get(AutomationConstants.NODE_FIELD_TYPE)))
 				.findFirst().orElseThrow().get(AutomationConstants.NODE_FIELD_CONFIG);
@@ -1289,7 +1351,7 @@ class WorkInboxRoutineUnitTests {
 		assertTrue(Pattern.compile("replyAll\\s*=\\s*True\\s*,\\s*asDraft\\s*=\\s*True").matcher(saveDrafts).find(),
 				"Reply-all messages must remain drafts for the owner to review.");
 		assertFalse(saveDrafts.contains("MicrosoftOutlookSendMail"));
-		assertTrue(saveDrafts.contains("Teamwork drafts"));
+		assertTrue(saveDrafts.contains("(scope.get(\"brand\") or {}).get(\"draftFolderName\")"));
 		Map<String, Object> brief = definition.nodes().stream()
 				.filter(node -> "brief".equals(node.get(AutomationConstants.NODE_FIELD_ID))).findFirst().orElseThrow();
 		assertEquals(AutomationConstants.NODE_DEVELOPER_PYTHON, brief.get(AutomationConstants.NODE_FIELD_TYPE));
@@ -1319,7 +1381,7 @@ class WorkInboxRoutineUnitTests {
 		store.when(() -> AutomationRunStore.getNodeOutputsForRun("drafting-run"))
 				.thenReturn(List.of(Map.of(AutomationConstants.NODE_ID, "save_drafts", AutomationConstants.STATUS,
 						AutomationConstants.NODE_STATUS_SUCCESS, AutomationConstants.OUTPUT_VALUE,
-						"{\"replies\": [], \"drafted\": {\"estimate-ask\": \"Drafts > Teamwork drafts\"}}")));
+						"{\"replies\": [], \"drafted\": {\"estimate-ask\": \"Drafts > Collaboration drafts\"}}")));
 		try (MockedStatic<SecurityQueryUtils> accounts = mockStatic(SecurityQueryUtils.class)) {
 			accounts.when(() -> SecurityQueryUtils.getUnlockedUser("owner-one", AuthProvider.NATIVE.getLabel()))
 					.thenReturn(Map.of("id", "owner-one"));
@@ -1327,7 +1389,7 @@ class WorkInboxRoutineUnitTests {
 			ArgumentCaptor<Map<String, Object>> inputs = ArgumentCaptor.captor();
 			automations.verify(() -> RunAutomationDefinitionReactor.runDefinition(any(), anyString(), anyString(),
 					any(), inputs.capture(), anyString(), isNull()));
-			assertEquals(Map.of("estimate-ask", "Drafts > Teamwork drafts"), inputs.getValue().get("drafted"));
+			assertEquals(Map.of("estimate-ask", "Drafts > Collaboration drafts"), inputs.getValue().get("drafted"));
 		}
 	}
 
@@ -1356,7 +1418,8 @@ class WorkInboxRoutineUnitTests {
 				List.of("MicrosoftOutlookReplyMail", Map.of("id", "report-draft")));
 		Map<String, Object> scope = new HashMap<>(Map.of("owner_email", "owner@example.com", "timezone", "UTC",
 				"lookback_hours", 24, "brief_model", "engine-1", "sections", List.of("replies"), "write_drafts", true,
-				"drafted", Map.of("estimate-ask", "Drafts > Teamwork drafts")));
+				"drafted", Map.of("estimate-ask", "Drafts > Acme drafts"), "brand",
+				Map.of("draftFolderName", "Acme drafts")));
 
 		Map<?, ?> run = runSteps(scope, steps, answers);
 		Map<?, ?> context = (Map<?, ?>) ((Map<?, ?>) run.get("scope")).get("context");
@@ -1375,12 +1438,12 @@ class WorkInboxRoutineUnitTests {
 		Map<?, ?> saved = (Map<?, ?>) ((Map<?, ?>) run.get("scope")).get("saved");
 		assertEquals(List.of("saved", "saved"),
 				((List<?>) saved.get("replies")).stream().map(reply -> ((Map<?, ?>) reply).get("draft")).toList());
-		assertEquals(Map.of("estimate-ask", "Drafts > Teamwork drafts", "report-ask", "Drafts > Teamwork drafts"),
+		assertEquals(Map.of("estimate-ask", "Drafts > Acme drafts", "report-ask", "Drafts > Acme drafts"),
 				saved.get("drafted"));
 
 		// once every ask has its draft, the brief asks the model for none and writes
 		// none
-		scope.put("drafted", Map.of("estimate-ask", "Drafts > Teamwork drafts", "report-ask", "Drafts"));
+		scope.put("drafted", Map.of("estimate-ask", "Drafts > Acme drafts", "report-ask", "Drafts"));
 		run = runSteps(scope, steps, answers);
 		assertEquals(Set.of("gather"), ((Map<?, ?>) run.get("pixels")).keySet());
 		assertEquals(scope.get("drafted"), ((Map<?, ?>) ((Map<?, ?>) run.get("scope")).get("saved")).get("drafted"));
@@ -1468,8 +1531,9 @@ class WorkInboxRoutineUnitTests {
 		// the second note is too long, with a character the brief escapes right where
 		// it is cut
 		assertEquals(List.of(
-				"- Draft: Saved in Drafts &gt; Teamwork drafts; review before sending. Gave your standing answer on discounts\\.",
-				"- Draft: Saved in Drafts &gt; Teamwork drafts; review before sending. " + "a".repeat(199) + "\\*"),
+				"- Draft: Saved in Drafts &gt; Collaboration drafts; review before sending. Gave your standing answer on discounts\\.",
+				"- Draft: Saved in Drafts &gt; Collaboration drafts; review before sending. " + "a".repeat(199)
+						+ "\\*"),
 				draftLines(
 						"[{\"n\": 1, \"body\": \"None below list price.\", \"note\": \"Gave your standing answer on discounts.\"},"
 								+ " {\"n\": 2, \"body\": \"Attached.\", \"note\": \"" + "a".repeat(199) + "*"
@@ -1478,7 +1542,7 @@ class WorkInboxRoutineUnitTests {
 
 	@Test
 	void aNoteTheModelAnswersAsNullOrAListNeverFailsTheBrief() throws Exception {
-		String saved = "- Draft: Saved in Drafts &gt; Teamwork drafts; review before sending.";
+		String saved = "- Draft: Saved in Drafts &gt; Collaboration drafts; review before sending.";
 		// one sentence was asked for: null is no note, and a list is read as the
 		// sentences it holds
 		assertEquals(List.of(saved, saved + " Left the date to you\\."),
@@ -1526,75 +1590,42 @@ class WorkInboxRoutineUnitTests {
 		assertEquals(raised, ((Map<?, ?>) waiting.get(0)).get("received"));
 	}
 
-	@Test
-	void agendaDefinitionIsStrictlyValidAndReadsOnlyDeclaredScopeNames() {
-		assertStrictDefinition(WorkAgendaRoutine.definition("engine-1"),
-				List.of("start", "sync", "wait_sync", "gather", "agendas", "deliver"),
-				List.of("wait_sync", "gather", "deliver"), List.of("agendas"),
-				Set.of("owner_email", "timezone", "meetings", "days_ahead", "preferences", "brain_enabled"),
-				Set.of("context", "agendas", "owner_email", "timezone", "meetings", "days_ahead", "preferences",
-						"brain_enabled"));
+	private AutomationDefinitionService.DefinitionFiles executiveDefinition() {
+		WorkRoutine.Kind kind = WorkExecutiveEmailRoutine.KIND;
+		return WorkRoutine.definition(kind, "engine-1", kind.agent().config(user, kind.defaults()));
 	}
 
 	@Test
-	void eventPlanningDefinitionIsStrictlyValidAndKeepsItsSummaryApartFromTheEmail() {
-		AutomationDefinitionService.DefinitionFiles files = WorkRoutine.definition(WorkEventPlanningRoutine.KIND,
-				"engine-1");
-		assertStrictDefinition(files,
-				List.of("start", "sync", "wait_sync", "gather", "plan", "sheets", "digest", "deliver"),
-				List.of("wait_sync", "gather", "plan", "sheets", "digest", "deliver"), List.of(),
-				Set.of("owner_email", "timezone", "meetings", "days_ahead", "folder", "preferences", "plan_model",
-						"brain_enabled"),
-				Set.of("context", "plan", "sheets", "digest", "owner_email", "timezone", "meetings", "days_ahead",
-						"preferences", "plan_model", "brain_enabled"));
-		// the summary is a step's text, and lastRun reads the HTML from the deliver
-		// step's output
-		assertEquals("digest", WorkEventPlanningRoutine.KIND.outputNode());
-		assertTrue(files.nodeSources().get("deliver").contains("\"html\": body"));
-	}
-
-	@Test
-	void eventPlanningNamesEachSheetAsItsStorageDoesSoTwoPinsNeverShareOne() {
-		// a full-width colon, which storage makes a colon OneDrive refuses; a slash;
-		// then a trailing dot and case
-		for (List<String> titles : List.of(List.of("Ops\uFF1ASync", "Ops/Sync"), List.of("Ops sync.", "OPS SYNC"))) {
-			Map<String, Object> input = eventPlanning(titles);
-			assertThrows(IllegalArgumentException.class,
-					() -> WorkRoutine.validate(WorkEventPlanningRoutine.KIND, input), titles.toString());
+	void executiveAssistantHasAFixedPromptAndNoDeliveryStep() {
+		var files = executiveDefinition();
+		var nodes = AutomationDefinitionValidator.parseAndValidate(files.definition()).nodes();
+		assertEquals(List.of("start", "answer"), nodes.stream().map(node -> node.get("id")).toList());
+		assertTrue(files.nodeSources().isEmpty());
+		Map<?, ?> agent = (Map<?, ?>) nodes.getLast().get("config");
+		assertEquals(true, agent.get("collaborationRoutine"));
+		assertEquals(WorkExecutiveEmailRoutine.DELIVERY, agent.get("routineDelivery"));
+		String command = (String) agent.get("command");
+		for (String rule : List.of("last 24 hours", "Sent Items", "Aggressively exclude noise", "Match my writing style",
+				"Do not invent facts", "Reply or Reply All", "Do not send any email under any circumstances.",
+				"one draft per conversation", "Reply drafts successfully created", "Never create a new standalone message")) {
+			assertTrue(command.contains(rule), rule);
 		}
-		Map<String, Object> config = WorkRoutine.validate(WorkEventPlanningRoutine.KIND,
-				eventPlanning(List.of("Ops\uFF1ASync", "Board review")));
-		List<?> meetings = (List<?>) WorkEventPlanningRoutine.KIND.inputs().apply(Map.of(), config).get("meetings");
-		assertEquals(List.of("Ops-Sync.xlsx", "Board review.xlsx"),
-				meetings.stream().map(meeting -> ((Map<?, ?>) meeting).get("sheet")).toList());
-	}
-
-	@Test
-	void eventPlanningReadsEachSheetByTheNameItsStorageKeeps() throws Exception {
-		Map<String, Object> config = WorkRoutine.validate(WorkEventPlanningRoutine.KIND,
-				eventPlanning(List.of("Ops\uFF1ASync")));
-		Map<String, Object> scope = new HashMap<>(WorkEventPlanningRoutine.KIND.inputs().apply(Map.of(), config));
-		scope.put("timezone", "UTC");
-		Map<?, ?> run = runSteps(scope,
-				List.of(List.of("gather",
-						WorkRoutine.definition(WorkEventPlanningRoutine.KIND, "engine-1").nodeSources().get("gather"),
-						"context")),
-				List.of(List.of("MicrosoftCalendarListEvents", Map.of("events", List.of(), "hasMore", false))));
-		assertEquals(List
-				.of("CopyUserAssetsToInsight(filePath=[[\"collaboration/routines/event-planning/Ops-Sync.xlsx\"]]);"),
-				((List<?>) ((Map<?, ?>) run.get("pixels")).get("gather")).stream()
-						.filter(pixel -> ((String) pixel).startsWith("CopyUserAssetsToInsight(")).toList());
+		for (String field : List.of("prompt", "delivery", "agentId", "preferences", "tools", "lookbackHours")) {
+			Map<String, Object> changes = executiveConfig(false);
+			changes.put(field, "override");
+			assertThrows(IllegalArgumentException.class, () -> WorkExecutiveEmailRoutine.save(user, changes));
+		}
 	}
 
 	@ParameterizedTest
 	@ValueSource(booleans = { false, true })
-	void routineFlowMatchesItsExecutedDefinitionWithoutExposingImplementation(boolean agendas) {
-		WorkRoutine.Kind kind = agendas ? WorkAgendaRoutine.KIND : WorkInboxRoutine.KIND;
-		Map<String, Object> routine = agendas ? WorkAgendaRoutine.get(user) : WorkInboxRoutine.get(user);
+	void routineFlowMatchesItsExecutedDefinitionWithoutExposingImplementation(boolean executive) {
+		WorkRoutine.Kind kind = executive ? WorkExecutiveEmailRoutine.KIND : WorkInboxRoutine.KIND;
+		Map<String, Object> routine = WorkRoutine.get(kind, user);
 		Map<?, ?> flow = (Map<?, ?>) routine.get("flow");
 		assertEquals(Set.of("nodes", "edges"), flow.keySet());
 		AutomationDefinitionValidator.ValidatedDefinition executed = AutomationDefinitionValidator
-				.parseAndValidate(WorkRoutine.definition(kind, "private-model").definition());
+				.parseAndValidate((executive ? executiveDefinition() : WorkRoutine.definition(kind, "private-model")).definition());
 		List<?> nodes = (List<?>) flow.get("nodes");
 		assertEquals(executed.nodes().size(), nodes.size());
 		for (int i = 0; i < nodes.size(); i++) {
@@ -1613,24 +1644,10 @@ class WorkInboxRoutineUnitTests {
 				assertEquals(executed.edges().get(i).get(field), edge.get(field));
 			}
 		}
-		Map<String, Object> saved = agendas ? WorkAgendaRoutine.save(user, agendaConfig(false))
+		Map<String, Object> saved = executive ? WorkExecutiveEmailRoutine.save(user, executiveConfig(false))
 				: WorkInboxRoutine.save(user, config(false));
 		assertEquals(flow, saved.get("flow"));
 		automations.verifyNoInteractions();
-	}
-
-	@Test
-	void expenseReviewSaveAnswersWithTheSameShapeAsItsRead() {
-		Insight insight = mock(Insight.class);
-		when(insight.getUser()).thenReturn(user);
-		Map<String, Object> saved = WorkExpenseRoutine.save(user,
-				Map.of("enabled", false, "timezone", "UTC", "recipients", List.of("jbell@deloitte.com")));
-		// Routines parses both answers with one schema; a save without the folder and
-		// subjects was rejected there
-		assertEquals(WorkExpenseRoutine.get(insight), saved);
-		assertEquals(WorkExpenseRoutine.DOCUMENTS_ID, saved.get("documentsId"));
-		assertEquals(WorkExpenseRoutine.SUBJECTS, saved.get("subjects"));
-		assertEquals(List.of("jbell@deloitte.com"), saved.get("recipients"));
 	}
 
 	@Test
@@ -1672,11 +1689,10 @@ class WorkInboxRoutineUnitTests {
 				List.of()), flow);
 	}
 
-	@ParameterizedTest
-	@ValueSource(booleans = { false, true })
-	void latestEmailHtmlIsReadOnlyFromTheOwnersCompletedRoutine(boolean agendas) {
-		WorkRoutine.Kind kind = agendas ? WorkAgendaRoutine.KIND : WorkInboxRoutine.KIND;
-		Map<String, Object> config = agendas ? agendaConfig(false) : config(false);
+	@Test
+	void latestEmailHtmlIsReadOnlyFromTheOwnersCompletedRoutine() {
+		WorkRoutine.Kind kind = WorkInboxRoutine.KIND;
+		Map<String, Object> config = config(false);
 		WorkRoutine.save(kind, user, config);
 		CollaborationDbUtils.update("UPDATE " + kind.table() + " SET RUN_STATUS = ?, RUN_ID = ?, SUMMARY = ?",
 				"completed", "owner-run", "Saved Markdown for the assistant.");
@@ -1820,18 +1836,6 @@ class WorkInboxRoutineUnitTests {
 	private static Map<String, Object> ask(String threadId, String received) {
 		return Map.of("id", "item-" + threadId, "threadId", threadId, "received", received, "askType", "reply",
 				"priority", "P1");
-	}
-
-	/** Paused event planning settings pinning one series per title. */
-	private static Map<String, Object> eventPlanning(List<String> titles) {
-		Map<String, Object> config = new HashMap<>(WorkEventPlanningRoutine.KIND.defaults());
-		config.put("enabled", false);
-		List<Map<String, Object>> pins = new ArrayList<>();
-		for (String title : titles) {
-			pins.add(Map.of("kind", "series", "id", "series-" + pins.size(), "title", title));
-		}
-		config.put("meetings", pins);
-		return config;
 	}
 
 	/**
@@ -1979,56 +1983,38 @@ class WorkInboxRoutineUnitTests {
 		return owner;
 	}
 
-	// ---- weekly agendas: the same engine with its own row, job, settings, and
-	// automation ----
-
 	@Test
-	void agendaSettingsNeedOneDayAndDistinctMeetingTitles() {
-		List<Map<String, Object>> invalid = new ArrayList<>();
-		for (Object days : List.of(List.of(), List.of("MON", "TUE"))) {
-			Map<String, Object> input = agendaConfig(false);
-			input.put("days", days);
-			invalid.add(input);
+	void forceDisabledSchedulerLetsTheOwnerSaveAPausedExecutiveScheduleButNotOptIn() {
+		backgroundAvailable();
+		utility.when(Utility::schedulerForceDisable).thenCallRealMethod();
+		utility.when(() -> Utility.getDIHelperProperty(Constants.SCHEDULER_FORCE_DISABLE)).thenReturn("true");
+		Insight insight = mock(Insight.class);
+		when(insight.getUser()).thenReturn(user);
+		try (MockedStatic<SchedulerFactorySingleton> factories = mockStatic(SchedulerFactorySingleton.class)) {
+			Map<String, Object> settings = executiveConfig(false);
+			settings.put("time", "07:30");
+			Map<String, Object> paused = WorkExecutiveEmailRoutine.save(user, settings);
+			assertEquals(true, paused.get("configured"));
+			assertEquals(false, paused.get("enabled"));
+			assertEquals(false, paused.get("schedulerAvailable"));
+			assertEquals(true, paused.get("mailboxAvailable"));
+			assertEquals(true, paused.get("assistantAvailable"));
+			assertEquals("07:30", paused.get("time"));
+			assertNull(paused.get("nextRunAt"));
+
+			settings.put("enabled", true);
+			settings.put("time", "09:15");
+			IllegalArgumentException rejected = assertThrows(IllegalArgumentException.class,
+					() -> WorkExecutiveEmailRoutine.save(user, settings));
+			assertTrue(rejected.getMessage().contains("scheduler is unavailable"));
+			assertEquals(paused, WorkExecutiveEmailRoutine.get(insight));
+			credentials.verify(() -> MicrosoftGraphCredentialStore.save(any()), never());
+			factories.verifyNoInteractions();
 		}
-		for (Object meetings : List.of("Ops", List.of(" "), List.of("Ops", " ops "), List.of(7),
-				Collections.nCopies(21, "x"))) {
-			Map<String, Object> input = agendaConfig(false);
-			input.put("meetings", meetings);
-			invalid.add(input);
-		}
-		Map<String, Object> none = agendaConfig(true);
-		none.put("meetings", List.of());
-		invalid.add(none);
-		Map<String, Object> inboxSetting = agendaConfig(false);
-		inboxSetting.put("lookbackHours", 24);
-		invalid.add(inboxSetting);
-		for (Object ignored : List.of("Lunch", List.of("Lunch", "lunch"), List.of("board review"),
-				Collections.nCopies(201, "x"))) {
-			Map<String, Object> input = agendaConfig(false);
-			input.put("ignored", ignored);
-			invalid.add(input);
-		}
-		invalid.forEach(input -> assertThrows(IllegalArgumentException.class, () -> WorkAgendaRoutine.save(user, input),
-				input.toString()));
-		assertEquals(0, CollaborationDbUtils.count("SELECT COUNT(*) FROM WORK_AGENDA_ROUTINE"));
-		assertEquals(List.of("Weekly ops sync", "Board review"),
-				WorkAgendaRoutine.validate(agendaConfig(false)).get("meetings"));
-		Map<String, Object> hidden = agendaConfig(false);
-		hidden.put("ignored", List.of(" Lunch "));
-		assertEquals(List.of("Lunch"), WorkAgendaRoutine.validate(hidden).get("ignored"));
-		// settings saved before the ignore list existed still validate
-		Map<String, Object> older = agendaConfig(false);
-		older.remove("ignored");
-		assertEquals(List.of(), WorkAgendaRoutine.validate(older).get("ignored"));
-		// a paused routine may keep no meetings yet
-		Map<String, Object> empty = agendaConfig(false);
-		empty.put("meetings", List.of());
-		assertEquals(List.of(), WorkAgendaRoutine.save(user, empty).get("meetings"));
-		assertEquals(false, WorkInboxRoutine.get(user).get("configured"));
 	}
 
 	@Test
-	void agendaScheduleIsItsOwnWeeklyJobBesideTheBrief() throws Exception {
+	void executiveScheduleIsItsOwnJobBesideTheBrief() throws Exception {
 		backgroundAvailable();
 		Scheduler scheduler = mock(Scheduler.class);
 		SchedulerFactorySingleton factory = mock(SchedulerFactorySingleton.class);
@@ -2040,14 +2026,14 @@ class WorkInboxRoutineUnitTests {
 					anyString(), anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(),
 					anyBoolean(), isNull(), anyList())).thenReturn(true);
 			WorkInboxRoutine.save(user, config(true));
-			Map<String, Object> agendas = agendaConfig(true);
-			agendas.put("days", List.of("FRI"));
-			agendas.put("time", "07:30");
-			assertEquals(true, WorkAgendaRoutine.save(user, agendas).get("enabled"));
+			Map<String, Object> executive = executiveConfig(true);
+			executive.put("days", List.of("FRI"));
+			executive.put("time", "07:30");
+			assertEquals(true, WorkExecutiveEmailRoutine.save(user, executive).get("enabled"));
 			ArgumentCaptor<JobDetail> jobs = ArgumentCaptor.forClass(JobDetail.class);
 			verify(scheduler, times(2)).addJob(jobs.capture(), eq(true));
 			assertNotEquals(jobs.getAllValues().get(0).getKey(), jobs.getAllValues().get(1).getKey());
-			assertEquals("WorkRunAgendaRoutine();", jobs.getValue().getJobDataMap().getString(JobConfigKeys.PIXEL));
+			assertEquals("WorkRunExecutiveEmailRoutine();", jobs.getValue().getJobDataMap().getString(JobConfigKeys.PIXEL));
 			ArgumentCaptor<Trigger> triggers = ArgumentCaptor.forClass(Trigger.class);
 			verify(scheduler, times(2)).scheduleJob(triggers.capture());
 			assertEquals("0 30 7 ? * FRI", ((CronTrigger) triggers.getValue()).getCronExpression());
@@ -2056,38 +2042,23 @@ class WorkInboxRoutineUnitTests {
 	}
 
 	@Test
-	void agendaRunPassesTheChosenMeetingsAndKeepsItsOwnResult() throws Exception {
-		backgroundAvailable();
-		savedTokens.put("ms-owner", microsoftToken("ms-owner"));
-		registry.when(SystemEngineRegistry::isSchedulerDbLoaded).thenReturn(false);
-		Map<String, Object> today = agendaConfig(false);
-		today.put("days", List.of(
-				WorkRoutine.WEEKDAYS.get(LocalDate.now(ZoneId.of("America/New_York")).getDayOfWeek().getValue() - 1)));
-		WorkAgendaRoutine.save(user, today);
-		CollaborationDbUtils.update("UPDATE WORK_AGENDA_ROUTINE SET ENABLED = ?", true);
-		Insight insight = mock(Insight.class);
-		when(insight.getUser()).thenReturn(user);
-		finished("agendas", AutomationConstants.STATUS_SUCCESS, AutomationConstants.NODE_STATUS_SUCCESS,
-				"Proposed agendas.");
-		try (MockedStatic<SecurityQueryUtils> accounts = mockStatic(SecurityQueryUtils.class)) {
+	void executiveTimeoutIsReportedInRoutinesWithoutEmailingTheOwner() {
+		Insight insight = enabledRoutine();
+		WorkExecutiveEmailRoutine.save(user, executiveConfig(false));
+		CollaborationDbUtils.update("UPDATE WORK_EXECUTIVE_EMAIL_ROUTINE SET ENABLED = ?", true);
+		finished("answer", AutomationConstants.STATUS_FAILED, AutomationConstants.NODE_STATUS_FAILED, null);
+		store.when(() -> AutomationRunStore.getNodeOutputsForRun(anyString()))
+				.thenReturn(List.of(Map.of(AutomationConstants.NODE_ID, "answer", AutomationConstants.STATUS,
+						AutomationConstants.NODE_STATUS_FAILED, AutomationConstants.ERROR_MESSAGE,
+						"Agent run 'agent-1'" + AutomationConstants.AGENT_WAIT_TIMEOUT_ERROR)));
+		try (MockedStatic<SecurityQueryUtils> accounts = mockStatic(SecurityQueryUtils.class);
+				MockedStatic<BrainOwnMail> mail = mockStatic(BrainOwnMail.class)) {
 			accounts.when(() -> SecurityQueryUtils.getUnlockedUser("owner-one", AuthProvider.NATIVE.getLabel()))
 					.thenReturn(Map.of("id", "owner-one"));
-			assertEquals("skipped", WorkInboxRoutine.run(insight).get("status"));
-			assertEquals("completed", WorkAgendaRoutine.run(insight).get("status"));
-			ArgumentCaptor<AutomationDefinitionService.DefinitionFiles> files = ArgumentCaptor
-					.forClass(AutomationDefinitionService.DefinitionFiles.class);
-			automations.verify(() -> RunAutomationDefinitionReactor.runDefinition(eq(insight), anyString(),
-					eq(WorkAgendaRoutine.AUTOMATION_ID), files.capture(),
-					eq(Map.of("owner_email", "owner@example.com", "timezone", "America/New_York", "meetings",
-							List.of("Weekly ops sync", "Board review"), "days_ahead", 21, "preferences", "",
-							"brain_enabled", true)),
-					eq(AutomationConstants.TRIGGER_SCHEDULED), isNull()));
-			assertTrue(files.getValue().definition().contains("\"text-model\""));
-			Map<?, ?> last = (Map<?, ?>) WorkAgendaRoutine.get(user).get("lastRun");
-			assertEquals("completed", last.get("status"));
-			assertEquals("Proposed agendas.", last.get("summary"));
-			assertEquals(WorkAgendaRoutine.ID, WorkAgendaRoutine.get(user).get("id"));
-			assertNull(WorkInboxRoutine.get(user).get("lastRun"));
+			assertEquals("failed", WorkExecutiveEmailRoutine.run(insight, true).get("status"));
+			Map<?, ?> failed = (Map<?, ?>) WorkExecutiveEmailRoutine.get(insight).get("lastRun");
+			assertTrue(((String) failed.get("error")).contains("Check Outlook Drafts"));
+			mail.verifyNoInteractions();
 		}
 	}
 
@@ -2231,38 +2202,62 @@ class WorkInboxRoutineUnitTests {
 	}
 
 	@Test
-	void eventPlanningOnItsDayIsRecordedAsScheduledAndARunByHandAsByHand() throws Exception {
+	void executiveAssistantRequiresOptInAndSkipsOverlappingRuns() {
+		Insight insight = mock(Insight.class);
+		when(insight.getUser()).thenReturn(user);
+		Map<String, Object> initial = WorkExecutiveEmailRoutine.get(insight);
+		assertEquals(false, initial.get("enabled"));
+		assertEquals(false, initial.get("configured"));
+		assertEquals("skipped", WorkExecutiveEmailRoutine.run(insight, true).get("status"));
+
+		Map<String, Object> settings = executiveConfig(false);
+		settings.put("days", WorkRoutine.WEEKDAYS);
+		WorkExecutiveEmailRoutine.save(user, settings);
+		assertEquals("skipped", WorkExecutiveEmailRoutine.run(insight, false).get("status"));
+		CollaborationDbUtils.update(
+				"UPDATE WORK_EXECUTIVE_EMAIL_ROUTINE SET ENABLED = ?, RUN_STATUS = ?, STARTED_AT = ?",
+				true, "running", CollaborationDbUtils.now());
+		assertEquals("skipped", WorkExecutiveEmailRoutine.run(insight, false).get("status"));
+		assertEquals("skipped", WorkExecutiveEmailRoutine.run(insight, true).get("status"));
+		automations.verifyNoInteractions();
+	}
+
+	@Test
+	void executiveAssistantOnItsDayIsRecordedAsScheduledAndARunByHandAsByHand() throws Exception {
 		backgroundAvailable();
 		savedTokens.put("ms-owner", microsoftToken("ms-owner"));
 		registry.when(SystemEngineRegistry::isSchedulerDbLoaded).thenReturn(false);
-		Map<String, Object> today = eventPlanning(List.of("Board review"));
+		Map<String, Object> today = executiveConfig(false);
 		today.put("days",
 				List.of(WorkRoutine.WEEKDAYS.get(LocalDate.now(ZoneId.of("UTC")).getDayOfWeek().getValue() - 1)));
-		WorkEventPlanningRoutine.save(user, today);
-		CollaborationDbUtils.update("UPDATE WORK_EVENT_PLANNING_ROUTINE SET ENABLED = ?", true);
+		WorkExecutiveEmailRoutine.save(user, today);
+		CollaborationDbUtils.update("UPDATE WORK_EXECUTIVE_EMAIL_ROUTINE SET ENABLED = ?", true);
 		Insight insight = mock(Insight.class);
 		when(insight.getUser()).thenReturn(user);
-		finished("digest", AutomationConstants.STATUS_SUCCESS, AutomationConstants.NODE_STATUS_SUCCESS, "Planned.");
+		finished("answer", AutomationConstants.STATUS_SUCCESS, AutomationConstants.NODE_STATUS_SUCCESS, "Saved one reply.");
 		try (MockedStatic<SecurityQueryUtils> accounts = mockStatic(SecurityQueryUtils.class)) {
 			accounts.when(() -> SecurityQueryUtils.getUnlockedUser("owner-one", AuthProvider.NATIVE.getLabel()))
 					.thenReturn(Map.of("id", "owner-one"));
-			// History labels a run by its trigger: the schedule's run is not a Run now
-			assertEquals("completed", WorkEventPlanningRoutine.run(insight).get("status"));
+			// Keep scheduled and manual runs distinct in History.
+			assertEquals("completed", WorkExecutiveEmailRoutine.run(insight, false).get("status"));
+			Map<?, ?> latest = (Map<?, ?>) WorkExecutiveEmailRoutine.get(insight).get("lastRun");
+			assertEquals("Saved one reply.", latest.get("summary"));
+			assertNull(WorkInboxRoutine.get(user).get("lastRun"));
 			automations.verify(() -> RunAutomationDefinitionReactor.runDefinition(eq(insight), anyString(), anyString(),
 					any(), anyMap(), eq(AutomationConstants.TRIGGER_SCHEDULED), isNull()));
-			assertEquals("completed", WorkEventPlanningRoutine.runManual(insight).get("status"));
+			assertEquals("completed", WorkExecutiveEmailRoutine.run(insight, true).get("status"));
 			automations.verify(() -> RunAutomationDefinitionReactor.runDefinition(eq(insight), anyString(), anyString(),
 					any(), anyMap(), eq(AutomationConstants.TRIGGER_MANUAL), isNull()));
 		}
 	}
 
 	@Test
-	void runNowStartsEventPlanningAndACustomRoutineAsRunsByHand() throws Exception {
+	void runNowStartsExecutiveEmailAndACustomRoutineAsRunsByHand() throws Exception {
 		backgroundAvailable();
 		// saved with no scheduler to keep in step, as enabledRoutine does
 		registry.when(SystemEngineRegistry::isSchedulerDbLoaded).thenReturn(false);
-		WorkEventPlanningRoutine.save(user, eventPlanning(List.of("Board review")));
-		CollaborationDbUtils.update("UPDATE WORK_EVENT_PLANNING_ROUTINE SET ENABLED = ?", true);
+		WorkExecutiveEmailRoutine.save(user, executiveConfig(false));
+		CollaborationDbUtils.update("UPDATE WORK_EXECUTIVE_EMAIL_ROUTINE SET ENABLED = ?", true);
 		String routineId = (String) WorkCustomRoutine
 				.save(user, null,
 						new HashMap<>(Map.of("enabled", false, "name", "Pipeline", "prompt", "Summarize the pipeline")))
@@ -2276,7 +2271,7 @@ class WorkInboxRoutineUnitTests {
 		doAnswer(call -> {
 			String pixel = ((JobDataMap) call.getArgument(1)).getString(JobConfigKeys.PIXEL);
 			CollaborationDbUtils.update(
-					"UPDATE " + (pixel.startsWith("WorkRunEventPlanningRoutine") ? "WORK_EVENT_PLANNING_ROUTINE"
+					"UPDATE " + (pixel.startsWith("WorkRunExecutiveEmailRoutine") ? "WORK_EXECUTIVE_EMAIL_ROUTINE"
 							: "WORK_CUSTOM_ROUTINE") + " SET RUN_STATUS = ?, STARTED_AT = ?",
 					"running", CollaborationDbUtils.now());
 			return null;
@@ -2284,10 +2279,10 @@ class WorkInboxRoutineUnitTests {
 		try (MockedStatic<SchedulerFactorySingleton> factories = mockStatic(SchedulerFactorySingleton.class);
 				MockedStatic<SchedulerDatabaseUtility> database = mockStatic(SchedulerDatabaseUtility.class)) {
 			factories.when(SchedulerFactorySingleton::getInstance).thenReturn(factory);
-			WorkEventPlanningRoutine.runNow(user);
+			WorkExecutiveEmailRoutine.runNow(user);
 			WorkCustomRoutine.runNow(user, routineId);
 			verify(scheduler).triggerJob(any(JobKey.class),
-					argThat((JobDataMap data) -> "WorkRunEventPlanningRoutine(manual=[true]);"
+					argThat((JobDataMap data) -> "WorkRunExecutiveEmailRoutine(manual=[true]);"
 							.equals(data.getString(JobConfigKeys.PIXEL))));
 			verify(scheduler).triggerJob(any(JobKey.class), argThat(
 					(JobDataMap data) -> ("WorkRunCustomRoutine(routineId=[\"" + routineId + "\"], manual=[true]);")
@@ -2295,11 +2290,10 @@ class WorkInboxRoutineUnitTests {
 		}
 	}
 
-	private static Map<String, Object> agendaConfig(boolean enabled) {
-		Map<String, Object> config = new HashMap<>(WorkAgendaRoutine.KIND.defaults());
+	private static Map<String, Object> executiveConfig(boolean enabled) {
+		Map<String, Object> config = new HashMap<>(WorkExecutiveEmailRoutine.KIND.defaults());
 		config.put("timezone", "America/New_York");
 		config.put("enabled", enabled);
-		config.put("meetings", List.of(" Weekly ops sync ", "Board review"));
 		return config;
 	}
 

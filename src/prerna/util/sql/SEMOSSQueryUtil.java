@@ -68,7 +68,7 @@ public class SEMOSSQueryUtil extends AnsiSqlQueryUtil {
 		if (port != null && !port.isEmpty()) {
 			port = ":" + port;
 		} else {
-			port = "443";
+			port = ":443";
 		}
 
 		this.projectId = getOptionalStringValue(configMap, AbstractSqlQueryUtil.PROJECT, null);
@@ -132,7 +132,7 @@ public class SEMOSSQueryUtil extends AnsiSqlQueryUtil {
 		if (port != null && !port.isEmpty()) {
 			port = ":" + port;
 		} else {
-			port = "443";
+			port = ":443";
 		}
 
 		this.projectId = getOptionalStringValue(prop, AbstractSqlQueryUtil.PROJECT, null);
@@ -192,7 +192,7 @@ public class SEMOSSQueryUtil extends AnsiSqlQueryUtil {
 		if (port != null && !port.isEmpty()) {
 			port = ":" + port;
 		} else {
-			port = "443";
+			port = ":443";
 		}
 
 		this.connectionUrl = this.dbType.getUrlPrefix() + ":" + this.hostname + port + ";endpoint=" + this.endpoint

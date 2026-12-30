@@ -28,9 +28,13 @@
 package prerna.reactor.model.upload;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import org.apache.commons.io.FileUtils;
@@ -49,6 +53,7 @@ import prerna.auth.utils.SecurityQueryUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
+import prerna.engine.api.ModelCapabilityEnum;
 import prerna.engine.api.ModelTypeEnum;
 import prerna.engine.impl.model.ModelRouterEngine;
 import prerna.reactor.AbstractReactor;
@@ -67,6 +72,7 @@ import prerna.util.Settings;
 import prerna.util.StaticModelMetadataCatalog;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 public class CreateModelEngineReactor extends AbstractReactor {
 
@@ -74,6 +80,23 @@ public class CreateModelEngineReactor extends AbstractReactor {
 
 	private static final String CATALOG_NAME_KEYS = ReactorKeysEnum.CATALOG_NAME.getKey() + ","
 			+ ReactorKeysEnum.MODEL.getKey();
+	/** The model detail with the tags of the new model, as text or a list */
+	private static final String TAG_DETAIL = "TAG";
+	/**
+	 * The tag the model pickers find a model by: chats, agents and automations
+	 * offer the models tagged text-generation, and the vector database forms the
+	 * ones tagged embeddings. A model router offers the models tagged
+	 * text-generation or not at all, so the reranking tag keeps those models out
+	 */
+	private static final Map<String, String> TAG_BY_CAPABILITY = Map.of(ModelCapabilityEnum.TEXT_GENERATION.name(),
+			"text-generation", ModelCapabilityEnum.EMBEDDING.name(), "embeddings", ModelCapabilityEnum.RERANKING.name(),
+			"reranking");
+	/** The capability of the model types that are made for one use */
+	private static final Map<String, String> CAPABILITY_BY_MODEL_TYPE = Map.of(
+			ModelTypeEnum.TEXT_GENERATION.getModelName(), ModelCapabilityEnum.TEXT_GENERATION.name(),
+			ModelTypeEnum.MODEL_ROUTER.getModelName(), ModelCapabilityEnum.TEXT_GENERATION.name(),
+			ModelTypeEnum.TEXT_EMBEDDINGS.getModelName(), ModelCapabilityEnum.EMBEDDING.name(),
+			ModelTypeEnum.RERANK.getModelName(), ModelCapabilityEnum.RERANKING.name());
 
 	public CreateModelEngineReactor() {
 		this.keysToGet = new String[] { CATALOG_NAME_KEYS, ReactorKeysEnum.MODEL_DETAILS.getKey(),
@@ -106,12 +129,13 @@ public class CreateModelEngineReactor extends AbstractReactor {
 		}
 
 		// The static catalog fills in what the caller left out and the values are
-		// validated; the description is saved as engine metadata, everything else
-		// goes to MODELMETADATA, and the smss gets only the properties it keeps
+		// validated; the description and tags are saved as engine metadata,
+		// everything else goes to MODELMETADATA, and the smss gets only the
+		// properties it keeps
 		Map<String, Object> suppliedModelDetails = new LinkedHashMap<>(getModelDetails());
 		StaticModelMetadataCatalog.applyStaticDefaults(suppliedModelDetails);
 		Map<String, Object> modelMetadata = SecurityModelMetadataUtils.normalizeModelDetails(suppliedModelDetails);
-		String modelDescription = (String) modelMetadata.remove(Constants.DESCR);
+		Map<String, Object> engineMetadata = takeEngineMetadata(modelMetadata);
 		Map<String, Object> modelDetails = SecurityModelMetadataUtils.getModelEngineProperties(modelMetadata);
 		boolean global = Boolean.parseBoolean(this.keyValue.get(ReactorKeysEnum.GLOBAL.getKey()) + "");
 
@@ -182,9 +206,8 @@ public class CreateModelEngineReactor extends AbstractReactor {
 			if (routerConfig instanceof String routerJson) {
 				CatalogDependencyDerivation.syncRouterJson(user, modelId, routerJson);
 			}
-			if (modelDescription != null) {
-				SecurityEngineUtils.updateEngineMetadata(user, modelId,
-						Map.of(Constants.DESCRIPTION, modelDescription));
+			if (!engineMetadata.isEmpty()) {
+				SecurityEngineUtils.updateEngineMetadata(user, modelId, engineMetadata);
 			}
 
 			SecurityEngineUtils.addEngineOwner(user, modelId);
@@ -211,6 +234,48 @@ public class CreateModelEngineReactor extends AbstractReactor {
 		}
 		return retNoun;
 
+	}
+
+	/**
+	 * Takes what is saved as engine metadata out of the model details: the
+	 * description and the tags. The tags are the ones given and the one the model
+	 * pickers look for.
+	 *
+	 * @param modelDetails the normalized model details, which lose both
+	 * @return the engine metadata to save, with only the values there are
+	 */
+	private static Map<String, Object> takeEngineMetadata(Map<String, Object> modelDetails) {
+		Map<String, Object> engineMetadata = new LinkedHashMap<>();
+		Object description = modelDetails.remove(Constants.DESCR);
+		if (description != null) {
+			engineMetadata.put(Constants.DESCRIPTION, description);
+		}
+		Set<String> tags = new LinkedHashSet<>(ValueUtils.splitValues(modelDetails.remove(TAG_DETAIL), true));
+		String pickerTag = getPickerTag(modelDetails);
+		if (pickerTag != null) {
+			tags.add(pickerTag);
+		}
+		if (!tags.isEmpty()) {
+			engineMetadata.put(Constants.TAG, new ArrayList<>(tags));
+		}
+		return engineMetadata;
+	}
+
+	/**
+	 * Returns the tag the model pickers find a model by.
+	 *
+	 * @param modelDetails the normalized model details
+	 * @return the tag, or null for a model that does not chat, embed or rerank
+	 */
+	private static String getPickerTag(Map<String, Object> modelDetails) {
+		String capability = ValueUtils.trimToNull(modelDetails.get(Constants.MODEL_CAPABILITY));
+		String modelType = ValueUtils.trimToNull(modelDetails.get(IModelEngine.MODEL_TYPE));
+		// A model router and a self hosted chat model are created without a
+		// capability, and their model type says what they are for
+		if (capability == null && modelType != null) {
+			capability = CAPABILITY_BY_MODEL_TYPE.get(modelType.toUpperCase(Locale.ROOT));
+		}
+		return capability == null ? null : TAG_BY_CAPABILITY.get(capability);
 	}
 
 	/**

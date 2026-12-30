@@ -32,7 +32,6 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -41,6 +40,7 @@ import com.google.gson.Gson;
 
 import prerna.ds.py.PyUtils;
 import prerna.engine.api.GuardrailTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.function.FunctionParameter;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.NounStore;
@@ -67,8 +67,8 @@ public class GLiNERGuardrailEngine extends AbstractPythonGuardrailReactorFunctio
 	}
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.modelName = this.smssProp.getProperty(MODEL_NAME);
 		if (this.modelName == null || (this.modelName = this.modelName.trim()).isEmpty()) {
@@ -86,8 +86,8 @@ public class GLiNERGuardrailEngine extends AbstractPythonGuardrailReactorFunctio
 			try {
 				defaultThreshold = Double.parseDouble(defaultThresholdStr);
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid default threshold value " + defaultThresholdStr
-						+ ". Revert to default value of " + defaultThreshold, e);
+				classLogger.warn("Invalid default threshold value '{}'. Using the default of {}", defaultThresholdStr,
+						defaultThreshold, e);
 			}
 		}
 
@@ -135,8 +135,8 @@ public class GLiNERGuardrailEngine extends AbstractPythonGuardrailReactorFunctio
 
 		String script = "model.predict_entities(" + PyUtils.determineStringType(prompt) + ", "
 				+ PyUtils.determineStringType(labels) + ")";
-		List<Map<String, Object>> predictions = (List<Map<String, Object>>) pyTranslator
-				.runDirectPyNoCancelTrace(null, this.timeout, this.timeoutMessage, script);
+		List<Map<String, Object>> predictions = (List<Map<String, Object>>) pyTranslator.runDirectPyNoCancelTrace(null,
+				this.timeout, this.timeoutMessage, script);
 		boolean pass = true;
 		// collect the entities that breach the threshold so we can build a masked
 		// variant of the prompt for interceptors that mask rather than block
@@ -174,8 +174,8 @@ public class GLiNERGuardrailEngine extends AbstractPythonGuardrailReactorFunctio
 	 * no flagged entities the original prompt is returned unchanged. It works in
 	 * three steps:
 	 * <ol>
-	 * <li>Keep the spans with usable offsets: a start of 0 or more, before the
-	 * end, and an end inside the prompt.</li>
+	 * <li>Keep the spans with usable offsets: a start of 0 or more, before the end,
+	 * and an end inside the prompt.</li>
 	 * <li>Sort them by start, the widest first when several start together, and
 	 * merge each span that starts before the previous one ends into that one. The
 	 * merged span covers both and keeps the first span's label, so no part of an

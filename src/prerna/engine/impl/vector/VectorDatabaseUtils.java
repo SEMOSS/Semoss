@@ -29,16 +29,45 @@ package prerna.engine.impl.vector;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.List;
+import java.util.Locale;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.reactor.frame.gaas.processors.AbstractFileProcessor;
 import prerna.reactor.frame.gaas.processors.IFileProcessor;
+import prerna.util.ValueUtils;
 
 public class VectorDatabaseUtils {
 
 	private static final Logger classLogger = LogManager.getLogger(VectorDatabaseUtils.class);
+
+	/** Splits the text of all the pages of a document together */
+	private static final String DEFAULT_CHUNKING_STRATEGY = "ALL";
+	/** The strategies {@code vector_database.split_text} knows by name */
+	private static final List<String> CHUNKING_STRATEGIES = List.of(DEFAULT_CHUNKING_STRATEGY, "PAGE_BY_PAGE",
+			"MARKDOWN");
+
+	/**
+	 * Reads the chunking strategy set on a vector database, which its uploads use
+	 * unless they ask for another one. A name that is not a strategy is logged and
+	 * read as the default, so the vector database still opens.
+	 *
+	 * @param setting  the {@code CHUNKING_STRATEGY} setting, or null when it has
+	 *                 none
+	 * @param engineId the vector database, for the log
+	 * @return the name of the strategy
+	 */
+	static String readChunkingStrategy(String setting, String engineId) {
+		String strategy = ValueUtils.defaultIfBlank(setting, DEFAULT_CHUNKING_STRATEGY).trim().toUpperCase(Locale.ROOT);
+		if (CHUNKING_STRATEGIES.contains(strategy)) {
+			return strategy;
+		}
+		classLogger.warn("Vector database {} has the chunking strategy {}, which is not one of {}. Using {}", engineId,
+				strategy, CHUNKING_STRATEGIES, DEFAULT_CHUNKING_STRATEGY);
+		return DEFAULT_CHUNKING_STRATEGY;
+	}
 
 	/**
 	 * 

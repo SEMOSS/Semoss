@@ -429,4 +429,11 @@ public abstract class AbstractMessage {
 	public Object getOrnament(String key) {
 		return ornaments != null ? ornaments.get(key) : null;
 	}
+
+	/** Takes an ornament off the message; a message without it is left as it is. */
+	public void removeOrnament(String key) {
+		if (ornaments != null) {
+			ornaments.remove(key);
+		}
+	}
 }

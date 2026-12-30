@@ -159,12 +159,82 @@ public final class BrainDraftFormat {
 		return html.append("</div>").toString();
 	}
 
+	// a style declaration that can fetch or run something is dropped
+	private static final Pattern UNSAFE_STYLE = Pattern.compile("url\\s*\\(|expression|@import|javascript|behavior|binding",
+			Pattern.CASE_INSENSITIVE);
+
+	/**
+	 * A draft body someone or something wrote as HTML, safe to save: tables, lists,
+	 * emphasis, links and inline styles stay; scripts, images, forms and anything
+	 * a style could fetch go. Tables Outlook would draw without borders get them.
+	 */
+	public static String safeHtml(String html) {
+		Safelist safe = Safelist.relaxed().removeTags("img").addTags("s", "font", "hr")
+				.addAttributes(":all", "style", "align", "dir")
+				.addAttributes("div", "id")
+				.addAttributes("table", "width", "border", "cellpadding", "cellspacing")
+				.addAttributes("td", "width", "valign", "bgcolor", "nowrap")
+				.addAttributes("th", "width", "valign", "bgcolor", "nowrap", "scope")
+				.addAttributes("tr", "bgcolor", "valign")
+				.addAttributes("font", "color", "face", "size");
+		Document doc = Jsoup.parseBodyFragment(Jsoup.clean(html == null ? "" : html, safe));
+		for (Element styled : doc.body().select("[style]")) {
+			StringBuilder kept = new StringBuilder();
+			for (String declaration : styled.attr("style").split(";")) {
+				if (!declaration.isBlank() && !UNSAFE_STYLE.matcher(declaration).find()) {
+					kept.append(declaration.strip()).append("; ");
+				}
+			}
+			if (kept.length() == 0) {
+				styled.removeAttr("style");
+			} else {
+				styled.attr("style", kept.toString().strip());
+			}
+		}
+		styleTables(doc);
+		doc.outputSettings().prettyPrint(false);
+		return doc.body().html();
+	}
+
+	// Outlook ignores style blocks, so a table with no borders of its own is drawn
+	// without any; a table that says it wants none (border 0 or none) is left alone
+	private static void styleTables(Document doc) {
+		for (Element table : doc.body().select("table")) {
+			String own = table.attr("style").toLowerCase(Locale.ROOT);
+			boolean borderless = "0".equals(table.attr("border")) || own.matches(".*border\\s*:\\s*(none|0).*");
+			if (!own.contains("border-collapse")) {
+				table.attr("style", (table.attr("style") + "; border-collapse: collapse").replaceFirst("^;\\s*", "").strip());
+			}
+			if (borderless) {
+				continue;
+			}
+			for (Element cell : table.select("td, th")) {
+				String style = cell.attr("style");
+				StringBuilder add = new StringBuilder();
+				if (!style.toLowerCase(Locale.ROOT).contains("border")) {
+					add.append("border: 1px solid #000; ");
+				}
+				if (!style.toLowerCase(Locale.ROOT).contains("padding")) {
+					add.append("padding: 4px 8px; ");
+				}
+				if (!style.toLowerCase(Locale.ROOT).contains("vertical-align") && cell.attr("valign").isEmpty()) {
+					add.append("vertical-align: top; ");
+				}
+				if ("th".equals(cell.tagName()) && !style.toLowerCase(Locale.ROOT).contains("text-align")
+						&& cell.attr("align").isEmpty()) {
+					add.append("text-align: left; ");
+				}
+				cell.attr("style", (add + style).strip());
+			}
+		}
+	}
+
 	/**
 	 * HTML from the editor in the owner's look: no paragraph gaps (Outlook's own
 	 * mail has none), their font, and their signature unless it is already there.
 	 */
 	public static String htmlBody(Format format, String html) {
-		Document doc = Jsoup.parseBodyFragment(html == null ? "" : html);
+		Document doc = Jsoup.parseBodyFragment(safeHtml(html));
 		doc.outputSettings().prettyPrint(false);
 		if (format.signatureHtml() != null && doc.selectFirst("#Signature") == null) {
 			stripTyped(doc, signatureKeys(format.signatureHtml()));

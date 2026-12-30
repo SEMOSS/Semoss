@@ -29,9 +29,11 @@ package prerna.engine.impl.model.responses;
 
 import java.io.Serializable;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 /**
  * Response object for a multi modal embeddings call. Unlike
@@ -40,10 +42,10 @@ import java.util.Map;
  * at its original input index, so a per-input error lines up with the input
  * that produced it.
  *
- * The object also represents the two non-embedding outcomes the Python layer
- * can return: an engine that does not implement multi modal embeddings
- * ({@code implemented == false}), and a hard model/API failure (an error map is
- * carried through verbatim so callers still see the message and traceback).
+ * The object also represents an engine that does not implement multi modal
+ * embeddings ({@code implemented == false}). A provider error that fails the
+ * whole call is not read here: the engine turns the client's error response
+ * into an exception.
  */
 public class MultiModalEmbeddingsModelEngineResponse implements Serializable {
 
@@ -68,7 +70,10 @@ public class MultiModalEmbeddingsModelEngineResponse implements Serializable {
 	/**
 	 * A single per-input embedding result kept at its original input index. On
 	 * success {@code embedding} is populated; when the input failed {@code error}
-	 * is populated instead.
+	 * is populated instead. An input the provider failed on carries the client's
+	 * error response until the engine gives it the message a user sees
+	 * ({@link MultiModalEmbeddingsModelEngineResponse#replaceProviderErrors}); an
+	 * input the client could not read carries the client's message.
 	 */
 	public static class ModalityEmbedding implements Serializable {
 
@@ -77,6 +82,7 @@ public class MultiModalEmbeddingsModelEngineResponse implements Serializable {
 		private int position;
 		private List<Double> embedding;
 		private String error;
+		private transient AskErrorModelEngineResponse providerError;
 		private Boolean truncated;
 
 		public ModalityEmbedding() {
@@ -123,8 +129,7 @@ public class MultiModalEmbeddingsModelEngineResponse implements Serializable {
 			return map;
 		}
 
-		@SuppressWarnings("unchecked")
-		public static ModalityEmbedding fromMap(Map<String, Object> map) {
+		public static ModalityEmbedding fromMap(Map<?, ?> map) {
 			ModalityEmbedding item = new ModalityEmbedding();
 			Object positionObj = map.get(POSITION);
 			if (positionObj instanceof Number) {
@@ -132,7 +137,8 @@ public class MultiModalEmbeddingsModelEngineResponse implements Serializable {
 			}
 			item.embedding = toDoubleList(map.get(EMBEDDING));
 			Object errorObj = map.get(ERROR);
-			item.error = errorObj != null ? errorObj.toString() : null;
+			item.providerError = AskErrorModelEngineResponse.fromOutput(errorObj);
+			item.error = errorObj == null || item.providerError != null ? null : errorObj.toString();
 			Object truncatedObj = map.get(TRUNCATED);
 			if (truncatedObj instanceof Boolean) {
 				item.truncated = (Boolean) truncatedObj;
@@ -163,7 +169,6 @@ public class MultiModalEmbeddingsModelEngineResponse implements Serializable {
 
 	private boolean implemented = true;
 	private String message;
-	private Map<String, Object> errorDetails;
 
 	public MultiModalEmbeddingsModelEngineResponse() {
 	}
@@ -224,18 +229,30 @@ public class MultiModalEmbeddingsModelEngineResponse implements Serializable {
 		this.message = message;
 	}
 
-	public Map<String, Object> getErrorDetails() {
-		return errorDetails;
-	}
-
-	public void setErrorDetails(Map<String, Object> errorDetails) {
-		this.errorDetails = errorDetails;
+	/**
+	 * Gives each input the provider failed on the message for the user in place of
+	 * the provider's error, which can name accounts, users, resources and the
+	 * policies that refused the call. An input the client could not read keeps the
+	 * client's message, which describes that input.
+	 *
+	 * @param messageForUser makes the message for the user from the client's error
+	 *                       response
+	 */
+	public void replaceProviderErrors(Function<AskErrorModelEngineResponse, String> messageForUser) {
+		for (List<ModalityEmbedding> items : Arrays.asList(this.text, this.image, this.video)) {
+			if (items == null) {
+				continue;
+			}
+			for (ModalityEmbedding item : items) {
+				if (item.providerError != null) {
+					item.error = messageForUser.apply(item.providerError);
+					item.providerError = null;
+				}
+			}
+		}
 	}
 
 	public Map<String, Object> toMap() {
-		if (this.errorDetails != null) {
-			return this.errorDetails;
-		}
 		if (!this.implemented) {
 			Map<String, Object> map = new HashMap<>();
 			map.put(RESPONSE, this.message);
@@ -270,22 +287,19 @@ public class MultiModalEmbeddingsModelEngineResponse implements Serializable {
 		return response;
 	}
 
-	@SuppressWarnings("unchecked")
 	public static MultiModalEmbeddingsModelEngineResponse fromObject(Object responseObject) {
-		if (!(responseObject instanceof Map)) {
+		if (!(responseObject instanceof Map<?, ?> modelResponse)) {
 			throw new IllegalArgumentException("Expected map output. Instead received value: " + responseObject);
 		}
-		return fromMap((Map<String, Object>) responseObject);
+		return fromMap(modelResponse);
 	}
 
-	@SuppressWarnings("unchecked")
-	public static MultiModalEmbeddingsModelEngineResponse fromMap(Map<String, Object> modelResponse) {
-		MultiModalEmbeddingsModelEngineResponse response = new MultiModalEmbeddingsModelEngineResponse();
-
+	public static MultiModalEmbeddingsModelEngineResponse fromMap(Map<?, ?> modelResponse) {
+		// a client's error response is read with AskErrorModelEngineResponse.fromOutput
 		if (ERROR_MESSAGE_TYPE.equals(modelResponse.get(MESSAGE_TYPE))) {
-			response.errorDetails = modelResponse;
-			return response;
+			throw new IllegalArgumentException("Expected multi modal embeddings. Instead received an error response");
 		}
+		MultiModalEmbeddingsModelEngineResponse response = new MultiModalEmbeddingsModelEngineResponse();
 
 		boolean hasModality = modelResponse.containsKey(TEXT) || modelResponse.containsKey(IMAGE)
 				|| modelResponse.containsKey(VIDEO);
@@ -302,20 +316,19 @@ public class MultiModalEmbeddingsModelEngineResponse implements Serializable {
 		response.video = parseItems(modelResponse.get(VIDEO));
 		response.numberOfTokensInPrompt = AbstractModelEngineResponse
 				.getTokens(modelResponse.get(NUMBER_OF_TOKENS_IN_PROMPT));
-		Object metadataObj = modelResponse.get(METADATA);
-		if (metadataObj instanceof Map) {
-			response.metadata = (Map<String, Object>) metadataObj;
+		if (modelResponse.get(METADATA) instanceof Map<?, ?> metadata) {
+			response.metadata = new HashMap<>();
+			metadata.forEach((key, value) -> response.metadata.put(String.valueOf(key), value));
 		}
 		return response;
 	}
 
-	@SuppressWarnings("unchecked")
 	private static List<ModalityEmbedding> parseItems(Object itemsObj) {
 		List<ModalityEmbedding> items = new ArrayList<>();
-		if (itemsObj instanceof List) {
-			for (Object itemObj : (List<Object>) itemsObj) {
-				if (itemObj instanceof Map) {
-					items.add(ModalityEmbedding.fromMap((Map<String, Object>) itemObj));
+		if (itemsObj instanceof List<?> itemObjs) {
+			for (Object itemObj : itemObjs) {
+				if (itemObj instanceof Map<?, ?> item) {
+					items.add(ModalityEmbedding.fromMap(item));
 				}
 			}
 		}

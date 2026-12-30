@@ -91,8 +91,7 @@ import prerna.util.sql.SqlQueryUtilFactory;
 /**
  * A sync cut off after its import and the next one picking up, and the
  * schedule's turn for an owner, against an in-memory H2 Collaboration schema:
- * no message imported twice, the after-import steps owed once more, one expense
- * review per request, and an owner whose Microsoft sign-in expired.
+ * no message imported twice, the after-import steps owed once more, and an owner whose Microsoft sign-in expired.
  */
 class BrainSyncDbUnitTests {
 
@@ -102,10 +101,7 @@ class BrainSyncDbUnitTests {
 	private Connection connection;
 	private MockedStatic<SystemEngineRegistry> registry;
 	private MockedStatic<WorkThreadInsights> insights;
-	private MockedStatic<WorkExpenseRoutine> expenses;
 	private MockedStatic<WorkTwinUpdates> twinUpdates;
-	// the message keys each expense review was started for
-	private final List<List<String>> reviews = new ArrayList<>();
 	private User user;
 	private String ownerId;
 	private String ownerType;
@@ -142,22 +138,9 @@ class BrainSyncDbUnitTests {
 		registry.when(SystemEngineRegistry::getCollaborationDb).thenReturn(engine);
 		// summaries need a model; queued work is not under test here
 		insights = mockStatic(WorkThreadInsights.class);
-		// the review itself runs on the scheduler; what is under test is how often it
-		// is asked for
-		expenses = mockStatic(WorkExpenseRoutine.class);
 		// the check of the owner's Digital Twins a sync starts when one is due runs as
 		// a job of its own
 		twinUpdates = mockStatic(WorkTwinUpdates.class);
-		expenses.when(() -> WorkExpenseRoutine.onNewMail(anyString(), anyString(), any())).thenAnswer(call -> {
-			List<String> keys = new ArrayList<>();
-			for (String[] message : (List<String[]>) call.getArgument(2)) {
-				keys.add(message[0]);
-			}
-			if (!keys.isEmpty()) {
-				reviews.add(keys);
-			}
-			return null;
-		});
 		try (Statement statement = connection.createStatement()) {
 			for (Pair<String, List<Pair<String, String>>> table : new CollaborationOwlCreator(queryUtil)
 					.getDBSchema()) {
@@ -199,7 +182,6 @@ class BrainSyncDbUnitTests {
 	@AfterEach
 	void tearDown() throws Exception {
 		twinUpdates.close();
-		expenses.close();
 		insights.close();
 		registry.close();
 		connection.close();
@@ -218,18 +200,15 @@ class BrainSyncDbUnitTests {
 		assertEquals(2, count("BRAIN_MESSAGE"));
 		assertEquals(2, next.owed.size());
 		assertEquals(1, next.ownerSent.size());
-		assertEquals(1, next.inbound.size());
 		BrainSync.finishFollowUps(ownerId, ownerType, next);
 		assertEquals(0, pending());
-		assertEquals(List.of(List.of(next.inbound.get(0)[0])), reviews);
 
 		// and the one after it owes nothing
 		BrainMailImport.Run after = read(true);
 		assertTrue(after.owed.isEmpty());
 		assertTrue(after.ownerSent.isEmpty());
-		assertTrue(after.inbound.isEmpty());
 		BrainSync.finishFollowUps(ownerId, ownerType, after);
-		assertEquals(1, reviews.size());
+		assertEquals(0, pending());
 	}
 
 	@Test
@@ -307,19 +286,8 @@ class BrainSyncDbUnitTests {
 		sql("INSERT INTO WORK_ITEM (OWNER_ID, OWNER_TYPE, ITEM_ID, THREAD_ID, SOURCE, TITLE, ASK_TYPE, STATUS, ORIGIN) "
 				+ "VALUES (?, ?, 'own', ?, 'task', 'Book the offsite', 'task', 'open', 'you')", ownerId, ownerType,
 				brief);
-		// the work items Brain grouped those steps under; one an earlier cleanup left
-		// open with its step dismissed
-		sql("INSERT INTO WORK_THREAD_STEP (OWNER_ID, OWNER_TYPE, STEP_ID, THREAD_ID, TEXT, KIND, STATUS, ORIGIN) VALUES "
-				+ "(?, ?, 'old', ?, 'Handle WBSs (P2)', 'task', 'dismissed', 'brain')", ownerId, ownerType, earlier);
-		String task = "INSERT INTO WORK_TASK (OWNER_ID, OWNER_TYPE, TASK_ID, KIND, TITLE, STATUS, ORIGIN) VALUES (?, ?, ?, "
-				+ "'work', 'Handle WBSs', 'active', 'brain')";
-		for (String[] grouped : new String[][] { { "brief-task", "copied" }, { "owner-task", "mine" },
-				{ "real-task", "real" }, { "left-task", "old" } }) {
-			sql(task, ownerId, ownerType, grouped[0]);
-			sql("UPDATE WORK_THREAD_STEP SET TASK_ID = ? WHERE STEP_ID = ?", grouped[0], grouped[1]);
-		}
 
-		assertArrayEquals(new int[] { 1, 1, 2 }, BrainMailImport.dismissRoutineResultWork());
+		assertArrayEquals(new int[] { 1, 1 }, BrainMailImport.dismissRoutineResultWork());
 		assertEquals("dismissed", value("SELECT STATUS FROM WORK_THREAD_STEP WHERE STEP_ID = 'copied'"));
 		assertEquals("dismissed", value("SELECT STATUS FROM WORK_ITEM WHERE ITEM_ID = 'waiting'"));
 		// the owner's own step and item, and a thread someone else wrote on, keep
@@ -327,14 +295,8 @@ class BrainSyncDbUnitTests {
 		assertEquals("open", value("SELECT STATUS FROM WORK_THREAD_STEP WHERE STEP_ID = 'mine'"));
 		assertEquals("open", value("SELECT STATUS FROM WORK_ITEM WHERE ITEM_ID = 'own'"));
 		assertEquals("open", value("SELECT STATUS FROM WORK_THREAD_STEP WHERE STEP_ID = 'real'"));
-		// a work item with nothing left to do goes; one with the owner's step on it, or
-		// real mail, stays
-		assertEquals("dropped", value("SELECT STATUS FROM WORK_TASK WHERE TASK_ID = 'brief-task'"));
-		assertEquals("dropped", value("SELECT STATUS FROM WORK_TASK WHERE TASK_ID = 'left-task'"));
-		assertEquals("active", value("SELECT STATUS FROM WORK_TASK WHERE TASK_ID = 'owner-task'"));
-		assertEquals("active", value("SELECT STATUS FROM WORK_TASK WHERE TASK_ID = 'real-task'"));
 		// the next boot finds nothing left
-		assertArrayEquals(new int[] { 0, 0, 0 }, BrainMailImport.dismissRoutineResultWork());
+		assertArrayEquals(new int[] { 0, 0 }, BrainMailImport.dismissRoutineResultWork());
 	}
 
 	@Test
@@ -379,7 +341,7 @@ class BrainSyncDbUnitTests {
 	}
 
 	@Test
-	void twoRunsOwingTheSameMessageStartOneReview() throws Exception {
+	void twoRunsOwingTheSameMessageCanBothFinishTheirFollowUps() throws Exception {
 		read(true);
 		BrainMailImport.Run sync = read(true);
 		BrainMailImport.Run webhook = read(true);
@@ -387,7 +349,7 @@ class BrainSyncDbUnitTests {
 
 		BrainSync.finishFollowUps(ownerId, ownerType, sync);
 		BrainSync.finishFollowUps(ownerId, ownerType, webhook);
-		assertEquals(1, reviews.size());
+		assertEquals(0, pending());
 	}
 
 	@Test
@@ -417,15 +379,6 @@ class BrainSyncDbUnitTests {
 		BrainSync.importHeaders(user, ownerId, ownerType, headers, new ArrayList<>(mailbox));
 		assertEquals(2, count("BRAIN_MESSAGE"));
 		assertEquals(0, pending());
-		assertEquals(1, reviews.size());
-	}
-
-	@Test
-	void aWebhookImportLeavesWorkToTheSyncThatClassifiesItsThreads() throws Exception {
-		try (MockedStatic<WorkPipeline> pipeline = mockStatic(WorkPipeline.class)) {
-			BrainSync.importHeaders(user, ownerId, ownerType, headers, new ArrayList<>(mailbox));
-			pipeline.verify(() -> WorkPipeline.queue(any(), anyString(), anyString(), any()), never());
-		}
 	}
 
 	@Test
@@ -491,8 +444,7 @@ class BrainSyncDbUnitTests {
 			waited.add(aSendWaits());
 			return List.of();
 		});
-		try (MockedStatic<BrainMailHeaderSource> source = mockStatic(BrainMailHeaderSource.class);
-				MockedStatic<WorkPipeline> pipeline = mockStatic(WorkPipeline.class)) {
+		try (MockedStatic<BrainMailHeaderSource> source = mockStatic(BrainMailHeaderSource.class)) {
 			source.when(BrainMailHeaderSource::current).thenReturn(reading);
 			BrainSync.run(user, job(), utc(NOW.minus(Duration.ofHours(1))));
 		}
@@ -563,50 +515,15 @@ class BrainSyncDbUnitTests {
 	}
 
 	@Test
-	@SuppressWarnings("unchecked")
-	void aWorkPlanPartTheServerRefusesIsSavedAloneInsteadOfFailingItsTopicEveryRun() throws Exception {
-		read(true);
-		String thread = (String) value("SELECT THREAD_ID FROM BRAIN_THREAD WHERE THREAD_KEY = 'email:conv-1'");
-		String candidate = "INSERT INTO WORK_CANDIDATE (OWNER_ID, OWNER_TYPE, CANDIDATE_ID, THREAD_ID, KIND, TEXT, "
-				+ "ASSIGNEE, TOPIC_ID, MESSAGE_AT) VALUES (?, ?, ?, ?, 'task', ?, ?, ?, ?)";
-		// a name the model made up, under a topic merged away since
-		sql(candidate, ownerId, ownerType, "bob", thread, "Send the deck", "Bob", "merged-topic", utc(NOW));
-		sql(candidate, ownerId, ownerType, "mine", thread, "Review the budget", "me", null, utc(NOW.plusSeconds(1)));
-		List<Object> plannedTopics = new ArrayList<>();
-		try (MockedStatic<WorkReconcile> reconcile = mockStatic(WorkReconcile.class)) {
-			reconcile.when(() -> WorkReconcile.plan(any(), anyString(), anyString(), any(), any(), any()))
-					.thenAnswer(call -> {
-						for (Map<String, Object> c : (List<Map<String, Object>>) call.getArgument(4)) {
-							plannedTopics.add(c.get("topicId"));
-						}
-						// the model's item has no title, which the server refuses
-						((Consumer<Map<String, Object>>) call.getArgument(5))
-								.accept(Map.of("topicId", WorkReconcile.NO_TOPIC, "newItems",
-										List.of(Map.of("title", "", "steps",
-												List.of(Map.of("text", "Send the deck", "evidence", List.of("c1"))))),
-										"looseSteps", List.of(Map.of("text", "Review the budget", "assignee", "me",
-												"evidence", List.of("c2")))));
-						return Map.of();
-					});
-			WorkPipeline.reconcile(user, ownerId, ownerType, null);
-		}
-		assertEquals(Arrays.asList(null, null), plannedTopics);
-		assertEquals(2, count("WORK_THREAD_STEP"));
-		assertEquals(0,
-				((Number) value("SELECT COUNT(*) FROM WORK_THREAD_STEP WHERE STEP_OWNER_ID IS NOT NULL")).intValue());
-		assertEquals(2, ((Number) value("SELECT COUNT(*) FROM WORK_CANDIDATE WHERE RESULT = 'step'")).intValue());
-	}
-
-	@Test
 	void aColleagueWithTheOwnersNameIsNotTheOwner() throws Exception {
 		mailbox.clear();
 		Map<String, Object> namesake = email("N1", "conv-n1", "RE: Budget", "owner@other.com", "owner@test.com");
 		namesake.put("from", Map.of("emailAddress", Map.of("name", "Owner", "address", "owner@other.com")));
 		mailbox.add(namesake);
 		BrainMailImport.Run run = read(true);
-		// their reply closes none of the owner's items, and their asks are theirs
+		// their reply closes none of the owner's items
 		assertTrue(run.ownerSent.isEmpty());
-		assertEquals(1, run.inbound.size());
+		assertEquals(1, run.owed.size());
 	}
 
 	@Test
@@ -795,39 +712,6 @@ class BrainSyncDbUnitTests {
 	}
 
 	@Test
-	void mailOlderThanWhatWorkReadOnItsThreadMovesTheThreadsWorkRefBack() throws Exception {
-		read(true);
-		sql("UPDATE BRAIN_THREAD SET WORK_REF = '2026-10-29T12:00:00Z' WHERE THREAD_KEY = 'email:conv-1'");
-		mailbox.clear();
-		// a webhook lost, the next sync brings the 10:30 mail; and mail newer than what
-		// Work read changes nothing
-		Map<String, Object> late = email("G9", "conv-1", "RE: Meeting Approval", "kyle@test.com", "owner@test.com");
-		late.put("receivedDateTime", "2026-10-29T10:30:00Z");
-		mailbox.add(late);
-		read(true);
-		assertEquals("2026-10-29T10:29:59Z",
-				value("SELECT WORK_REF FROM BRAIN_THREAD WHERE THREAD_KEY = 'email:conv-1'"));
-		mailbox.clear();
-		Map<String, Object> newer = email("G10", "conv-1", "RE: Meeting Approval", "kyle@test.com", "owner@test.com");
-		newer.put("receivedDateTime", "2026-10-29T12:30:00Z");
-		mailbox.add(newer);
-		read(true);
-		assertEquals("2026-10-29T10:29:59Z",
-				value("SELECT WORK_REF FROM BRAIN_THREAD WHERE THREAD_KEY = 'email:conv-1'"));
-	}
-
-	@Test
-	void anAssigneeTheModelMadeUpIsUnclearNotAPersonId() {
-		Map<String, String> people = Map.of("p1", "person-1");
-		assertEquals("person-1", WorkPipeline.assignee("p1", people));
-		assertEquals("unclear", WorkPipeline.assignee("Bob", people));
-		assertEquals("unclear", WorkPipeline.assignee("p9", people));
-		assertEquals("me", WorkPipeline.assignee("me", people));
-		assertEquals("group", WorkPipeline.assignee("group", people));
-		assertNull(WorkPipeline.assignee("", people));
-	}
-
-	@Test
 	void aMessageThatCannotBeSavedIsUndoneAloneAndTheRestOfItsBatchIsKept() throws Exception {
 		// a conversation longer than THREAD_KEY holds: its thread insert fails after
 		// the gate saved its message row
@@ -871,7 +755,6 @@ class BrainSyncDbUnitTests {
 		assertEquals(1, run.unsaved);
 		assertEquals(1, run.owed.size());
 		assertEquals(1, run.threads.size());
-		assertEquals(1, run.inbound.size());
 		assertTrue(run.ownerSent.isEmpty());
 		assertFalse(run.holds(answer));
 	}
@@ -1041,20 +924,15 @@ class BrainSyncDbUnitTests {
 	}
 
 	@Test
-	void theOwnerChoosesHowOftenTopicsAreProposedAndWhetherClosingCrossesConversations() throws Exception {
+	void theOwnerChoosesHowOftenTopicsAreProposed() throws Exception {
 		try (MockedStatic<BrainThreadClassifier> classifier = mockStatic(BrainThreadClassifier.class)) {
-			// until the owner chooses, the instance's values apply
+			// until the owner chooses, the instance's value applies
 			Map<String, Object> first = BrainProfileUtils.getSettings(ownerId, ownerType);
 			assertEquals(24, first.get("newTopicsEveryHours"));
-			assertEquals(true, first.get("closeAcrossThreads"));
-			Map<String, Object> saved = BrainProfileUtils.saveSettings(user,
-					Map.of("newTopicsEveryHours", 168, "closeAcrossThreads", false));
+			Map<String, Object> saved = BrainProfileUtils.saveSettings(user, Map.of("newTopicsEveryHours", 168));
 			assertEquals(168, saved.get("newTopicsEveryHours"));
-			assertEquals(false, saved.get("closeAcrossThreads"));
 			assertThrows(IllegalArgumentException.class,
 					() -> BrainProfileUtils.saveSettings(user, Map.of("newTopicsEveryHours", 5)));
-			assertThrows(IllegalArgumentException.class,
-					() -> BrainProfileUtils.saveSettings(user, Map.of("closeAcrossThreads", "no")));
 		}
 	}
 

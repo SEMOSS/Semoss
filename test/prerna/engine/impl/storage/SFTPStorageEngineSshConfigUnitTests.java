@@ -48,6 +48,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import net.schmizz.sshj.DefaultConfig;
+import net.schmizz.sshj.SecurityProfile;
 import net.schmizz.sshj.common.Factory;
 import net.schmizz.sshj.common.SecurityUtils;
 
@@ -56,8 +57,9 @@ class SFTPStorageEngineSshConfigUnitTests {
 	@TempDir
 	Path temporaryDirectory;
 
-	// Provider registration and approved-only mode are JVM state. Separate JVMs
-	// also check that the standard classpath can retain ordinary BC dependencies.
+	// Provider registration and approved-only mode are JVM state, so each scenario
+	// runs in its own JVM. The non-standard scenarios run with any general
+	// BouncyCastle jar removed from the classpath.
 	@ParameterizedTest
 	@ValueSource(strings = { "standard", "standard-unset", "fips", "missing", "general", "reordered" })
 	void verifiesRuntimePolicyInFreshJvm(String scenario) throws Exception {
@@ -128,7 +130,7 @@ class SFTPStorageEngineSshConfigUnitTests {
 		}
 		DefaultConfig actual = SFTPStorageEngine.createSshConfig();
 		if (scenario.startsWith("standard")) {
-			DefaultConfig expected = new DefaultConfig();
+			DefaultConfig expected = new DefaultConfig(SecurityProfile.LEGACY);
 			assertEquals(names(expected.getKeyExchangeFactories()), names(actual.getKeyExchangeFactories()));
 			assertEquals(names(expected.getKeyAlgorithms()), names(actual.getKeyAlgorithms()));
 			assertEquals(names(expected.getCipherFactories()), names(actual.getCipherFactories()));

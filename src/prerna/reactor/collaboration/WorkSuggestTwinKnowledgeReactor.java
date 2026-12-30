@@ -60,13 +60,13 @@ public class WorkSuggestTwinKnowledgeReactor extends AbstractCollaborationReacto
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
 				"Suggests emails, Teams chats and files for the signed-in user's Digital Twin: searches their own "
-						+ "Outlook mailbox, Teams chats and OneDrive for what the prompt or twin describes, and returns "
+						+ "Outlook mailbox, Teams chats, OneDrive and Teams files for what the prompt or twin describes, and returns "
 						+ "the ones that fit with the reason for each. Nothing is copied or saved; the caller "
 						+ "copies in the ones the user picks")
 				.key(PROMPT, "Optional when twinId is provided; what the Digital Twin should know, up to 1000 characters")
-				.key(KINDS, key -> key.type(List.class).description("Optional kinds to look for: email, chat and "
-						+ "file. Only the places that hold them are searched: Outlook, Teams chats and OneDrive. "
-						+ "All three when left out"))
+				.key(KINDS, key -> key.type(List.class).description("Optional sources to search: email (Outlook), "
+						+ "chat (Teams chats), file (OneDrive) and teams-files (files from joined Microsoft Teams). "
+						+ "All four when left out"))
 				.key(SINCE_DAYS, key -> key.type(Integer.class)
 						.description("Optional number of days back to look. Defaults to days since last twin copy when twinId is given"))
 				.key(TWIN_ID, "Optional Digital Twin projectId to seed search from its description/sources and filter already-copied items")
@@ -74,7 +74,8 @@ public class WorkSuggestTwinKnowledgeReactor extends AbstractCollaborationReacto
 						.description("Optional; excludes items already in twin-sources.json (defaults to true when twinId is passed)"))
 				.output(Map.class, "suggestions, the best first, each with kind (email, chat or file), id (an "
 						+ "email's conversationId, a chatId, or a drive item id with its driveId), title, from, "
-						+ "date, preview, reason, optional sensitivityLabel/sensitivityWarning, and where it is known person; "
+						+ "date, preview, reason, source (teams-files for a Teams file), optional sensitivityLabel/"
+						+ "sensitivityWarning, and where it is known person; "
 						+ "and notes, one for each place that could not be searched or was searched only in part");
 	}
 }

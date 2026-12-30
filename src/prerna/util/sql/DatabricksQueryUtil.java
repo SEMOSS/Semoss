@@ -126,7 +126,7 @@ public class DatabricksQueryUtil extends AnsiSqlQueryUtil {
 		if (port != null && !port.isEmpty()) {
 			port = ":" + port;
 		} else {
-			port = "443";
+			port = ":443";
 		}
 
 		if (this.httpPath == null || this.httpPath.isEmpty()) {

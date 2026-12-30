@@ -1,12 +1,41 @@
-from typing import List, Optional
+import json
+from typing import Any, Dict, List, Optional
+
 import boto3.session
-import json, requests
 
 from .abstract_embedder import AbstractEmbedder
-from ..constants import EmbeddingsModelEngineResponse
+from .bedrock_embedding_models import (
+    BedrockEmbeddingModel,
+    EmbeddingReply,
+    find_embedding_model,
+)
+from .media_inputs import (
+    normalize_modality,
+    resolve_image_bytes,
+    resolve_video_bytes,
+)
+from ..constants import (
+    EmbeddingPurpose,
+    EmbeddingsModelEngineResponse,
+    MultiModalEmbeddingItem,
+    MultiModalEmbeddingsResponse,
+)
+from ..usage_ceiling import IMAGE_TOKENS_ESTIMATE
+
+# the header Bedrock sends with the tokens a call read
+INPUT_TOKENS_HEADER = "x-amzn-bedrock-input-token-count"
 
 
 class BedrockEmbedder(AbstractEmbedder):
+    """Embeds with the Amazon Titan, Amazon Nova and Cohere models on Bedrock.
+
+    Each input is its own ``InvokeModel`` call. ``cohere_input_type`` sets the
+    ``input_type`` of every Cohere call; without it, the call's
+    ``embedding_purpose`` sets it.
+    """
+
+    USES_EMBEDDING_PURPOSE = True
+
     def __init__(
         self,
         model_name: Optional[str] = None,
@@ -44,36 +73,19 @@ class BedrockEmbedder(AbstractEmbedder):
         self.client = session.client(self.service_name)
 
     def embeddings_call(
-        self, strings_to_embed: List[str], prefix: str = ""
+        self,
+        strings_to_embed: List[str],
+        prefix: str = "",
+        embedding_purpose: Optional[EmbeddingPurpose] = None,
     ) -> EmbeddingsModelEngineResponse:
+        model = self._embedding_model()
         embeddings = []
         total_prompt_tokens = 0
 
         for text in strings_to_embed:
-            json_obj = self.createJsonObjForModel(text)
-            request = json.dumps(json_obj, ensure_ascii=False)
-
-            try:
-                response = self.client.invoke_model(
-                    modelId=self.model_name, body=request
-                )
-                response_body = json.loads(response["body"].read())
-
-                # Determine the correct key for embeddings and token count
-                if "amazon.titan-embed-text" in self.model_name:
-                    embedding_array = response_body.get("embedding")
-                    total_prompt_tokens += response_body.get("inputTextTokenCount", 0)
-                elif "cohere.embed" in self.model_name:
-                    embedding_array = response_body.get("embeddings")[0]
-                    # Cohere on Bedrock does not return token counts
-                else:
-                    raise ValueError(f"Unsupported model name: {self.model_name}")
-
-                if embedding_array:
-                    embeddings.append([float(value) for value in embedding_array])
-
-            except requests.RequestException as e:
-                raise Exception(f"An error occurred in bedrock embedding: {e}")
+            reply = self._invoke(model, model.text_request(text, embedding_purpose))
+            embeddings.append(reply.embedding)
+            total_prompt_tokens += self._text_tokens(reply, text)
 
         return EmbeddingsModelEngineResponse(
             response=embeddings,
@@ -81,15 +93,96 @@ class BedrockEmbedder(AbstractEmbedder):
             response_tokens=0,
         )
 
-    def createJsonObjForModel(self, text):
-        if "amazon.titan-embed-text" in self.model_name:
-            return {"inputText": text}
-        elif "cohere.embed" in self.model_name:
-            json_obj = {"texts": [text]}
-            json_obj["input_type"] = self.cohere_input_type or "search_document"
-            return json_obj
-        else:
-            raise ValueError(f"Unsupported model name: {self.model_name}")
+    def embeds_multi_modal(self) -> bool:
+        return self._embedding_model().MULTI_MODAL
+
+    def multi_modal_embeddings_call(
+        self,
+        text: Optional[List[str]] = None,
+        image: Optional[List[str]] = None,
+        video: Optional[List[str]] = None,
+        embedding_purpose: Optional[EmbeddingPurpose] = None,
+        **kwargs: Any,
+    ) -> MultiModalEmbeddingsResponse:
+        """Embed text, images and videos, each input on its own.
+
+        An input that cannot be read or embedded has an ``error`` in its place, and
+        the others are still embedded.
+        """
+        model = self._embedding_model()
+        total_prompt_tokens = 0
+
+        def embed(inputs, request_for, tokens_for) -> List[MultiModalEmbeddingItem]:
+            nonlocal total_prompt_tokens
+            items, requests, pending = normalize_modality(inputs, request_for)
+            for position, request in zip(pending, requests):
+                try:
+                    reply = self._invoke(model, request)
+                except Exception as e:
+                    items[position].error = self._provider_error(e)
+                    continue
+                items[position].embedding = reply.embedding
+                items[position].truncated = reply.truncated
+                total_prompt_tokens += tokens_for(reply, inputs[position])
+            return items
+
+        response = MultiModalEmbeddingsResponse(
+            text=embed(
+                text,
+                lambda value: model.text_request(
+                    value, embedding_purpose, mixed_media=True
+                ),
+                self._text_tokens,
+            ),
+            image=embed(
+                image,
+                lambda value: model.image_request(
+                    *resolve_image_bytes(value), embedding_purpose
+                ),
+                self._media_tokens,
+            ),
+            video=embed(
+                video,
+                lambda value: model.video_request(
+                    *resolve_video_bytes(value), embedding_purpose
+                ),
+                self._media_tokens,
+            ),
+        )
+        response.prompt_tokens = total_prompt_tokens
+        return response
+
+    def _embedding_model(self) -> BedrockEmbeddingModel:
+        return find_embedding_model(self.model_name, self.cohere_input_type)
+
+    def _invoke(
+        self, model: BedrockEmbeddingModel, request: Dict[str, Any]
+    ) -> EmbeddingReply:
+        """Embed one input, with the token count of the reply, or else of its
+        headers."""
+        response = self.client.invoke_model(
+            modelId=self.model_name, body=json.dumps(request, ensure_ascii=False)
+        )
+        reply = model.read_reply(json.loads(response["body"].read()))
+        if reply.tokens is not None:
+            return reply
+        headers = response.get("ResponseMetadata", {}).get("HTTPHeaders", {})
+        tokens = headers.get(INPUT_TOKENS_HEADER)
+        return EmbeddingReply(
+            embedding=reply.embedding,
+            tokens=int(tokens) if tokens is not None else None,
+            truncated=reply.truncated,
+        )
+
+    def _text_tokens(self, reply: EmbeddingReply, text: str) -> int:
+        """The tokens a text used, estimated when AWS does not say."""
+        if reply.tokens is not None:
+            return reply.tokens
+        return self.count_embedding_tokens([text]).tokens
+
+    def _media_tokens(self, reply: EmbeddingReply, media: str) -> int:
+        """The tokens an image or a video used, estimated when AWS does not say."""
+        return reply.tokens if reply.tokens is not None else IMAGE_TOKENS_ESTIMATE
 
     def _get_tokenizer(self, init_args):
         return None

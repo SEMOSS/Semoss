@@ -107,6 +107,17 @@ public class SqlQueryPolicyParserUnitTests {
 		assertTrue(parse(sql).operations.contains(Operation.SHOW), () -> sql + " produced " + parse(sql).operations);
 	}
 
+	@ParameterizedTest
+	@CsvSource(delimiter = '|', value = { "explain analyze delete from t where id = 2 | DELETE",
+			"explain update t set a = 1                 | UPDATE" })
+	void explainedWriteIsAlsoClassifiedAsTheWrite(String sql, String expected) {
+		Analysis analysis = parse(sql);
+
+		assertTrue(analysis.operations.contains(Operation.EXPLAIN), () -> sql + " produced " + analysis.operations);
+		assertTrue(analysis.operations.contains(Operation.valueOf(expected)),
+				() -> sql + " produced " + analysis.operations);
+	}
+
 	@Test
 	void insertOnDuplicateKeyIsAlsoAnUpsert() {
 		Analysis analysis = parse("insert into t (a) values (1) on duplicate key update a = 2");

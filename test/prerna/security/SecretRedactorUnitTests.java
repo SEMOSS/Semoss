@@ -46,6 +46,7 @@ import org.junit.jupiter.api.Test;
 
 import com.google.gson.JsonObject;
 
+import prerna.security.SecretValueFinder.SecretValue;
 import prerna.usertracking.AuditSanitizer;
 
 class SecretRedactorUnitTests {
@@ -58,6 +59,12 @@ class SecretRedactorUnitTests {
 	@AfterEach
 	void forgetRecordedSecrets() {
 		this.owners.forEach(SecretRedactor::forgetSecrets);
+	}
+
+	@Test
+	void theCloudIdentifiersAreRemovedFromErrorText() {
+		assertEquals("User: " + REDACTED + " is not authorized in account " + REDACTED, SecretRedactor.redactError(
+				"User: arn:aws:iam::111122223333:user/ExampleUser is not authorized in account 111122223333"));
 	}
 
 	@Test
@@ -219,6 +226,32 @@ class SecretRedactorUnitTests {
 	}
 
 	@Test
+	void aSecretQuotedInTheErrorOfAProviderIsRedacted() {
+		assertEquals("{\"detail\":\"login failed with password=" + REDACTED + "\",\"code\":401}",
+				SecretRedactor.redactError("{\"detail\":\"login failed with password=abc123\",\"code\":401}"));
+		assertEquals("ValueError: bad config {'api_key': '" + REDACTED + "', 'region': 'east'}",
+				SecretRedactor.redactError("ValueError: bad config {'api_key': 'abc123', 'region': 'east'}"));
+		assertEquals("{\"headers\":\"" + REDACTED + "\",\"status\":403}", SecretRedactor
+				.redactError("{\"headers\":{\"X-Vendor\":\"abc123\",\"Accept\":\"json\"},\"status\":403}"));
+	}
+
+	@Test
+	void aRecordedTokenInAHeaderLeavesOneMask() {
+		record("rest-three", "AUTH_TOKEN", "opaque-token-value");
+
+		assertEquals("sent Authorization: " + REDACTED + " and got 401",
+				SecretRedactor.redactError("sent Authorization: Basic opaque-token-value and got 401"));
+	}
+
+	@Test
+	void aTokenResponseOfAnySizeIsRedacted() {
+		String response = "{\"access_token\":\"" + "A".repeat(100_000) + "\",\"token_type\":\"Bearer\"}";
+
+		assertEquals("{\"access_token\":\"" + REDACTED + "\",\"token_type\":\"Bearer\"}",
+				SecretRedactor.redactError(response));
+	}
+
+	@Test
 	void valuesUnderHeaderNamesEndingInKeyAreRecorded() {
 		record("rest-two", "HEADERS",
 				"{\"Ocp-Apim-Subscription-Key\":\"abcd1234efgh\",\"Accept\":\"application/json\"}");
@@ -256,6 +289,83 @@ class SecretRedactorUnitTests {
 		assertEquals(REDACTED, redactedJson.get("token").getAsString());
 		assertEquals(401, redactedJson.get("code").getAsInt());
 		assertEquals("rejected " + OPENAI_KEY, json.get("message").getAsString());
+	}
+
+	@Test
+	void aSharePointDownloadUrlLosesItsSignatureAndKeepsItsAddress() {
+		String error = "GET request to https://contoso.sharepoint.com/_layouts/15/download.aspx?UniqueId=abc"
+				+ "&tempauth=v1.c2hhcmVwb2ludC1zaWduYXR1cmU&ApiVersion=2.0 returned HTTP 403";
+
+		assertEquals("GET request to https://contoso.sharepoint.com/_layouts/15/download.aspx?UniqueId=abc"
+				+ "&tempauth=" + REDACTED + "&ApiVersion=2.0 returned HTTP 403", SecretRedactor.redactError(error));
+	}
+
+	@Test
+	void aSecretThatIsTheFirstParameterOfAUrlIsRedacted() {
+		assertEquals("GET request to https://example.com/download?tempauth=" + REDACTED + "&chunk=1 failed",
+				SecretRedactor.redactError(
+						"GET request to https://example.com/download?tempauth=v1.abcdefgh&chunk=1 failed"));
+		assertEquals("Failed to execute GET request to http://localhost:8080/x?access_token=" + REDACTED, SecretRedactor
+				.redactError("Failed to execute GET request to http://localhost:8080/x?access_token=opaque123"));
+	}
+
+	@Test
+	void aJsonWebTokenOnItsOwnIsRedacted() {
+		String token = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0LXVzZXIifQ.c2lnbmF0dXJlLXZhbHVl";
+
+		assertEquals("the session " + REDACTED + " expired",
+				SecretRedactor.redactError("the session " + token + " expired"));
+		assertEquals("https://outlook.office.com/api/v2.0/AttachmentSessions('1')?authtoken=" + REDACTED, SecretRedactor
+				.redactError("https://outlook.office.com/api/v2.0/AttachmentSessions('1')?authtoken=" + token));
+	}
+
+	@Test
+	void aPagingTokenThatIsTheFirstParameterIsRedactedToo() {
+		assertEquals(
+				"GET request to https://graph.microsoft.com/v1.0/me/messages?$skiptoken=" + REDACTED + "&$top=5 failed",
+				SecretRedactor.redactError(
+						"GET request to https://graph.microsoft.com/v1.0/me/messages?$skiptoken=abc123&$top=5 failed"));
+	}
+
+	@Test
+	void aSecretInUrlInsideEscapedJsonKeepsTheEscapedQuote() {
+		assertEquals("{\"url\":\"https://x/f?tempauth=" + REDACTED + "\\\"}",
+				SecretRedactor.redactError("{\"url\":\"https://x/f?tempauth=abc\\\"}"));
+	}
+
+	@Test
+	void aGraphErrorWithoutTokensIsLeftAlone() {
+		String error = "GET request to https://graph.microsoft.com/v1.0/me/messages?$select=id,subject returned "
+				+ "HTTP 404. Response body: {\"error\":{\"code\":\"ErrorItemNotFound\"}}";
+
+		assertSame(error, SecretRedactor.redactError(error));
+	}
+
+	@Test
+	void thePasswordInAUrlSettingIsRecordedAndItsAddressIsNot() {
+		record("database-four", "CONNECTION_URL", "jdbc:mariadb://bob:pass-in-url@db.internal:3306/claims");
+
+		assertEquals("Incorrect port value : " + REDACTED + "@db.internal",
+				SecretRedactor.redactError("Incorrect port value : pass-in-url@db.internal"));
+	}
+
+	@Test
+	void recordedValuesAreFoundWhereTheyStandInTheText() {
+		record("model-seven", "OPEN_AI_KEY", OPENAI_KEY);
+
+		assertEquals(List.of(new SecretValue(9, 9 + OPENAI_KEY.length())),
+				SecretRedactor.findRecordedSecrets("rejected " + OPENAI_KEY));
+	}
+
+	@Test
+	void aPasswordThatIsItselfAKeyWordHidesNoOtherSecret() {
+		record("db-eight", "PASSWORD", "password");
+		record("db-nine", "PASSWORD", "https://");
+
+		String scrubbed = SecretRedactor.redactError("password=hunter22 at https://svc:hunter33@host");
+
+		assertFalse(scrubbed.contains("hunter22"), scrubbed);
+		assertFalse(scrubbed.contains("hunter33"), scrubbed);
 	}
 
 	private void record(String owner, String key, String value) {
