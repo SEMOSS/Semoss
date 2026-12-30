@@ -37,8 +37,6 @@ import java.sql.Savepoint;
 import java.sql.Statement;
 import java.util.Collection;
 import java.util.Map;
-import java.util.concurrent.locks.Lock;
-import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -61,7 +59,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 public class PostgresQueryUtil extends AnsiSqlQueryUtil {
 
 	private static final Logger classLogger = LogManager.getLogger(PostgresQueryUtil.class);
-	private static final Lock ENHANCE_LOCK = new ReentrantLock();
+	private static final Object ENHANCE_LOCK = new Object();
 	private static volatile boolean functionCreated = false;
 
 	PostgresQueryUtil() {
@@ -80,17 +78,14 @@ public class PostgresQueryUtil extends AnsiSqlQueryUtil {
 			return;
 		}
 
-		ENHANCE_LOCK.lock();
-		try {
+		synchronized (ENHANCE_LOCK) {
 			if (functionCreated) {
 				return;
 			}
 			final String functionName = "SMSS_DATEDIFF";
 			final String schema = getCurrentSchema(con);
 
-			if (checkIfFunctionExists(con, "SMSS_DATEDIFF", schema)) {
-				functionCreated = true;
-			} else {
+			if (!checkIfFunctionExists(con, "SMSS_DATEDIFF", schema)) {
 				String datediffSql = """
 						CREATE OR REPLACE FUNCTION <functionName>(unit VARCHAR, start_date TIMESTAMP, end_date TIMESTAMP)
 						RETURNS INTEGER AS $$
@@ -117,51 +112,49 @@ public class PostgresQueryUtil extends AnsiSqlQueryUtil {
 						.replace("<functionName>", functionName);
 
 				Savepoint sp = null;
-				try (Statement stmt = con.createStatement()) {
-					if (!con.getAutoCommit()) {
-						sp = con.setSavepoint();
-					}
-					stmt.execute(datediffSql);
-					if (!con.getAutoCommit()) {
-						con.commit();
-					}
-					functionCreated = true;
-				} catch (Exception e) {
-					classLogger.error("Failed to create SMSS_DATEDIFF function in schema '{}'", schema, e);
-					if (sp != null) {
-						try {
-							con.rollback(sp);
-							classLogger.info(
-									"Rolled back to savepoint after SMSS_DATEDIFF creation failure in schema '{}'",
-									schema);
-						} catch (Exception e1) {
-							classLogger.error(
-									"Failed to rollback to savepoint after SMSS_DATEDIFF creation failure in schema '{}'",
-									schema, e1);
+					try (Statement stmt = con.createStatement()) {
+						if (!con.getAutoCommit()) {
+							sp = con.setSavepoint();
 						}
-					} else {
-						try {
-							if (!con.getAutoCommit()) {
-								con.rollback();
+						stmt.execute(datediffSql);
+						if (!con.getAutoCommit()) {
+							con.commit();
+						}
+						functionCreated = true;
+					} catch (Exception e) {
+						classLogger.error("Failed to create SMSS_DATEDIFF function in schema '{}'", schema, e);
+						if (sp != null) {
+							try {
+								con.rollback(sp);
 								classLogger.info(
-										"Rolled back transaction after SMSS_DATEDIFF creation failure in schema '{}'",
+										"Rolled back to savepoint after SMSS_DATEDIFF creation failure in schema '{}'",
 										schema);
+							} catch (Exception e1) {
+								classLogger.error(
+										"Failed to rollback to savepoint after SMSS_DATEDIFF creation failure in schema '{}'",
+										schema, e1);
 							}
-						} catch (SQLException e1) {
-							classLogger.error(
-									"Failed to rollback transaction after SMSS_DATEDIFF creation failure in schema '{}'",
-									schema, e1);
+						} else {
+							try {
+								if (!con.getAutoCommit()) {
+									con.rollback();
+									classLogger.info(
+											"Rolled back transaction after SMSS_DATEDIFF creation failure in schema '{}'",
+											schema);
+								}
+							} catch (SQLException e1) {
+								classLogger.error(
+										"Failed to rollback transaction after SMSS_DATEDIFF creation failure in schema '{}'",
+										schema, e1);
+							}
 						}
 					}
 				}
 			}
-		} finally {
-			ENHANCE_LOCK.unlock();
-		}
 	}
 
 	/**
-	 *
+	 * 
 	 * @param con
 	 * @param functionName
 	 * @return
@@ -172,14 +165,12 @@ public class PostgresQueryUtil extends AnsiSqlQueryUtil {
 				    SELECT 1
 				    FROM pg_proc p
 				    JOIN pg_namespace n ON p.pronamespace = n.oid
-				    WHERE p.proname = ?
-				    AND n.nspname = ?
+				    WHERE p.proname ILIKE '<functionName>'
+				    AND n.nspname = '<schema>'
 				) AS function_exists
-				""";
+				""".replace("<functionName>", functionName).replace("<schema>", schema);
 
 		try (PreparedStatement stmt = con.prepareStatement(query)) {
-			stmt.setString(1, functionName);
-			stmt.setString(2, schema);
 			try (ResultSet rs = stmt.executeQuery()) {
 				if (rs.next()) {
 					return rs.getBoolean("function_exists");
@@ -289,7 +280,13 @@ public class PostgresQueryUtil extends AnsiSqlQueryUtil {
 		this.connectionUrl = this.dbType.getUrlPrefix() + "://" + this.hostname + port + "/" + this.database
 				+ "?currentSchema=" + this.schema;
 
-		this.connectionUrl = appendAdditionalProps(this.connectionUrl);
+		if (this.additionalProps != null && !this.additionalProps.isEmpty()) {
+			if (!this.additionalProps.startsWith(";") && !this.additionalProps.startsWith("&")) {
+				this.connectionUrl += ";" + this.additionalProps;
+			} else {
+				this.connectionUrl += this.additionalProps;
+			}
+		}
 
 		return this.connectionUrl;
 	}
@@ -320,26 +317,6 @@ public class PostgresQueryUtil extends AnsiSqlQueryUtil {
 	}
 
 	@Override
-	public void setNullableLargeText(java.sql.PreparedStatement statement, int index, String value)
-			throws java.sql.SQLException {
-		if (value == null) {
-			statement.setNull(index, java.sql.Types.LONGVARCHAR);
-		} else {
-			statement.setString(index, value);
-		}
-	}
-
-	@Override
-	public void setNullableBinary(java.sql.PreparedStatement statement, int index, byte[] value)
-			throws java.sql.SQLException {
-		if (value == null) {
-			statement.setNull(index, java.sql.Types.BINARY);
-		} else {
-			statement.setBytes(index, value);
-		}
-	}
-
-	@Override
 	public boolean allowBlobJavaObject() {
 		return false;
 	}
@@ -348,8 +325,7 @@ public class PostgresQueryUtil extends AnsiSqlQueryUtil {
 	public void handleInsertionOfBlob(Connection conn, PreparedStatement statement, String object, int index)
 			throws SQLException, UnsupportedEncodingException {
 		if (object == null) {
-			// blob data type name is BYTEA. so, need Types.BINARY here instead of
-			// Types.BLOB
+			// blob data type name is BYTEA. so, need Types.BINARY here instead of Types.BLOB
 			statement.setNull(index, java.sql.Types.BINARY);
 		} else {
 			statement.setBytes(index, object.getBytes("UTF-8"));
@@ -420,11 +396,6 @@ public class PostgresQueryUtil extends AnsiSqlQueryUtil {
 	}
 
 	@Override
-	public IQueryFilter getPreparedSearchRegexFilter(String columnQs, String searchTerm) {
-		return getSearchRegexFilter(columnQs, searchTerm);
-	}
-
-	@Override
 	public IQueryFilter getSearchRegexFilter(String columnQs, String searchTerm) {
 		QueryFunctionSelector fun = new QueryFunctionSelector();
 		fun.setFunction(QueryFunctionHelper.LOWER);
@@ -442,21 +413,6 @@ public class PostgresQueryUtil extends AnsiSqlQueryUtil {
 		fun.setFunction("CONVERT_FROM"); // Use enum, not string
 		fun.addInnerSelector(innerSelector);
 		fun.addInnerSelector(new QueryConstantSelector("UTF-8"));
-		fun.setDataType("TEXT");
-		fun.setAlias(alias);
-		return fun;
-	}
-
-	@Override
-	public QueryFunctionSelector getSearchableBlobToStringFunctionSelector(IQuerySelector innerSelector, String alias) {
-		// Unlike CONVERT_FROM, ENCODE(..., 'escape') is defined for any byte
-		// sequence, so legacy rows with invalid UTF-8 bytes can't abort the search.
-		// Printable ASCII passes through unchanged, so LIKE matching on ordinary
-		// search terms still works.
-		QueryFunctionSelector fun = new QueryFunctionSelector();
-		fun.setFunction("ENCODE");
-		fun.addInnerSelector(innerSelector);
-		fun.addInnerSelector(new QueryConstantSelector("escape"));
 		fun.setDataType("TEXT");
 		fun.setAlias(alias);
 		return fun;
@@ -496,36 +452,15 @@ public class PostgresQueryUtil extends AnsiSqlQueryUtil {
 
 	@Override
 	public String getIndexList(String database, String schema) {
-		return "select indexname, tablename from pg_indexes where schemaname = " + catalogSchema(schema);
+		return "select indexname, tablename from pg_indexes where schema = '" + schema.toLowerCase() + "'";
 	}
 
-	/**
-	 * Reads an index's table and columns from the Postgres catalog, one row per
-	 * column in the index's column order. Postgres keeps unquoted names in lower
-	 * case, so the names are compared in lower case.
-	 */
-	@Override
-	public String getIndexDetails(String indexName, String tableName, String database, String schema) {
-		return "select t.relname as table_name, a.attname as column_name from pg_index ix "
-				+ "join pg_class i on i.oid = ix.indexrelid join pg_class t on t.oid = ix.indrelid "
-				+ "join pg_namespace n on n.oid = t.relnamespace "
-				+ "join pg_attribute a on a.attrelid = t.oid and a.attnum = any(ix.indkey) where n.nspname = "
-				+ catalogSchema(schema) + " and lower(i.relname) = '" + indexName.toLowerCase()
-				+ "' and lower(t.relname) = '" + tableName.toLowerCase()
-				+ "' order by array_position(ix.indkey, a.attnum)";
-	}
-
-	/**
-	 * The schema a catalog query reads, as a SQL value: the given schema in lower
-	 * case, or the connection's current schema when none is given.
-	 *
-	 * @param schema the schema, or null
-	 * @return the SQL value
-	 */
-	private static String catalogSchema(String schema) {
-		return schema == null || schema.isBlank() ? "current_schema()" : "'" + schema.toLowerCase() + "'";
-	}
-
+//	@Override
+//	public String getIndexDetails(String indexName, String tableName, String database, String schema) {
+//		return "select tablename from pg_indexes where indexname = '" + indexName.toLowerCase() + " and schema = '" + schema.toLowerCase() 
+//			+ "' and tablename = '" + tableName.toLowerCase() + "'";
+//	}
+//	
 //	@Override
 //	public String allIndexForTableQuery(String tableName, String database, String schema) {
 //		return "SELECT INDEX_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.INDEXES WHERE TABLE_NAME='" + tableName.toUpperCase() + "';";
@@ -568,15 +503,6 @@ public class PostgresQueryUtil extends AnsiSqlQueryUtil {
 		}
 		return "ALTER TABLE " + tableName + " ALTER " + columnName + " TYPE " + dataType + ", ALTER " + columnName
 				+ " SET NOT NULL";
-	}
-
-	@Override
-	/**
-	 * Postgres takes ?key=value&key2=value2 - the generated url already has
-	 * ?currentSchema=
-	 */
-	protected String getAdditionalPropsSeparator() {
-		return "?";
 	}
 
 }

@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 
 import org.apache.commons.text.StringSubstitutor;
 import org.apache.logging.log4j.LogManager;
@@ -43,7 +44,6 @@ import prerna.ds.py.PyUtils;
 import prerna.engine.api.GuardrailTypeEnum;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IGuardrailReactorFunctionEngine;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.function.FunctionParameter;
 import prerna.om.Insight;
 import prerna.sablecc2.om.GenRowStruct;
@@ -91,9 +91,9 @@ public class LocalPythonGuardrailReactorFunctionEngine extends AbstractPythonGua
 	protected Map<String, String> vars = new HashMap<>();
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+	public void open(Properties smssProp) throws Exception {
 		// sets engineDirectoryPath + cacheFolder
-		super.openEngine(smssProp);
+		super.open(smssProp);
 
 		this.pythonFileName = smssProp.getProperty(PYTHON_FILE_NAME, null);
 		if (this.pythonFileName == null) {
@@ -176,8 +176,7 @@ public class LocalPythonGuardrailReactorFunctionEngine extends AbstractPythonGua
 		StringBuilder callMaker = new StringBuilder(this.functionName);
 		callMaker.append("(**").append(PyUtils.determineStringType(kwargs)).append(")");
 
-		Object resultObj = this.pyTranslator.runDirectPyNoCancelTrace(getExecutionInsight(ns), this.timeout,
-				this.timeoutMessage, callMaker.toString());
+		Object resultObj = this.pyTranslator.runDirectPyNoCancelTrace(getExecutionInsight(ns), callMaker.toString());
 
 		return hydrateGuardrailResult(resultObj, kwargs);
 	}
@@ -310,63 +309,6 @@ public class LocalPythonGuardrailReactorFunctionEngine extends AbstractPythonGua
 	@Override
 	public GuardrailTypeEnum getGuardrailType() {
 		return GuardrailTypeEnum.LOCAL_PYTHON;
-	}
-
-	@Override
-	public String getDefaultMarkdown() {
-		return """
-				# Local Python guardrail
-
-				This guardrail calls `%s` from `%s` with the parameters declared in the engine SMSS. The function must return a dictionary with a boolean `pass`. It may also return `returnPrompt` for masking or a user-facing response, and `fullDetails` for audit context.
-
-				## Python function shape
-
-				```python
-				import re
-
-				API_KEY = re.compile(r"(?i)(api_key\\s*=\\s*)[^\\s,;]+")
-
-				def guard_prompt(prompt, **kwargs):
-				    contains_secret = API_KEY.search(prompt) is not None
-				    masked = API_KEY.sub(r"\\1[masked]", prompt)
-				    return {
-				        "pass": not contains_secret,
-				        "returnPrompt": masked,
-				        "fullDetails": {"rule": "api-key-prefix"},
-				    }
-				```
-
-				Declare `prompt` in `FUNCTION_PARAMETERS` and `FUNCTION_REQUIRED_PARAMETERS`, and set `FUNCTION_NAME` to the actual Python function name.
-
-				## Example: mask model input with the Python result
-
-				Save this as `pipeline.json` in the model engine's assets folder, set `PIPELINE pipeline.json` in that model engine's SMSS, and restart or reload the model engine:
-
-				```json
-				{
-				  "pipelines": {
-				    "askRoom": {
-				      "input": [
-				        {
-				          "reactorClass": "prerna.reactor.interceptor.GenericGuardrailInputReactor",
-				          "params": {
-				            "guardrailEngineId": "%s",
-				            "inputMapping": {
-				              "prompt": "arg0"
-				            },
-				            "maskOnGuardrailFailure": true,
-				            "blockOnGuardrailFailure": false
-				          }
-				        }
-				      ]
-				    }
-				  }
-				}
-				```
-
-				For `askRoom`, `arg0` is the full `InputMessage`. The interceptor gives its text to the Python `prompt` parameter and, when masking, writes `returnPrompt` back into that same message before refreshing the provider payload. For other methods, map each declared Python parameter to the appropriate argument or nested map path.
-				"""
-				.formatted(this.functionName, this.pythonFileName, getEngineId());
 	}
 
 }

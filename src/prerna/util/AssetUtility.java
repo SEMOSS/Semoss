@@ -37,6 +37,7 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.SmssUtilities;
@@ -52,11 +53,11 @@ public class AssetUtility {
 
 	private static final String DIR_SEPARATOR = "/";
 
-	public static final String USER_SPACE_KEY = "USER";
-	public static final String INSIGHT_SPACE_KEY = "INSIGHT";
+	public static String USER_SPACE_KEY = "USER";
+	public static String INSIGHT_SPACE_KEY = "INSIGHT";
 
 	/**
-	 * Grab the root folder to work with asset files
+	 * Grab the workspace to work with asset files
 	 * 
 	 * PROJECT-ID: project/project_folder/app_root USER: user/user_folder/app_root
 	 * INSIGHT: project/project_folder/app_root/version/insightID if saved, else its
@@ -72,6 +73,9 @@ public class AssetUtility {
 		if (space != null && !space.isEmpty()) {
 			if (USER_SPACE_KEY.equalsIgnoreCase(space)) {
 				User user = in.getUser();
+				if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
+					throw new IllegalArgumentException("Must be logged in to access user specific assets");
+				}
 				AuthProvider provider = user.getPrimaryLogin();
 				String projectId = user.getAssetProjectId(provider);
 				String projectName = "Asset";
@@ -191,13 +195,31 @@ public class AssetUtility {
 	 * @param projectId
 	 * @return
 	 */
+	public static String getProjectNotebookFolder(String projectName, String projectId) {
+		String assetFolder = getProjectAssetsFolder(projectName, projectId);
+		String notebookFolder = assetFolder + DIR_SEPARATOR + IProject.NOTEBOOK_FOLDER;
+
+		// if this folder does not exist create it
+		File file = new File(notebookFolder);
+		if (!file.exists()) {
+			file.mkdir();
+		}
+		return notebookFolder.replace("\\", "/");
+	}
+
+	/**
+	 * 
+	 * @param projectName
+	 * @param projectId
+	 * @return
+	 */
 	public static String getProjectVersionFolder(String projectName, String projectId) {
 		String projectBaseFolder = getProjectAppRootFolder(projectName, projectId);
 		String gitFolder = projectBaseFolder + DIR_SEPARATOR + Constants.VERSION_FOLDER;
 		// if this folder does not exist create it
 		File file = new File(Utility.normalizePath(gitFolder));
 		if (!file.exists()) {
-			file.mkdirs();
+			file.mkdir();
 		}
 
 		if (!isGit(gitFolder)) {
@@ -290,14 +312,12 @@ public class AssetUtility {
 
 		if (oldBaseAppFolderFile.exists()) {
 			try {
-				classLogger.info("Rehoming project catalog {} - moving {} under {}",
-						SmssUtilities.getUniqueName(projectName, projectId), oldBaseAppFolder, newRoot);
+				classLogger.info("Rehoming Project Catalog : " + projectName);
 				Files.move(oldBaseAppFolderFile.toPath(),
 						new File(newRoot + DIR_SEPARATOR + Constants.VERSION_FOLDER).toPath(),
 						StandardCopyOption.REPLACE_EXISTING);
 			} catch (IOException e) {
-				classLogger.error("Failed to rehome the project version folder {} under {}", oldBaseAppFolder, newRoot,
-						e);
+				classLogger.error(Constants.STACKTRACE, e);
 			}
 		}
 	}
@@ -318,8 +338,8 @@ public class AssetUtility {
 		String gitFolder = baseFodler + "/version";
 
 		File file = new File(Utility.normalizePath(gitFolder));
-		if (!file.exists() && !file.mkdirs()) {
-			classLogger.warn("Unable to create the user asset version folder {}", gitFolder);
+		if (!file.exists()) {
+			file.mkdir();
 		}
 
 		if (!isGit(gitFolder)) {
@@ -340,8 +360,8 @@ public class AssetUtility {
 
 		// if this folder does not exist create it
 		File file = new File(Utility.normalizePath(projectFolder));
-		if (!file.exists() && !file.mkdirs()) {
-			classLogger.warn("Unable to create the user asset folder {}", projectFolder);
+		if (!file.exists()) {
+			file.mkdir();
 		}
 		return projectFolder.replace("\\", "/");
 	}
@@ -363,12 +383,7 @@ public class AssetUtility {
 
 		File baseAppFolderFile = new File(baseProjectFolder);
 		if (!baseAppFolderFile.exists()) {
-			// mkdirs and not mkdir - the user/<asset project> parent will not exist when
-			// the asset project is registered in the security db but its folder is not on
-			// this instance (fresh volume, restored db, cleared user folder)
-			if (!baseAppFolderFile.mkdirs()) {
-				classLogger.warn("Unable to create the user asset app root folder {}", baseProjectFolder);
-			}
+			baseAppFolderFile.mkdir();
 			// if you are creating this.. there is a possibility we need to fix this engine
 			rehomeUserForAppRoot(projectName, projectId, baseProjectFolder);
 		}
@@ -395,14 +410,12 @@ public class AssetUtility {
 
 		if (oldBaseAppFolderFile.exists()) {
 			try {
-				classLogger.info("Rehoming user asset catalog {} - moving {} under {}",
-						SmssUtilities.getUniqueName(projectName, projectId), oldBaseAppFolder, newRoot);
+				classLogger.info("Rehoming User Catalog : " + projectName);
 				Files.move(oldBaseAppFolderFile.toPath(),
 						new File(newRoot + DIR_SEPARATOR + Constants.VERSION_FOLDER).toPath(),
 						StandardCopyOption.REPLACE_EXISTING);
 			} catch (IOException e) {
-				classLogger.error("Failed to rehome the user asset version folder {} under {}", oldBaseAppFolder,
-						newRoot, e);
+				classLogger.error(Constants.STACKTRACE, e);
 			}
 		}
 	}
