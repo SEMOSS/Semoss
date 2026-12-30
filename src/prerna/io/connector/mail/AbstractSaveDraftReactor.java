@@ -166,8 +166,8 @@ public abstract class AbstractSaveDraftReactor extends AbstractComposeMailReacto
 			if (!takesReply()) {
 				return "Optional body of the draft.";
 			}
-			return "Optional body of the draft. Required with " + REPLY_TO + ", as only your new text: never type the "
-					+ "original message or its From/Sent lines, which are added for you.";
+			return "Optional body of the draft. With " + REPLY_TO + ", only your new text: never type the original "
+					+ "message or its From/Sent lines, which are added for you.";
 		case REPLY_TO:
 			return "Optional id of the message being answered, as an Outlook id or the emailRef a thread read "
 					+ "returned. Makes the draft a real reply in that thread.";

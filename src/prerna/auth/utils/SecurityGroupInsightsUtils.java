@@ -33,6 +33,8 @@ import java.util.Map;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.auth.AccessPermissionEnum;
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.access.PermissionChange;
 import prerna.auth.access.PermissionErrorRules;
@@ -43,12 +45,15 @@ import prerna.auth.access.PermissionTargetResource;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.query.querystruct.SelectQueryStruct;
+import prerna.query.querystruct.filters.AndQueryFilter;
+import prerna.query.querystruct.filters.OrQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnOrderBySelector;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.query.querystruct.selectors.QueryFunctionHelper;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
+import prerna.sablecc2.om.PixelDataType;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.ValueUtils;
@@ -82,20 +87,254 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Whether a team the user is in now, a login provider group or a custom team,
-	 * has access to an insight, by {@link CurrentPermissionLevel#teamLevelOf}. Only
-	 * grants on that insight count, not grants on other insights of the same
-	 * project, and a grant that has ended does not count.
-	 *
-	 * @param user      the signed in user
-	 * @param projectId the project the insight belongs to
-	 * @param insightId the insight
-	 * @return whether one of the user's teams can view the insight
-	 * @throws IllegalArgumentException when the rows cannot be read
+	 * Determine if group can view insight
+	 * 
+	 * @param user
+	 * @param projectId
+	 * @param insightId
+	 * @return
 	 */
 	public static boolean userGroupCanViewInsight(User user, String projectId, String insightId) {
-		// every level can view, so any level a team gives is enough
-		return CurrentPermissionLevel.teamLevelOf(user, PermissionTargetResource.insight(projectId, insightId)) != null;
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		SelectQueryStruct qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector("GROUPINSIGHTPERMISSION__PERMISSION"));
+		qs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__PROJECTID", "==", projectId));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__PERMISSION", "!=", null,
+				PixelDataType.CONST_INT));
+		OrQueryFilter orFilter = new OrQueryFilter();
+		List<AuthProvider> logins = user.getLogins();
+		boolean anyUserGroups = false;
+		for (AuthProvider login : logins) {
+			if (user.getAccessToken(login).getUserGroups().isEmpty()) {
+				continue;
+			}
+
+			AndQueryFilter andFilter = new AndQueryFilter();
+			andFilter.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__TYPE", "==",
+					user.getAccessToken(login).getUserGroupType()));
+			andFilter.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__ID", "==",
+					user.getAccessToken(login).getUserGroups()));
+			orFilter.addFilter(andFilter);
+		}
+
+		if (!anyUserGroups) {
+			return false;
+		}
+
+		qs.addExplicitFilter(orFilter);
+		qs.addOrderBy(new QueryColumnOrderBySelector("GROUPINSIGHTPERMISSION__PERMISSION"));
+		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
+			while (wrapper.hasNext()) {
+				Object[] values = wrapper.next().getValues();
+				Object val = values[0];
+				if (val != null) {
+					// actually do not care what the value is - we have a record so that means we
+					// can at least view
+					return true;
+				}
+			}
+		} catch (Exception e) {
+			classLogger.error("Unable to verify whether the user's group can view insight.", e);
+			throw new IllegalArgumentException("Failed to retrieve existing group project permissions for user", e);
+		}
+
+		return false;
+	}
+
+	/**
+	 * Determine if group can edit insight
+	 * 
+	 * @param user
+	 * @param projectId
+	 * @param insightId
+	 * @return
+	 */
+	public static boolean userGroupCanEditInsight(User user, String projectId, String insightId) {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		SelectQueryStruct qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector("GROUPINSIGHTPERMISSION__PERMISSION"));
+		qs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__PROJECTID", "==", projectId));
+		OrQueryFilter orFilter = new OrQueryFilter();
+		List<AuthProvider> logins = user.getLogins();
+		boolean anyUserGroups = false;
+		for (AuthProvider login : logins) {
+			if (user.getAccessToken(login).getUserGroups().isEmpty()) {
+				continue;
+			}
+
+			AndQueryFilter andFilter = new AndQueryFilter();
+			andFilter.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__TYPE", "==",
+					user.getAccessToken(login).getUserGroupType()));
+			andFilter.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__ID", "==",
+					user.getAccessToken(login).getUserGroups()));
+			orFilter.addFilter(andFilter);
+		}
+
+		if (!anyUserGroups) {
+			return false;
+		}
+
+		qs.addExplicitFilter(orFilter);
+		qs.addOrderBy(new QueryColumnOrderBySelector("GROUPINSIGHTPERMISSION__PERMISSION"));
+		Integer bestGroupDatabasePermission = null;
+		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
+			while (wrapper.hasNext()) {
+				Object[] values = wrapper.next().getValues();
+				Object val = values[0];
+				if (val != null) {
+					bestGroupDatabasePermission = ((Number) val).intValue();
+				}
+			}
+		} catch (Exception e) {
+			classLogger.error("Unable to verify whether the user's group can edit insight.", e);
+			throw new IllegalArgumentException("Failed to retrieve existing group project permissions for user", e);
+		}
+
+		if (bestGroupDatabasePermission != null) {
+			return AccessPermissionEnum.isEditor(bestGroupDatabasePermission);
+		}
+
+		return false;
+	}
+
+	/**
+	 * Determine if group is owner of insight
+	 * 
+	 * @param user
+	 * @param projectId
+	 * @param insightId
+	 * @return
+	 */
+	public static boolean userGroupIsOwner(User user, String projectId, String insightId) {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		SelectQueryStruct qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector("GROUPINSIGHTPERMISSION__PERMISSION"));
+		qs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__PROJECTID", "==", projectId));
+		OrQueryFilter orFilter = new OrQueryFilter();
+		List<AuthProvider> logins = user.getLogins();
+		boolean anyUserGroups = false;
+		for (AuthProvider login : logins) {
+			if (user.getAccessToken(login).getUserGroups().isEmpty()) {
+				continue;
+			}
+
+			AndQueryFilter andFilter = new AndQueryFilter();
+			andFilter.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__TYPE", "==",
+					user.getAccessToken(login).getUserGroupType()));
+			andFilter.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__ID", "==",
+					user.getAccessToken(login).getUserGroups()));
+			orFilter.addFilter(andFilter);
+		}
+
+		if (!anyUserGroups) {
+			return false;
+		}
+
+		qs.addExplicitFilter(orFilter);
+		qs.addOrderBy(new QueryColumnOrderBySelector("GROUPINSIGHTPERMISSION__PERMISSION"));
+		Integer bestGroupDatabasePermission = null;
+		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
+			if (wrapper.hasNext()) {
+				Object val = wrapper.next().getValues()[0];
+				if (val != null) {
+					bestGroupDatabasePermission = ((Number) val).intValue();
+				}
+			}
+		} catch (Exception e) {
+			classLogger.error("Unable to verify whether the user group has owner-level access.", e);
+			throw new IllegalArgumentException("Failed to retrieve existing group project permissions for user", e);
+		}
+
+		if (bestGroupDatabasePermission != null) {
+			return AccessPermissionEnum.isOwner(bestGroupDatabasePermission);
+		}
+
+		return false;
+	}
+
+	/**
+	 * Determine the strongest insight permission for the user/group
+	 * 
+	 * @param userId
+	 * @param insightId
+	 * @return
+	 */
+	public static Integer getBestInsightPermission(User user, String projectId, String insightId) {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		// get best permission from user
+		Integer bestUserInsightPermission = null;
+
+		SelectQueryStruct qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector("USERINSIGHTPERMISSION__PERMISSION"));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PROJECTID", "==", projectId));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));
+		qs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__USERID", "==", getUserFiltersQs(user)));
+		qs.addOrderBy(new QueryColumnOrderBySelector("USERINSIGHTPERMISSION__PERMISSION"));
+		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
+			if (wrapper.hasNext()) {
+				Object val = wrapper.next().getValues()[0];
+				if (val != null) {
+					bestUserInsightPermission = ((Number) val).intValue();
+				}
+			}
+		} catch (Exception e) {
+			classLogger.error("Unable to determine the highest group-based insight permission.", e);
+			throw new IllegalArgumentException("Failed to retrieve existing insight permissions for user", e);
+		}
+
+		// if they are the owner based on user, then skip the group check
+		if (bestUserInsightPermission != null && AccessPermissionEnum.isOwner(bestUserInsightPermission)) {
+			return bestUserInsightPermission;
+		}
+
+		// get best group permission
+		Integer bestGroupInsightPermission = null;
+
+		qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector("GROUPINSIGHTPERMISSION__PERMISSION"));
+		qs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__PROJECTID", "==", projectId));
+		qs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__INSIGHTID", "==", insightId));
+		OrQueryFilter orFilter = new OrQueryFilter();
+		List<AuthProvider> logins = user.getLogins();
+		for (AuthProvider login : logins) {
+			AndQueryFilter andFilter = new AndQueryFilter();
+			andFilter.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__TYPE", "==",
+					user.getAccessToken(login).getUserGroupType()));
+			andFilter.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__ID", "==",
+					user.getAccessToken(login).getUserGroups()));
+			orFilter.addFilter(andFilter);
+		}
+		qs.addExplicitFilter(orFilter);
+		qs.addOrderBy(new QueryColumnOrderBySelector("GROUPINSIGHTPERMISSION__PERMISSION"));
+		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
+			if (wrapper.hasNext()) {
+				Object val = wrapper.next().getValues()[0];
+				if (val != null) {
+					bestGroupInsightPermission = ((Number) val).intValue();
+				}
+			}
+		} catch (Exception e) {
+			classLogger.error("Unable to determine the highest group-based insight permission.", e);
+			throw new IllegalArgumentException("Failed to retrieve existing insight permissions for user", e);
+		}
+
+		if (bestGroupInsightPermission == null && bestUserInsightPermission == null) {
+			if (SecurityInsightUtils.insightIsGlobal(projectId, insightId)) {
+				return AccessPermissionEnum.READ_ONLY.getId();
+			}
+			return null;
+		} else if (bestGroupInsightPermission == null
+				|| bestGroupInsightPermission.compareTo(bestUserInsightPermission) >= 0) {
+			return bestUserInsightPermission;
+		} else {
+			return bestGroupInsightPermission;
+		}
 	}
 
 	/**
@@ -158,19 +397,16 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Changes a team's level, end date or both on an insight, as a permission
-	 * batch, keeping what is not given. Only the insight's owners can.
+	 * Changes a team's access to an insight, as a permission batch. Only the
+	 * insight's owners can.
 	 *
 	 * @param user          the user changing the access
 	 * @param groupId       the team
 	 * @param groupType     the team's type
 	 * @param projectId     the project the insight belongs to
 	 * @param insightId     the insight
-	 * @param newPermission the level, by name, or null or blank to keep the one the
-	 *                      team has; anything else is Read-Only
-	 * @param endDate       when the access ends, an ISO date and time with a zone;
-	 *                      blank removes the end date the team has, and null keeps
-	 *                      it
+	 * @param newPermission the level, by name; anything else is Read-Only
+	 * @param endDate       when the access ends, or null
 	 * @throws IllegalAccessException when the user is not one of the insight's
 	 *                                owners
 	 */
@@ -179,7 +415,7 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.insight(projectId, insightId),
 				List.of(PermissionChange.change(PermissionSubject.ofTeam(groupId, groupType),
 						new PermissionGrant(newPermission, endDate))),
-				PermissionBatchOptions.userMode().keepingTeamType().keepingLevels().keepingEndDates(),
+				PermissionBatchOptions.userMode().keepingTeamType(),
 				new PermissionErrorRules(endDate).illegalAccess(PermissionProblem.ErrorCode.NO_PERMISSION, OWNERS_ONLY)
 						.illegalArgument(PermissionProblem.ErrorCode.NO_ACCESS,
 								"Attempting to modify insight permission for a group who does not currently have access to the insight"));
@@ -216,8 +452,8 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 	 * @param limit     page size, or 0 or less for all
 	 * @param offset    rows to skip
 	 * @return the groups, with the keys {@code ID}, {@code TYPE},
-	 *         {@code PERMISSION}, {@code DATEADDED} and {@code ENDDATE}, as the
-	 *         project and engine versions return them
+	 *         {@code PERMISSION} and {@code DATEADDED}, as the project and engine
+	 *         versions return them
 	 * @throws IllegalAccessException when the user cannot view the insight
 	 */
 	public static List<Map<String, Object>> getGroupsWithAccessToInsight(User user, String projectId, String insightId,
@@ -229,7 +465,6 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("GROUPINSIGHTPERMISSION__TYPE"));
 		qs.addSelector(new QueryColumnSelector("GROUPINSIGHTPERMISSION__PERMISSION"));
 		qs.addSelector(new QueryColumnSelector("GROUPINSIGHTPERMISSION__DATEADDED"));
-		qs.addSelector(new QueryColumnSelector("GROUPINSIGHTPERMISSION__ENDDATE"));
 		qs.addOrderBy(new QueryColumnOrderBySelector("GROUPINSIGHTPERMISSION__ID"));
 		addInsightFilters(qs, projectId, insightId);
 		if (limit > 0) {
@@ -284,15 +519,11 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_GROUP__ID"));
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_GROUP__TYPE"));
 		{
-			// leave out the groups that already have access; a grant that has ended is
-			// none, so its team can be given access again.
-			// A team is its id and type together, so both are joined into one key to
-			// compare
+			// leave out the groups that already have access
 			SelectQueryStruct attachedQs = new SelectQueryStruct();
 			attachedQs.addSelector(QueryFunctionSelector.makeConcat2ColumnsFunction("GROUPINSIGHTPERMISSION__ID",
 					"GROUPINSIGHTPERMISSION__TYPE", "GROUPKEY"));
 			addInsightFilters(attachedQs, projectId, insightId);
-			attachedQs.addExplicitFilter(getUnexpiredFilter("GROUPINSIGHTPERMISSION__ENDDATE"));
 			qs.addExplicitFilter(SimpleQueryFilter.makeQuerySelectorToSubQuery(
 					QueryFunctionSelector.makeConcat2ColumnsFunction("SMSS_GROUP__ID", "SMSS_GROUP__TYPE", "GROUPKEY"),
 					"!=", attachedQs));

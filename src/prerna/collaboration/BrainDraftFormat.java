@@ -32,7 +32,6 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -56,9 +55,6 @@ import org.jsoup.safety.Safelist;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.io.connector.ms.MicrosoftLoginUtils;
-import prerna.io.connector.ms.outlook.MicrosoftOutlookMailHelper;
-import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.util.Utility;
 
 /**
@@ -159,82 +155,12 @@ public final class BrainDraftFormat {
 		return html.append("</div>").toString();
 	}
 
-	// a style declaration that can fetch or run something is dropped
-	private static final Pattern UNSAFE_STYLE = Pattern.compile("url\\s*\\(|expression|@import|javascript|behavior|binding",
-			Pattern.CASE_INSENSITIVE);
-
-	/**
-	 * A draft body someone or something wrote as HTML, safe to save: tables, lists,
-	 * emphasis, links and inline styles stay; scripts, images, forms and anything
-	 * a style could fetch go. Tables Outlook would draw without borders get them.
-	 */
-	public static String safeHtml(String html) {
-		Safelist safe = Safelist.relaxed().removeTags("img").addTags("s", "font", "hr")
-				.addAttributes(":all", "style", "align", "dir")
-				.addAttributes("div", "id")
-				.addAttributes("table", "width", "border", "cellpadding", "cellspacing")
-				.addAttributes("td", "width", "valign", "bgcolor", "nowrap")
-				.addAttributes("th", "width", "valign", "bgcolor", "nowrap", "scope")
-				.addAttributes("tr", "bgcolor", "valign")
-				.addAttributes("font", "color", "face", "size");
-		Document doc = Jsoup.parseBodyFragment(Jsoup.clean(html == null ? "" : html, safe));
-		for (Element styled : doc.body().select("[style]")) {
-			StringBuilder kept = new StringBuilder();
-			for (String declaration : styled.attr("style").split(";")) {
-				if (!declaration.isBlank() && !UNSAFE_STYLE.matcher(declaration).find()) {
-					kept.append(declaration.strip()).append("; ");
-				}
-			}
-			if (kept.length() == 0) {
-				styled.removeAttr("style");
-			} else {
-				styled.attr("style", kept.toString().strip());
-			}
-		}
-		styleTables(doc);
-		doc.outputSettings().prettyPrint(false);
-		return doc.body().html();
-	}
-
-	// Outlook ignores style blocks, so a table with no borders of its own is drawn
-	// without any; a table that says it wants none (border 0 or none) is left alone
-	private static void styleTables(Document doc) {
-		for (Element table : doc.body().select("table")) {
-			String own = table.attr("style").toLowerCase(Locale.ROOT);
-			boolean borderless = "0".equals(table.attr("border")) || own.matches(".*border\\s*:\\s*(none|0).*");
-			if (!own.contains("border-collapse")) {
-				table.attr("style", (table.attr("style") + "; border-collapse: collapse").replaceFirst("^;\\s*", "").strip());
-			}
-			if (borderless) {
-				continue;
-			}
-			for (Element cell : table.select("td, th")) {
-				String style = cell.attr("style");
-				StringBuilder add = new StringBuilder();
-				if (!style.toLowerCase(Locale.ROOT).contains("border")) {
-					add.append("border: 1px solid #000; ");
-				}
-				if (!style.toLowerCase(Locale.ROOT).contains("padding")) {
-					add.append("padding: 4px 8px; ");
-				}
-				if (!style.toLowerCase(Locale.ROOT).contains("vertical-align") && cell.attr("valign").isEmpty()) {
-					add.append("vertical-align: top; ");
-				}
-				if ("th".equals(cell.tagName()) && !style.toLowerCase(Locale.ROOT).contains("text-align")
-						&& cell.attr("align").isEmpty()) {
-					add.append("text-align: left; ");
-				}
-				cell.attr("style", (add + style).strip());
-			}
-		}
-	}
-
 	/**
 	 * HTML from the editor in the owner's look: no paragraph gaps (Outlook's own
 	 * mail has none), their font, and their signature unless it is already there.
 	 */
 	public static String htmlBody(Format format, String html) {
-		Document doc = Jsoup.parseBodyFragment(safeHtml(html));
+		Document doc = Jsoup.parseBodyFragment(html == null ? "" : html);
 		doc.outputSettings().prettyPrint(false);
 		if (format.signatureHtml() != null && doc.selectFirst("#Signature") == null) {
 			stripTyped(doc, signatureKeys(format.signatureHtml()));
@@ -390,24 +316,18 @@ public final class BrainDraftFormat {
 	 */
 	public static Map<String, Object> learn(User user) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
-		List<String> ids;
-		if (!CollaborationUtils.brainEnabled() && BrainMessageSource.fixturePath() == null) {
-			ids = liveSentIds(user);
-		} else {
-			List<String> sentFolders = BrainMailFolders.load(owner.getValue0(), owner.getValue1()).byId().values()
-					.stream().filter(folder -> BrainMailFolders.SENT.equals(folder.kind()))
-					.map(BrainMailFolders.Folder::id).toList();
-			List<Object> params = new ArrayList<>(List.of(owner.getValue0(), owner.getValue1(),
-					Timestamp.from(Instant.now().minus(WINDOW_DAYS, ChronoUnit.DAYS)), "%sentitems"));
-			params.addAll(sentFolders);
-			String inSent = sentFolders.isEmpty() ? ""
-					: " OR FOLDER IN (" + String.join(",", Collections.nCopies(sentFolders.size(), "?")) + ")";
-			ids = CollaborationDbUtils.query(
-					CollaborationDbUtils.page("SELECT GRAPH_ID FROM BRAIN_MESSAGE WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
-							+ "AND RECEIVED_AT >= ? AND (FOLDER LIKE ?" + inSent + ") ORDER BY RECEIVED_AT DESC",
-							SENT_TO_READ, 0),
-					rs -> rs.getString("GRAPH_ID"), params.toArray());
-		}
+		List<String> sentFolders = BrainMailFolders.load(owner.getValue0(), owner.getValue1()).byId().values().stream()
+				.filter(folder -> BrainMailFolders.SENT.equals(folder.kind())).map(BrainMailFolders.Folder::id)
+				.toList();
+		List<Object> params = new ArrayList<>(List.of(owner.getValue0(), owner.getValue1(),
+				Timestamp.from(Instant.now().minus(WINDOW_DAYS, ChronoUnit.DAYS)), "%sentitems"));
+		params.addAll(sentFolders);
+		String inSent = sentFolders.isEmpty() ? ""
+				: " OR FOLDER IN (" + String.join(",", Collections.nCopies(sentFolders.size(), "?")) + ")";
+		List<String> ids = CollaborationDbUtils.query(CollaborationDbUtils.page(
+				"SELECT GRAPH_ID FROM BRAIN_MESSAGE WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
+						+ "AND RECEIVED_AT >= ? AND (FOLDER LIKE ?" + inSent + ") ORDER BY RECEIVED_AT DESC",
+				SENT_TO_READ, 0), rs -> rs.getString("GRAPH_ID"), params.toArray());
 		Map<String, Integer> signatures = new LinkedHashMap<>();
 		Map<String, String> signatureHtml = new HashMap<>();
 		Map<String, Integer> fonts = new LinkedHashMap<>();
@@ -610,40 +530,5 @@ public final class BrainDraftFormat {
 			}
 		}
 		return best;
-	}
-
-	private static List<String> liveSentIds(User user) {
-		String token;
-		try {
-			token = MicrosoftLoginUtils.getValidAccessToken(user);
-		} catch (SemossPixelException e) {
-			throw e;
-		} catch (Exception e) {
-			throw new IllegalStateException("Could not sign in to Microsoft: " + e.getMessage(), e);
-		}
-		MicrosoftOutlookMailHelper.MessageQuery query = new MicrosoftOutlookMailHelper.MessageQuery();
-		query.folder = BrainMailFolders.SENT;
-		query.since = Date.from(Instant.now().minus(WINDOW_DAYS, ChronoUnit.DAYS));
-		query.includeBody = false;
-		query.top = SENT_TO_READ * 2;
-		List<Map<String, Object>> headers = new MicrosoftOutlookMailHelper().listMessages(token, null, query);
-		if (headers == null || headers.isEmpty()) {
-			return List.of();
-		}
-		LiveMailGate gate = LiveMailGate.forUser(user);
-		List<String> ids = new ArrayList<>();
-		for (Map<String, Object> header : headers) {
-			if (ids.size() >= SENT_TO_READ) {
-				break;
-			}
-			String id = CollaborationDbUtils.asString(header.get("id"));
-			if (id == null || Boolean.TRUE.equals(header.get("isDraft")) || gate.sentByCollaboration(header)
-					|| FORWARD.matcher(String.valueOf(header.get("subject"))).find()
-					|| BrainStyleLearning.toThemselves(header)) {
-				continue;
-			}
-			ids.add(id);
-		}
-		return ids;
 	}
 }

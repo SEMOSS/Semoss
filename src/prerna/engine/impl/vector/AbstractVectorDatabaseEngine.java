@@ -29,9 +29,6 @@ package prerna.engine.impl.vector;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.InvalidPathException;
-import java.nio.file.Path;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -57,7 +54,6 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.CopyFilesToEngineRunner;
 import prerna.ds.py.PyTranslator;
 import prerna.ds.py.PyUtils;
-import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.ICustomEmbeddingsFunctionEngine;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
@@ -65,7 +61,6 @@ import prerna.engine.api.IModelEngine;
 import prerna.engine.api.ModelTypeEnum;
 import prerna.engine.api.IVectorDatabaseEngine;
 import prerna.engine.impl.AbstractEngine;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.model.workers.ModelEngineInferenceLogsWorker;
 import prerna.engine.impl.vector.metadata.VectorDatabaseMetadataCSVTable;
@@ -121,7 +116,6 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 	protected String defaultChunkUnit;
 	protected String defaultExtractionMethod;
 	protected String defaultChunkingMethod;
-	protected String defaultChunkingStrategy;
 
 	protected boolean customDocumentProcessor = false;
 	protected String customDocumentProcessorFunctionID = null;
@@ -149,8 +143,8 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 	protected Map<String, String> vars = new HashMap<>();
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
 
 		if (this.smssProp.containsKey(Constants.CONTENT_LENGTH)) {
 			this.contentLength = Integer.parseInt(this.smssProp.getProperty(Constants.CONTENT_LENGTH));
@@ -170,8 +164,6 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 		this.defaultExtractionMethod = this.smssProp.getProperty(Constants.EXTRACTION_METHOD, "None");
 		this.distanceMethod = this.smssProp.getProperty(Constants.DISTANCE_METHOD, getDefaultDistanceMethod());
 		this.defaultChunkingMethod = this.smssProp.getProperty(Constants.DEFAULT_CHUNKING_METHOD, "recursive");
-		this.defaultChunkingStrategy = VectorDatabaseUtils
-				.readChunkingStrategy(this.smssProp.getProperty(Constants.CHUNKING_STRATEGY), this.engineId);
 
 		this.defaultIndexClass = "default";
 		if (this.smssProp.containsKey(Constants.INDEX_CLASSES)) {
@@ -235,7 +227,10 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 			// we are only removing just in case
 			// if something doesn't exist, just ignore the exception
 		}
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 
 		int chunkMaxTokenLength = this.contentLength;
 		if (parameters.containsKey(VectorDatabaseParamOptionsEnum.CONTENT_LENGTH.getKey())) {
@@ -294,8 +289,7 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 			// create a list to store all the net new files so we
 			// can push them to the cloud
 			List<String> filesToCopyToCloud = new ArrayList<>();
-			String chunkingStrategy = PyUtils.determineStringType(parameters.getOrDefault(
-					VectorDatabaseParamOptionsEnum.CHUNKING_STRATEGY.getKey(), this.defaultChunkingStrategy));
+			String chunkingStrategy = PyUtils.determineStringType(parameters.getOrDefault("chunkingStrategy", "ALL"));
 
 			// move the documents from insight into documents folder and extract text
 			for (String fileName : filePaths) {
@@ -368,16 +362,12 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 						if (extractionMethod.equals("fitz")
 								&& destinationFile.getName().toLowerCase().endsWith(".pdf")) {
 							StringBuilder extractTextFromDocScript = new StringBuilder();
-							extractTextFromDocScript.append("vector_database.extract_text(source_file_name = ")
-									.append(PyUtils
-											.pyQuote(destinationFile.getAbsolutePath().replace("\\", FILE_SEPARATOR)))
-									.append(", target_folder = ")
-									.append(PyUtils
-											.pyQuote(this.schemaFolder.getAbsolutePath().replace("\\", FILE_SEPARATOR)
-													+ FILE_SEPARATOR + indexClass + FILE_SEPARATOR
-													+ "extraction_files"))
-									.append(", output_file_name = ").append(PyUtils.pyQuote(extractedFileName))
-									.append(")");
+							extractTextFromDocScript.append("vector_database.extract_text(source_file_name = '")
+									.append(destinationFile.getAbsolutePath().replace("\\", FILE_SEPARATOR))
+									.append("', target_folder = '")
+									.append(this.schemaFolder.getAbsolutePath().replace("\\", FILE_SEPARATOR)
+											+ FILE_SEPARATOR + indexClass + FILE_SEPARATOR + "extraction_files")
+									.append("', output_file_name = '").append(extractedFileName).append("')");
 							setVectorFolderPermissions();
 							Number rows = (Number) pyTranslator
 									.runDirectPyNoCancelTrace(extractTextFromDocScript.toString());
@@ -423,13 +413,12 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 						classLogger.info("Creating chunks from extracted text for '{}'", documentName);
 
 						StringBuilder splitTextCommand = new StringBuilder();
-						splitTextCommand.append("vector_database.split_text(csv_file_location = ")
-								.append(PyUtils.pyQuote(extractedFileName)).append(", chunk_unit = ")
-								.append(PyUtils.pyQuote(chunkUnit)).append(", chunk_size = ")
-								.append(chunkMaxTokenLength).append(", chunk_overlap = ")
+						splitTextCommand.append("vector_database.split_text(csv_file_location = '")
+								.append(extractedFileName).append("', chunk_unit = '").append(chunkUnit)
+								.append("', chunk_size = ").append(chunkMaxTokenLength).append(", chunk_overlap = ")
 								.append(tokenOverlapBetweenChunks).append(", chunking_strategy = ")
-								.append(chunkingStrategy).append(", chunking_method = ")
-								.append(PyUtils.pyQuote(chunkingMethod)).append(", cfg_tokenizer = cfg_tokenizer)");
+								.append(chunkingStrategy).append(", chunking_method = '").append(chunkingMethod)
+								.append("', cfg_tokenizer = cfg_tokenizer)");
 
 						pyTranslator.runScriptNoCancelTrace(splitTextCommand.toString());
 					}
@@ -505,39 +494,6 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 		}
 		return Utility.normalizePath(this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass + FILE_SEPARATOR
 				+ INDEXED_FOLDER_NAME);
-	}
-
-	// the stored copy of a listed document, or null unless it is an existing
-	// regular file directly inside the documents folder
-	public static File storedDocument(File documentsDir, String fileName) {
-		if (documentsDir == null || fileName == null || fileName.isEmpty() || ".".equals(fileName)
-				|| "..".equals(fileName) || fileName.indexOf('/') >= 0 || fileName.indexOf('\\') >= 0
-				|| fileName.indexOf('\0') >= 0) {
-			return null;
-		}
-		try {
-			Path realDir = documentsDir.toPath().toRealPath();
-			Path candidate = realDir.resolve(fileName);
-			// the real path rules out a link that leads out of the folder
-			if (!Files.isRegularFile(candidate) || !realDir.equals(candidate.toRealPath().getParent())) {
-				return null;
-			}
-			return new File(documentsDir, fileName);
-		} catch (IOException | InvalidPathException e) {
-			return null;
-		}
-	}
-
-	// the stored copy to delete with a removed document, or null (logged) when
-	// there is none to delete safely
-	protected static File storedDocumentToRemove(File documentsDir, String documentName) {
-		File file = storedDocument(documentsDir, documentName);
-		if (file == null) {
-			classLogger.warn(
-					"Not deleting a stored copy of '{}': it is missing or not a file directly in the documents folder",
-					documentName);
-		}
-		return file;
 	}
 
 	/**
@@ -618,13 +574,12 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 	}
 
 	/**
-	 * The error detail of a file that could not be embedded, or only partly.
-	 *
-	 * @param message what failed, shown to the user
-	 * @param e       the cause, null when there is none
-	 * @return the error detail for {@link FileEmbeddingStatus#error()}
+	 * 
+	 * @param message
+	 * @param e
+	 * @return
 	 */
-	protected Map<String, Object> buildEmbeddingError(String message, Exception e) {
+	private Map<String, Object> buildEmbeddingError(String message, Exception e) {
 		Map<String, Object> error = new HashMap<>();
 		error.put(Constants.ERROR_MESSAGE, message != null ? message : "Embedding failed");
 		if (e != null) {
@@ -900,8 +855,11 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 			// set the model props to false
 			// incase those values were incorrect
 			modelPropsLoaded = false;
-			classLogger.error("Started the python process for vector database {} but the start script failed",
+			classLogger.error("Failed to initialize python start commands for vector database: '{}'",
 					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
+			classLogger.warn(
+					"Able to start the python process for the vector database '{}' but the start script failed.",
+					SmssUtilities.getUniqueName(this.engineName, this.engineId));
 			this.cpw.shutdown(false);
 			throw e;
 		}
@@ -921,21 +879,18 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 	}
 
 	/**
-	 * Embeds one text with the database's embeddings model, as floats.
-	 *
-	 * @param content the text to embed
-	 * @param insight the insight the call is made from
-	 * @param purpose whether the text is stored in the database or searches it
-	 * @return the vector of the text
+	 * 
+	 * @param content
+	 * @param insight
+	 * @return
 	 */
-	protected Float[] getEmbeddingsFloat(String content, Insight insight, EmbeddingPurposeEnum purpose) {
+	protected Float[] getEmbeddingsFloat(String content, Insight insight) {
 		if (!modelPropsLoaded) {
 			verifyModelProps();
 		}
 		IModelEngine embeddingsEngine = Utility.getModel(this.embedderEngineId);
 		List<Double> embeddingsResponse = embeddingsEngine
-				.embeddings(Arrays.asList(new String[] { content }), getInsight(insight), purpose.toParameters())
-				.getResponse().get(0);
+				.embeddings(Arrays.asList(new String[] { content }), getInsight(insight), null).getResponse().get(0);
 		Float[] retFloat = new Float[embeddingsResponse.size()];
 		for (int vecIndex = 0; vecIndex < retFloat.length; vecIndex++) {
 			retFloat[vecIndex] = embeddingsResponse.get(vecIndex).floatValue();
@@ -945,21 +900,18 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 	}
 
 	/**
-	 * Embeds one text with the database's embeddings model, as doubles.
-	 *
-	 * @param content the text to embed
-	 * @param insight the insight the call is made from
-	 * @param purpose whether the text is stored in the database or searches it
-	 * @return the vector of the text
+	 * 
+	 * @param content
+	 * @param insight
+	 * @return
 	 */
-	protected List<Double> getEmbeddingsDouble(String content, Insight insight, EmbeddingPurposeEnum purpose) {
+	protected List<Double> getEmbeddingsDouble(String content, Insight insight) {
 		if (!modelPropsLoaded) {
 			verifyModelProps();
 		}
 		IModelEngine embeddingsEngine = Utility.getModel(this.embedderEngineId);
 		List<Double> embeddingsResponse = embeddingsEngine
-				.embeddings(Arrays.asList(new String[] { content }), getInsight(insight), purpose.toParameters())
-				.getResponse().get(0);
+				.embeddings(Arrays.asList(new String[] { content }), getInsight(insight), null).getResponse().get(0);
 		return embeddingsResponse;
 	}
 

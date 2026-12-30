@@ -28,8 +28,6 @@
 package prerna.auth.utils;
 
 import java.sql.Timestamp;
-import java.time.Duration;
-import java.time.OffsetDateTime;
 
 import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.ModelUsageLimitKey;
@@ -61,61 +59,30 @@ final class PermissionChangeValidation {
 	private String subjectId;
 	/** The person's login type, or the team's type, as stored */
 	private String subjectType;
-	/**
-	 * The level the subject has after the change, as an id: the one the change
-	 * gives, or the current one for a change that keeps it
-	 */
+	/** The level the change gives, as an id */
 	private Integer levelId;
 	/**
-	 * Whether the change leaves the level in the subject's rows as it is, so it
-	 * writes none
-	 */
-	private boolean keepsLevel;
-	/**
-	 * The highest level in the subject's rows now, as an id, or null for none. A
-	 * row that has ended counts, except when the change gives access or keeps the
-	 * end date there is, to which an ended row is no access.
+	 * The highest level in the subject's rows now, ended or not, as an id, or null
+	 * for none
 	 */
 	private Integer currentLevelId;
-	/**
-	 * The end date the change itself gives, or null when it gives none: the access
-	 * then never ends, or keeps the end date it has
-	 * ({@link #getEndDateAfterChange})
-	 */
-	private Timestamp givenEndDate;
-	/**
-	 * Whether the change leaves the end date in the subject's rows as it is, so it
-	 * writes none
-	 */
-	private boolean keepsEndDate;
-	/**
-	 * When the access in the subject's rows ends before the change, or null when it
-	 * never ends or there is none ({@link StoredAccess#endDate()})
-	 */
-	private OffsetDateTime currentEndDate;
+	/** When the access ends, or null for never */
+	private Timestamp endDate;
 	/**
 	 * Whether the person is picked from the Microsoft directory and needs an
 	 * account first
 	 */
 	private boolean needsDirectoryAccount;
 	/**
-	 * Whether the subject has rows that count as no access to the change: rows with
-	 * no level and, for some changes, rows that have ended
-	 * ({@link #getCurrentLevelId}). An add takes those rows away before it adds its
-	 * own.
+	 * Whether the person has a permission row with no level, which counts as no
+	 * access. An add fills that row in rather than adding a second one.
 	 */
-	private boolean hasRowsToReplace;
+	private boolean hasPreferenceRow;
 	/**
-	 * Whether the change gives access that has ended again: a new end date, or
-	 * none, for rows that no longer give access. {@link ExpiredAccessRemoval} can
-	 * remove those rows during the save, and the change then adds one.
-	 */
-	private boolean renewsEndedAccess;
-	/**
-	 * Whose usage limit the change writes or keeps: a grant on a model, its public
-	 * use or its total; null where there are no limits, such as on a project or an
-	 * engine that is not a model. On a removal from a model it is the grant whose
-	 * limit is deleted with it.
+	 * Where the change writes a usage limit: a person's or team's grant on a model,
+	 * its public use or its total; null when it writes none, such as on a project,
+	 * an engine that is not a model, or a change that keeps the limit. On a removal
+	 * from a model it is the grant whose limit is deleted with it.
 	 */
 	private ModelUsageLimitKey limitKey;
 	/**
@@ -128,10 +95,9 @@ final class PermissionChangeValidation {
 	 */
 	private ModelUsageLimit currentUsageLimit;
 	/**
-	 * Whether the change leaves the current usage limit as it is, so it needs no
-	 * permission to set one, and writes none unless the limit was removed with an
-	 * ended grant during the save. This is how an editor's change of level passes,
-	 * since only owners set usage limits.
+	 * Whether the change leaves the current usage limit as it is, so it writes no
+	 * limit and needs no permission to set one. This is how an editor's change of
+	 * level passes, since only owners set usage limits.
 	 */
 	private boolean keepsUsageLimit;
 	/** Why the change cannot be made, or null while it can */
@@ -203,14 +169,6 @@ final class PermissionChangeValidation {
 		this.levelId = levelId;
 	}
 
-	boolean keepsLevel() {
-		return keepsLevel;
-	}
-
-	void setKeepsLevel(boolean keepsLevel) {
-		this.keepsLevel = keepsLevel;
-	}
-
 	Integer getCurrentLevelId() {
 		return currentLevelId;
 	}
@@ -219,61 +177,12 @@ final class PermissionChangeValidation {
 		this.currentLevelId = currentLevelId;
 	}
 
-	Timestamp getGivenEndDate() {
-		return givenEndDate;
+	Timestamp getEndDate() {
+		return endDate;
 	}
 
-	void setGivenEndDate(Timestamp givenEndDate) {
-		this.givenEndDate = givenEndDate;
-	}
-
-	boolean keepsEndDate() {
-		return keepsEndDate;
-	}
-
-	void setKeepsEndDate(boolean keepsEndDate) {
-		this.keepsEndDate = keepsEndDate;
-	}
-
-	/**
-	 * When the subject's access ends before the change, whether or not the change
-	 * keeps it.
-	 *
-	 * @return the end date before the change, or null when the access never ends or
-	 *         there is none
-	 */
-	OffsetDateTime getCurrentEndDate() {
-		return currentEndDate;
-	}
-
-	void setCurrentEndDate(OffsetDateTime currentEndDate) {
-		this.currentEndDate = currentEndDate;
-	}
-
-	/**
-	 * When the subject's access ends once the change is saved: the end date the
-	 * change gives, or the current one for a change that keeps it.
-	 *
-	 * @return the end date after the change, or null when the access never ends
-	 */
-	OffsetDateTime getEndDateAfterChange() {
-		return keepsEndDate ? currentEndDate : AbstractSecurityUtils.toEndDateInUtc(givenEndDate);
-	}
-
-	/**
-	 * Whether the access ends at another time after the change than before it, one
-	 * of the two being never included.
-	 *
-	 * @return whether the change moves, sets or removes the end date
-	 */
-	boolean changesEndDate() {
-		OffsetDateTime after = getEndDateAfterChange();
-		if (currentEndDate == null || after == null) {
-			return currentEndDate != after;
-		}
-		// a database may keep an end date to the second, so one that is sent back as
-		// it was read is within a second of the stored one
-		return Duration.between(currentEndDate, after).abs().compareTo(Duration.ofSeconds(1)) >= 0;
+	void setEndDate(Timestamp endDate) {
+		this.endDate = endDate;
 	}
 
 	boolean needsDirectoryAccount() {
@@ -284,27 +193,19 @@ final class PermissionChangeValidation {
 		this.needsDirectoryAccount = needsDirectoryAccount;
 	}
 
-	boolean hasRowsToReplace() {
-		return hasRowsToReplace;
+	boolean hasPreferenceRow() {
+		return hasPreferenceRow;
 	}
 
-	void setHasRowsToReplace(boolean hasRowsToReplace) {
-		this.hasRowsToReplace = hasRowsToReplace;
-	}
-
-	boolean renewsEndedAccess() {
-		return renewsEndedAccess;
-	}
-
-	void setRenewsEndedAccess(boolean renewsEndedAccess) {
-		this.renewsEndedAccess = renewsEndedAccess;
+	void setHasPreferenceRow(boolean hasPreferenceRow) {
+		this.hasPreferenceRow = hasPreferenceRow;
 	}
 
 	/**
-	 * The key of the usage limit the change writes or keeps, or, on a removal from
-	 * a model, of the grant whose limit is deleted with it.
+	 * The key of the usage limit the change writes, or, on a removal from a model,
+	 * of the grant whose limit is deleted with it.
 	 *
-	 * @return whose usage limit it is, or null where there are no limits
+	 * @return where the change writes a usage limit, or null when it writes none
 	 */
 	ModelUsageLimitKey getLimitKey() {
 		return limitKey;
@@ -366,7 +267,7 @@ final class PermissionChangeValidation {
 	}
 
 	/**
-	 * Leaves the current usage limit as it is.
+	 * Leaves the current usage limit as it is, so the change writes none.
 	 *
 	 * @param current the current limit, or null
 	 */
@@ -376,8 +277,8 @@ final class PermissionChangeValidation {
 	}
 
 	/**
-	 * Whether the change keeps the current usage limit, so it needs no permission
-	 * to set one.
+	 * Whether the change keeps the current usage limit, so it writes no limit and
+	 * needs no permission to set one.
 	 *
 	 * @return whether the change leaves the current usage limit as it is
 	 */

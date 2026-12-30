@@ -290,22 +290,23 @@ public final class SandboxedJavaExecution {
 	}
 
 	/**
+	 * The chroot path this thread was given with
+	 * {@link #setSandboxRootForCurrentThread(String)}, so work handed to another
+	 * thread can be given the same one.
+	 *
+	 * @return the thread's chroot path, or null when the thread has none
+	 */
+	static String sandboxRootOfCurrentThread() {
+		return THREAD_SANDBOX_ROOT.get();
+	}
+
+	/**
 	 * Removes the thread-local sandbox root. Always call this in a {@code finally}
 	 * block after reactor code finishes to prevent the chroot path leaking to
 	 * subsequent work on the same thread.
 	 */
 	public static void clearSandboxRootForCurrentThread() {
 		THREAD_SANDBOX_ROOT.remove();
-	}
-
-	/**
-	 * The sandbox root set on the current thread, without the global fallback, so
-	 * work handed to another thread can open files in the same folder.
-	 *
-	 * @return the user's chroot folder, or null when none is set on this thread
-	 */
-	static String sandboxRootForCurrentThread() {
-		return THREAD_SANDBOX_ROOT.get();
 	}
 
 	/**

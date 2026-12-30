@@ -53,6 +53,7 @@ import com.google.gson.stream.JsonWriter;
 
 import prerna.algorithm.api.DataFrameTypeEnum;
 import prerna.algorithm.api.ITableDataFrame;
+import prerna.date.SemossDate;
 import prerna.ds.nativeframe.NativeFrame;
 import prerna.ds.py.PyUtils;
 import prerna.om.Insight;
@@ -92,11 +93,13 @@ import prerna.util.gson.FrameCacheHelper;
 import prerna.util.gson.InsightPanelAdapter;
 import prerna.util.gson.InsightSheetAdapter;
 import prerna.util.gson.NumberAdapter;
+import prerna.util.gson.SemossDateAdapter;
 
 public class InsightUtility {
 
 	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping()
-			.registerTypeAdapter(Double.class, new NumberAdapter()).create();
+			.registerTypeAdapter(Double.class, new NumberAdapter())
+			.registerTypeAdapter(SemossDate.class, new SemossDateAdapter()).create();
 
 	protected static final Logger classLogger = LogManager.getLogger(InsightUtility.class.getName());
 	public static final String PANEL_VIEW_VISUALIZATION = "visualization";
@@ -932,7 +935,7 @@ public class InsightUtility {
 		Map<String, InsightPanel> insightPanels = insight.getInsightPanels();
 		for (String key : insightPanels.keySet()) {
 			InsightPanel panel = insightPanels.get(key);
-			if (panel.getTempFilterModelFrame() == frame) {
+			if (panel.getTempFitlerModelFrame() == frame) {
 				panel.getTempFilterModelGrf().clear();
 			}
 		}

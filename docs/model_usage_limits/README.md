@@ -32,7 +32,7 @@ whichever source is billed.
 | 2 | Team Limit | a team's grant on a model | the model's owners |
 | 3 | App Limit or Engine Limit | the permission a model gives an app or another engine, for the calls the app's custom reactors or the engine's own code make for people whose only way to the model is that app or engine | the model's owners |
 | 4 | Public Use Limit | a public model, for people with no direct, team, app or engine limit | the model's owners |
-| 5 | User's General Limit | a person, across all models | admins |
+| 5 | User's Total Model Limit | a person, across all models | admins |
 | 6 | General Platform Limit | everyone, across all models | admins |
 
 A person in several teams with limits is billed to one team: Unlimited teams
@@ -40,13 +40,13 @@ first, then the team they got access through first. When that team has nothing
 left, calls move on to the next team.
 
 An App Limit is on a path only for a call the custom reactors of an app make,
-or an agent's run makes, and an Engine Limit only for a call another engine's
-own code makes, such as a guardrail asking its judge model or a vector database
-embedding, when the model gives that app, agent or engine a permission. It
-applies to a person whose only way to the model is the app, agent or engine: one with no grant of their own and none through
+and an Engine Limit only for a call another engine's own code makes, such as a
+guardrail asking its judge model or a vector database embedding, when the model
+gives that app or engine a permission. It applies to a person whose only way to
+the model is the app or engine: one with no grant of their own and none through
 a team. Like a Team Limit, it has a shared amount for the app or engine as a
 whole, an amount for each user, or both. See
-[engine access](../platform_services/engine_access.md#giving-an-app-an-agent-or-an-engine-a-permission).
+[engine access](../platform_services/engine_access.md#giving-an-app-or-an-engine-a-permission-on-an-engine).
 
 ## How a call is checked
 
@@ -97,7 +97,7 @@ The REST contract is in the Monolith
 | Storage | [SecurityModelUsageLimitUtils](../../src/prerna/auth/utils/SecurityModelUsageLimitUtils.java) |
 | Which limit applies | [ModelUsageLimitResolver](../../src/prerna/auth/utils/ModelUsageLimitResolver.java) |
 | Setting limits | [PermissionBatchUtils](../../src/prerna/auth/utils/PermissionBatchUtils.java), [SecurityAccessPermissionBatchUtils](../../src/prerna/auth/utils/SecurityAccessPermissionBatchUtils.java), [EffectivePermissionUtils](../../src/prerna/auth/utils/EffectivePermissionUtils.java) |
-| Enforcement | [ModelUsageGuard](../../src/prerna/engine/impl/model/usage/ModelUsageGuard.java), [ModelUsageEvaluation](../../src/prerna/engine/impl/model/usage/ModelUsageEvaluation.java), [AdmittedModelCall](../../src/prerna/engine/impl/model/usage/AdmittedModelCall.java), [ModelUsageRestrictionUtility](../../src/prerna/engine/impl/model/ModelUsageRestrictionUtility.java) |
+| Enforcement | [ModelUsageGuard](../../src/prerna/engine/impl/model/usage/ModelUsageGuard.java), [ModelUsageEvaluation](../../src/prerna/engine/impl/model/usage/ModelUsageEvaluation.java), [ModelUsageTicket](../../src/prerna/engine/impl/model/usage/ModelUsageTicket.java), [ModelUsageRestrictionUtility](../../src/prerna/engine/impl/model/ModelUsageRestrictionUtility.java) |
 | Counters and windows | [IModelUsageCounterStore](../../src/prerna/engine/impl/model/usage/IModelUsageCounterStore.java), [LocalModelUsageCounterStore](../../src/prerna/engine/impl/model/usage/LocalModelUsageCounterStore.java), [RedisModelUsageCounterStore](../../src/prerna/engine/impl/model/usage/RedisModelUsageCounterStore.java), [ModelUsageWindows](../../src/prerna/engine/impl/model/usage/ModelUsageWindows.java), [ModelUsageCounterScope](../../src/prerna/engine/impl/model/usage/ModelUsageCounterScope.java) |
 | Cost | [ModelUsageCost](../../src/prerna/engine/impl/model/usage/ModelUsageCost.java), [SecurityModelMetadataUtils](../../src/prerna/auth/utils/SecurityModelMetadataUtils.java) |
 | Python ceiling | [usage_ceiling.py](../../py/genai_client/usage_ceiling.py) |

@@ -52,7 +52,6 @@ import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 
 import javax.net.ssl.HostnameVerifier;
 
@@ -107,13 +106,10 @@ import com.google.gson.GsonBuilder;
 
 import prerna.auth.AccessToken;
 import prerna.io.connector.antivirus.VirusScannerUtils;
-import prerna.reactor.project.BuildAndPublishAppReactor;
 import prerna.util.Constants;
 import prerna.util.SandboxedClassLoading;
 import prerna.util.SandboxedJavaExecution;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
-import prerna.util.unoserver.Unoserver;
 
 public final class HttpHelperUtility {
 
@@ -128,7 +124,7 @@ public final class HttpHelperUtility {
 	 * The methods that hand out a client. A project's custom reactor uses the
 	 * request methods instead.
 	 */
-	private static final Set<String> CLIENT_BUILDERS = Set.of("getCustomClient", "getPlatformClient",
+	private static final Set<String> CLIENT_BUILDERS = Set.of("getCustomClient", "getSchedulerClient",
 			"getSystemClient");
 
 	/**
@@ -177,7 +173,7 @@ public final class HttpHelperUtility {
 	 */
 	public static CloseableHttpClient getCustomClient(CookieStore cookieStore, String keyStore, String keyStorePass,
 			String keyPass, Timeout timeout) {
-		return buildClient(cookieStore, keyStore, keyStorePass, keyPass, timeout, Set.of(), true);
+		return buildClient(cookieStore, keyStore, keyStorePass, keyPass, timeout, null, true);
 	}
 
 	/**
@@ -186,9 +182,9 @@ public final class HttpHelperUtility {
 	 * names or the JDK's own {@code cacerts}. Requests that carry a sign in, such
 	 * as an OAuth token exchange or the user information read with its token, use
 	 * it. Everything else matches
-	 * {@link #getCustomClient(CookieStore, String, String, String)}: the JVM's
-	 * proxy settings, and the whitelist and the blacklist on every request,
-	 * redirect and resolved address.
+	 * {@link #getCustomClient(CookieStore, String, String, String)}: the JVM's proxy
+	 * settings, and the whitelist and the blacklist on every request, redirect and
+	 * resolved address.
 	 *
 	 * @return configured {@link CloseableHttpClient}
 	 */
@@ -224,20 +220,15 @@ public final class HttpHelperUtility {
 	 */
 	public static CloseableHttpClient getSystemClient(CookieStore cookieStore, String keyStore, String keyStorePass,
 			String keyPass, Timeout timeout) {
-		return buildClient(cookieStore, keyStore, keyStorePass, keyPass, timeout, Set.of(), false);
+		return buildClient(cookieStore, keyStore, keyStorePass, keyPass, timeout, null, false);
 	}
 
 	/**
-	 * Builds the client the platform uses to call its own services: the endpoint
-	 * the scheduler runs jobs through, {@link Constants#SCHEDULER_ENDPOINT} in
-	 * RDF_Map; the document conversion service, {@link Unoserver#UNOSERVER} in
-	 * RDF_Map or the environment; and the service that builds a project's client
-	 * app, {@link BuildAndPublishAppReactor#NODE_SERVER_ENDPOINT} in RDF_Map.
-	 * Requests to the hosts those settings name do not go through the whitelist and
-	 * the blacklist, so a list that closes localhost or the internal network leaves
-	 * scheduled jobs, conversions and app builds running. A request to any other
-	 * host, such as a redirect, follows the lists. Everything else matches
-	 * {@link #getCustomClient(CookieStore, String, String, String)}.
+	 * Builds the client the scheduler uses to call the platform's own endpoint,
+	 * {@link Constants#SCHEDULER_ENDPOINT} in RDF_Map. Requests to that endpoint's
+	 * host do not go through the whitelist and the blacklist, so a list that closes
+	 * localhost leaves scheduled jobs running. A request to any other host, such as
+	 * a redirect, follows the lists.
 	 *
 	 * @param cookieStore  optional cookie store to attach to the client
 	 * @param keyStore     optional path to a keystore file that contains client
@@ -247,59 +238,26 @@ public final class HttpHelperUtility {
 	 *                     is used
 	 * @return configured {@link CloseableHttpClient}
 	 */
-	public static CloseableHttpClient getPlatformClient(CookieStore cookieStore, String keyStore, String keyStorePass,
+	public static CloseableHttpClient getSchedulerClient(CookieStore cookieStore, String keyStore, String keyStorePass,
 			String keyPass) {
-		return getPlatformClient(cookieStore, keyStore, keyStorePass, keyPass, Timeout.DISABLED);
+		return buildClient(cookieStore, keyStore, keyStorePass, keyPass, Timeout.DISABLED, schedulerHost(), true);
 	}
 
 	/**
-	 * Same as {@link #getPlatformClient(CookieStore, String, String, String)}, with
-	 * a limit on how long a request waits to connect and for each read of the
-	 * response.
+	 * The host of the scheduler endpoint set in RDF_Map.
 	 *
-	 * @param timeout the limit; {@link Timeout#DISABLED} waits for as long as the
-	 *                server stays silent
-	 * @return configured {@link CloseableHttpClient}
+	 * @return the host, or null when no endpoint is set or it has no host
 	 */
-	public static CloseableHttpClient getPlatformClient(CookieStore cookieStore, String keyStore, String keyStorePass,
-			String keyPass, Timeout timeout) {
-		return buildClient(cookieStore, keyStore, keyStorePass, keyPass, timeout, platformServiceHosts(), true);
-	}
-
-	/**
-	 * The hosts of the platform's own services, read from the URLs an admin set for
-	 * the scheduler endpoint, unoserver and the node builder.
-	 *
-	 * @return the hosts, matched without regard to case; empty when none is set
-	 */
-	private static Set<String> platformServiceHosts() {
-		Set<String> hosts = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-		addServiceHost(hosts, Constants.SCHEDULER_ENDPOINT, Utility.getDIHelperProperty(Constants.SCHEDULER_ENDPOINT));
-		addServiceHost(hosts, Unoserver.UNOSERVER, Unoserver.findConfiguredUrl());
-		addServiceHost(hosts, BuildAndPublishAppReactor.NODE_SERVER_ENDPOINT,
-				BuildAndPublishAppReactor.findConfiguredUrl());
-		return hosts;
-	}
-
-	/**
-	 * Adds the host of one service's URL to the platform's service hosts.
-	 *
-	 * @param hosts   the hosts to add to
-	 * @param setting the name of the setting that holds the URL, for the log
-	 * @param url     the URL the setting holds, or null
-	 */
-	private static void addServiceHost(Set<String> hosts, String setting, String url) {
-		String trimmed = ValueUtils.trimToNull(url);
-		if (trimmed == null) {
-			return;
+	private static String schedulerHost() {
+		String endpoint = Utility.getDIHelperProperty(Constants.SCHEDULER_ENDPOINT);
+		if (endpoint == null || endpoint.isBlank()) {
+			return null;
 		}
 		try {
-			String host = URI.create(trimmed).getHost();
-			if (host != null) {
-				hosts.add(host);
-			}
+			return URI.create(endpoint.trim()).getHost();
 		} catch (IllegalArgumentException e) {
-			classLogger.warn("{} is not a valid URL, so its host stays under the request lists", setting);
+			classLogger.warn("The scheduler endpoint is not a valid URL, so its host stays under the request lists");
+			return null;
 		}
 	}
 
@@ -310,19 +268,19 @@ public final class HttpHelperUtility {
 	 * certificate without checking host names, or checks both against the JVM's
 	 * truststore.
 	 *
-	 * @param cookieStore   optional cookie store to attach to the client
-	 * @param keyStore      optional path to a keystore file
-	 * @param keyStorePass  password for the keystore
-	 * @param keyPass       optional key password
-	 * @param timeout       how long a request waits to connect and for each read
-	 * @param platformHosts hosts of the platform's own services that the lists do
-	 *                      not apply to; empty for none
-	 * @param trustAll      true to trust every certificate without checking host
-	 *                      names; false to check both against the JVM's truststore
+	 * @param cookieStore  optional cookie store to attach to the client
+	 * @param keyStore     optional path to a keystore file
+	 * @param keyStorePass password for the keystore
+	 * @param keyPass      optional key password
+	 * @param timeout      how long a request waits to connect and for each read
+	 * @param platformHost a host of the platform's own that the lists do not apply
+	 *                     to, or null
+	 * @param trustAll     true to trust every certificate without checking host
+	 *                     names; false to check both against the JVM's truststore
 	 * @return configured {@link CloseableHttpClient}
 	 */
 	private static CloseableHttpClient buildClient(CookieStore cookieStore, String keyStore, String keyStorePass,
-			String keyPass, Timeout timeout, Set<String> platformHosts, boolean trustAll) {
+			String keyPass, Timeout timeout, String platformHost, boolean trustAll) {
 		Caller caller = caller();
 		boolean projectCaller = caller.isProjectCode();
 		if (projectCaller && CLIENT_BUILDERS.contains(caller.entered())) {
@@ -375,7 +333,7 @@ public final class HttpHelperUtility {
 
 		PoolingHttpClientConnectionManager connectionManager = PoolingHttpClientConnectionManagerBuilder.create()
 				.setTlsSocketStrategy(tlsStrategy)
-				.setDnsResolver(new RuleCheckingDnsResolver(projectCaller, platformHosts)).build();
+				.setDnsResolver(new RuleCheckingDnsResolver(projectCaller, platformHost)).build();
 
 		connectionManager.setDefaultConnectionConfig(ConnectionConfig.custom().setConnectTimeout(timeout).build());
 
@@ -386,9 +344,9 @@ public final class HttpHelperUtility {
 		builder.setConnectionManager(connectionManager);
 		builder.setDefaultRequestConfig(
 				RequestConfig.custom().setConnectionRequestTimeout(timeout).setResponseTimeout(timeout).build());
-		builder.addRequestInterceptorFirst(platformHosts.isEmpty() ? URL_RULES : (request, entity, context) -> {
+		builder.addRequestInterceptorFirst(platformHost == null ? URL_RULES : (request, entity, context) -> {
 			URIAuthority authority = request.getAuthority();
-			if (authority != null && !platformHosts.contains(authority.getHostName())) {
+			if (authority != null && !platformHost.equalsIgnoreCase(authority.getHostName())) {
 				UrlAccessRules.checkHost(authority.getHostName());
 			}
 		});
@@ -454,24 +412,24 @@ public final class HttpHelperUtility {
 	private static final class RuleCheckingDnsResolver implements DnsResolver {
 
 		private final boolean projectCaller;
-		private final Set<String> platformHosts;
+		private final String platformHost;
 
 		/**
 		 * A resolver for one client.
 		 *
 		 * @param projectCaller whether a project's custom reactor asked for the client
-		 * @param platformHosts hosts of the platform's own services that the address
-		 *                      rules do not apply to; empty for none
+		 * @param platformHost  a host of the platform's own that the address rules do
+		 *                      not apply to, or null
 		 */
-		RuleCheckingDnsResolver(boolean projectCaller, Set<String> platformHosts) {
+		RuleCheckingDnsResolver(boolean projectCaller, String platformHost) {
 			this.projectCaller = projectCaller;
-			this.platformHosts = platformHosts;
+			this.platformHost = platformHost;
 		}
 
 		@Override
 		public InetAddress[] resolve(String host) throws UnknownHostException {
 			InetAddress[] addresses = SystemDefaultDnsResolver.INSTANCE.resolve(host);
-			if (host == null || !this.platformHosts.contains(host)) {
+			if (this.platformHost == null || !this.platformHost.equalsIgnoreCase(host)) {
 				UrlAccessRules.checkAddresses(host, addresses, this.projectCaller);
 			}
 			return addresses;
@@ -541,9 +499,8 @@ public final class HttpHelperUtility {
 	/**
 	 * Executes an HTTP GET request with the client given and returns the response
 	 * body as UTF-8 text. {@link #getSystemClient()} checks the server's
-	 * certificate, and
-	 * {@link #getCustomClient(CookieStore, String, String, String)} trusts it. The
-	 * client is closed when the request is done.
+	 * certificate, and {@link #getCustomClient(CookieStore, String, String, String)}
+	 * trusts it. The client is closed when the request is done.
 	 *
 	 * @param httpClient the client to send the request with, which this closes
 	 * @param url        target URL
@@ -555,7 +512,7 @@ public final class HttpHelperUtility {
 	 */
 	public static String getRequest(CloseableHttpClient httpClient, String url, Map<String, String> headerMap) {
 		try (httpClient) {
-			HttpGet httpGet = new HttpGet(toUri(url));
+			HttpGet httpGet = new HttpGet(url);
 			if (headerMap != null && !headerMap.isEmpty()) {
 				for (String key : headerMap.keySet()) {
 					httpGet.addHeader(requireSafeHeaderValue(key), requireSafeHeaderValue(headerMap.get(key)));
@@ -575,7 +532,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute GET request to URL: {}", forMessage(url), e);
+			classLogger.error("Failed to execute GET request to URL: {}", url, e);
 			throw buildConnectionException("GET", url, e);
 		}
 	}
@@ -620,7 +577,7 @@ public final class HttpHelperUtility {
 			Map<String, String> headerMap) {
 		ClassicHttpResponse response = null;
 		try {
-			HttpGet httpGet = new HttpGet(toUri(url));
+			HttpGet httpGet = new HttpGet(url);
 			if (headerMap != null) {
 				for (Map.Entry<String, String> header : headerMap.entrySet()) {
 					httpGet.addHeader(requireSafeHeaderValue(header.getKey()),
@@ -634,7 +591,7 @@ public final class HttpHelperUtility {
 				throw buildHttpStatusException("GET", url, statusCode, readEntityAsStringOrEmpty(entity));
 			}
 			if (entity == null) {
-				throw new IllegalArgumentException("GET request to '" + forMessage(url) + "' returned no body.");
+				throw new IllegalArgumentException("GET request to '" + url + "' returned no body.");
 			}
 			ClassicHttpResponse openResponse = response;
 			return new BufferedReader(new InputStreamReader(entity.getContent(), StandardCharsets.UTF_8)) {
@@ -647,7 +604,7 @@ public final class HttpHelperUtility {
 			};
 		} catch (IOException e) {
 			closeAfterFailure(url, response, httpClient);
-			classLogger.error("Failed to execute GET request to URL: {}", forMessage(url), e);
+			classLogger.error("Failed to execute GET request to URL: {}", url, e);
 			throw buildConnectionException("GET", url, e);
 		} catch (RuntimeException e) {
 			closeAfterFailure(url, response, httpClient);
@@ -670,7 +627,7 @@ public final class HttpHelperUtility {
 			try {
 				resource.close();
 			} catch (Exception e) {
-				classLogger.warn("Failed to close the GET request to URL: {}", forMessage(url), e);
+				classLogger.warn("Failed to close the GET request to URL: {}", url, e);
 			}
 		}
 	}
@@ -725,27 +682,9 @@ public final class HttpHelperUtility {
 	 */
 	public static byte[] getRequestBytes(String url, Map<String, String> headerMap, String keyStore,
 			String keyStorePass, String keyPass) {
-		return getRequestBytes(url, headerMap, keyStore, keyStorePass, keyPass, Timeout.DISABLED);
-	}
-
-	/**
-	 * Same as {@link #getRequestBytes(String, Map, String, String, String)}, with a
-	 * limit on how long the request waits to connect and for each read of the
-	 * response.
-	 *
-	 * @param timeout the limit; {@link Timeout#DISABLED} waits for as long as the
-	 *                server stays silent
-	 * @return response payload as bytes, or {@code null} when the response has no
-	 *         entity
-	 * @throws IllegalArgumentException if the URL cannot be reached, the limit
-	 *                                  passes, or the endpoint returns a non-2xx
-	 *                                  status
-	 */
-	public static byte[] getRequestBytes(String url, Map<String, String> headerMap, String keyStore,
-			String keyStorePass, String keyPass, Timeout timeout) {
-		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
-				timeout)) {
-			HttpGet httpGet = new HttpGet(toUri(url));
+		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass,
+				keyPass)) {
+			HttpGet httpGet = new HttpGet(url);
 			if (headerMap != null && !headerMap.isEmpty()) {
 				for (String key : headerMap.keySet()) {
 					httpGet.addHeader(key, headerMap.get(key));
@@ -765,7 +704,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute GET request to URL: {}", forMessage(url), e);
+			classLogger.error("Failed to execute GET request to URL: {}", url, e);
 			throw buildConnectionException("GET", url, e);
 		}
 	}
@@ -794,69 +733,22 @@ public final class HttpHelperUtility {
 	 */
 	public static File getRequestFileDownload(String url, Map<String, String> headerMap, String keyStore,
 			String keyStorePass, String keyPass, String saveFilePath, String saveFileName) {
-		return getRequestFileDownload(url, headerMap, keyStore, keyStorePass, keyPass, saveFilePath, saveFileName,
-				Timeout.DISABLED);
-	}
-
-	/**
-	 * Same as
-	 * {@link #getRequestFileDownload(String, Map, String, String, String, String, String)},
-	 * with a limit on how long the request waits to connect and for each read of
-	 * the response.
-	 *
-	 * @param timeout the limit; {@link Timeout#DISABLED} waits for as long as the
-	 *                server stays silent
-	 * @return saved file reference
-	 * @throws IllegalArgumentException if the destination directory cannot be
-	 *                                  created, the URL cannot be reached, the
-	 *                                  limit passes, the URL does not include a
-	 *                                  file name when none is provided, or malware
-	 *                                  is detected
-	 */
-	public static File getRequestFileDownload(String url, Map<String, String> headerMap, String keyStore,
-			String keyStorePass, String keyPass, String saveFilePath, String saveFileName, Timeout timeout) {
-		return getRequestFileDownload(getCustomClient(null, keyStore, keyStorePass, keyPass, timeout), url, headerMap,
-				saveFilePath, saveFileName);
-	}
-
-	/**
-	 * Same as
-	 * {@link #getRequestFileDownload(String, Map, String, String, String, String, String)},
-	 * with the client given. {@link #getSystemClient()} checks the server's
-	 * certificate, and
-	 * {@link #getCustomClient(CookieStore, String, String, String)} trusts it. The
-	 * client is closed when the download is done. A download that breaks off leaves
-	 * no file behind.
-	 *
-	 * @param httpClient   the client to send the request with, which this closes
-	 * @param url          source URL
-	 * @param headerMap    optional request headers
-	 * @param saveFilePath destination directory path
-	 * @param saveFileName optional destination file name
-	 * @return saved file reference
-	 * @throws HttpStatusException      if the endpoint returns a non-2xx status
-	 * @throws IllegalArgumentException if the destination directory cannot be
-	 *                                  created, the URL cannot be reached, the URL
-	 *                                  does not include a file name when none is
-	 *                                  provided, or malware is detected
-	 */
-	public static File getRequestFileDownload(CloseableHttpClient httpClient, String url, Map<String, String> headerMap,
-			String saveFilePath, String saveFileName) {
-		try (httpClient) {
-			final String savePath = callerPath(saveFilePath);
-			String fileName = saveFileName;
-			if (fileName == null) {
-				// if not passed in, see if we can grab it from the URL
-				String[] pathSeparated = url.split("/");
-				fileName = pathSeparated[pathSeparated.length - 1];
-				if (fileName == null || fileName.trim().isEmpty()) {
-					throw new IllegalArgumentException("Cannot infer a file name from URL '" + forMessage(url)
-							+ "'. Provide saveFileName explicitly.");
-				}
+		final String savePath = callerPath(saveFilePath);
+		String fileName = saveFileName;
+		if (fileName == null) {
+			// if not passed in, see if we can grab it from the URL
+			String[] pathSeparated = url.split("/");
+			fileName = pathSeparated[pathSeparated.length - 1];
+			if (fileName == null || fileName.trim().isEmpty()) {
+				throw new IllegalArgumentException(
+						"Cannot infer a file name from URL '" + url + "'. Provide saveFileName explicitly.");
 			}
-			final String resolvedFileName = fileName;
+		}
+		final String resolvedFileName = fileName;
 
-			HttpGet httpGet = new HttpGet(toUri(url));
+		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass,
+				keyPass)) {
+			HttpGet httpGet = new HttpGet(url);
 			if (headerMap != null && !headerMap.isEmpty()) {
 				for (String key : headerMap.keySet()) {
 					httpGet.addHeader(key, headerMap.get(key));
@@ -878,16 +770,16 @@ public final class HttpHelperUtility {
 						if (!success) {
 							classLogger.warn("Unable to make the directory to save the file at location: {}",
 									Utility.cleanLogString(savePath));
-							throw new IllegalArgumentException("Unable to create download directory '" + savePath
-									+ "' for URL '" + forMessage(url) + "'.");
+							throw new IllegalArgumentException(
+									"Unable to create download directory '" + savePath + "' for URL '" + url + "'.");
 						}
 					}
 
 					String fileLocation = Utility.getUniqueFilePath(savePath, resolvedFileName);
 					File savedFile = new File(fileLocation);
 					if (entity == null) {
-						throw new IllegalArgumentException("GET request to '" + forMessage(url)
-								+ "' succeeded but returned no file content to save.");
+						throw new IllegalArgumentException(
+								"GET request to '" + url + "' succeeded but returned no file content to save.");
 					}
 
 					try (InputStream is = entity.getContent()) {
@@ -899,8 +791,7 @@ public final class HttpHelperUtility {
 											.getViruses(resolvedFileName, bais);
 									if (!viruses.isEmpty()) {
 										String error = "Virus scan blocked downloaded file '" + resolvedFileName
-												+ "' from URL '" + forMessage(url) + "': detected " + viruses.size()
-												+ " threat";
+												+ "' from URL '" + url + "': detected " + viruses.size() + " threat";
 										if (viruses.size() > 1) {
 											error = error + "s";
 										}
@@ -916,20 +807,17 @@ public final class HttpHelperUtility {
 							FileUtils.copyInputStreamToFile(is, savedFile);
 						}
 					} catch (IOException e) {
-						classLogger.error("Failed while reading or scanning downloaded file content from URL: {}",
-								forMessage(url), e);
-						// the file holds only part of the content; its unique name means it is this
-						// download's own
-						FileUtils.deleteQuietly(savedFile);
-						throw new IllegalArgumentException("Failed to read or save downloaded content from URL '"
-								+ forMessage(url) + "' to '" + savedFile.getAbsolutePath() + "'.", e);
+						classLogger.error("Failed while reading or scanning downloaded file content from URL: {}", url,
+								e);
+						throw new IllegalArgumentException("Failed to read or save downloaded content from URL '" + url
+								+ "' to '" + savedFile.getAbsolutePath() + "'.", e);
 					}
 
 					return savedFile;
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to download file from URL: {}", forMessage(url), e);
+			classLogger.error("Failed to download file from URL: {}", url, e);
 			throw buildConnectionException("GET (file download)", url, e);
 		}
 	}
@@ -951,28 +839,9 @@ public final class HttpHelperUtility {
 	 */
 	public static String postRequestUrlEncodedBody(String url, Map<String, String> headersMap,
 			Map<String, String> bodyMap, String keyStore, String keyStorePass, String keyPass) {
-		return postRequestUrlEncodedBody(url, headersMap, bodyMap, keyStore, keyStorePass, keyPass, Timeout.DISABLED);
-	}
-
-	/**
-	 * Same as
-	 * {@link #postRequestUrlEncodedBody(String, Map, Map, String, String, String)},
-	 * with a limit on how long the request waits to connect and for each read of
-	 * the response.
-	 *
-	 * @param timeout the limit; {@link Timeout#DISABLED} waits for as long as the
-	 *                server stays silent
-	 * @return response payload as a string, or {@code null} when the response has
-	 *         no entity
-	 * @throws IllegalArgumentException if the URL cannot be reached, the limit
-	 *                                  passes, or the endpoint returns a non-2xx
-	 *                                  status
-	 */
-	public static String postRequestUrlEncodedBody(String url, Map<String, String> headersMap,
-			Map<String, String> bodyMap, String keyStore, String keyStorePass, String keyPass, Timeout timeout) {
-		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
-				timeout)) {
-			HttpPost httpPost = new HttpPost(toUri(url));
+		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass,
+				keyPass)) {
+			HttpPost httpPost = new HttpPost(url);
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpPost.addHeader(key, headersMap.get(key));
@@ -998,7 +867,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute POST request to URL: {}", forMessage(url), e);
+			classLogger.error("Failed to execute POST request to URL: {}", url, e);
 			throw buildConnectionException("POST", url, e);
 		}
 	}
@@ -1067,7 +936,7 @@ public final class HttpHelperUtility {
 			ContentType contentType, String keyStore, String keyStorePass, String keyPass, Timeout timeout) {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpPost httpPost = new HttpPost(toUri(url));
+			HttpPost httpPost = new HttpPost(url);
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpPost.addHeader(requireSafeHeaderValue(key), requireSafeHeaderValue(headersMap.get(key)));
@@ -1089,7 +958,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute POST request to URL: {}", forMessage(url), e);
+			classLogger.error("Failed to execute POST request to URL: {}", url, e);
 			throw buildConnectionException("POST", url, e);
 		}
 	}
@@ -1111,50 +980,10 @@ public final class HttpHelperUtility {
 	 */
 	public static String postRequestBytesBody(String url, Map<String, String> headersMap, byte[] bodyBytes,
 			ContentType contentType, String keyStore, String keyStorePass, String keyPass) {
-		return postRequestBytesBody(url, headersMap, bodyBytes, contentType, keyStore, keyStorePass, keyPass,
-				Timeout.DISABLED);
-	}
+		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass,
+				keyPass)) {
 
-	/**
-	 * Same as
-	 * {@link #postRequestBytesBody(String, Map, byte[], ContentType, String, String, String)},
-	 * with a limit on how long the request waits to connect and for each read of
-	 * the response.
-	 *
-	 * @param timeout the limit; {@link Timeout#DISABLED} waits for as long as the
-	 *                server stays silent
-	 * @return response payload as a string, or {@code null} when the response has
-	 *         no entity
-	 * @throws IllegalArgumentException if the URL cannot be reached, the limit
-	 *                                  passes, or the endpoint returns a non-2xx
-	 *                                  status
-	 */
-	public static String postRequestBytesBody(String url, Map<String, String> headersMap, byte[] bodyBytes,
-			ContentType contentType, String keyStore, String keyStorePass, String keyPass, Timeout timeout) {
-		return postRequestBytesBody(getCustomClient(null, keyStore, keyStorePass, keyPass, timeout), url, headersMap,
-				bodyBytes, contentType);
-	}
-
-	/**
-	 * Executes an HTTP POST request with a byte-array payload with the client
-	 * given. {@link #getSystemClient()} checks the server's certificate, and
-	 * {@link #getCustomClient(CookieStore, String, String, String)} trusts it. The
-	 * client is closed when the request is done.
-	 *
-	 * @param httpClient  the client to send the request with, which this closes
-	 * @param url         target URL
-	 * @param headersMap  optional request headers
-	 * @param bodyBytes   request payload; ignored when {@code null} or empty
-	 * @param contentType content type used for the request entity
-	 * @return response payload as a string, or {@code null} when the response has
-	 *         no entity
-	 * @throws HttpStatusException      if the endpoint returns a non-2xx status
-	 * @throws IllegalArgumentException if the URL cannot be reached
-	 */
-	public static String postRequestBytesBody(CloseableHttpClient httpClient, String url,
-			Map<String, String> headersMap, byte[] bodyBytes, ContentType contentType) {
-		try (httpClient) {
-			HttpPost httpPost = new HttpPost(toUri(url));
+			HttpPost httpPost = new HttpPost(url);
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (Map.Entry<String, String> entry : headersMap.entrySet()) {
 					httpPost.addHeader(entry.getKey(), entry.getValue());
@@ -1177,7 +1006,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute POST request with byte[] payload to URL: {}", forMessage(url), e);
+			classLogger.error("Failed to execute POST request with byte[] payload to URL: {}", url, e);
 			throw buildConnectionException("POST", url, e);
 		}
 	}
@@ -1199,29 +1028,9 @@ public final class HttpHelperUtility {
 	 */
 	public static String putRequestStringBody(String url, Map<String, String> headersMap, String body,
 			ContentType contentType, String keyStore, String keyStorePass, String keyPass) {
-		return putRequestStringBody(url, headersMap, body, contentType, keyStore, keyStorePass, keyPass,
-				Timeout.DISABLED);
-	}
-
-	/**
-	 * Same as
-	 * {@link #putRequestStringBody(String, Map, String, ContentType, String, String, String)},
-	 * with a limit on how long the request waits to connect and for each read of
-	 * the response.
-	 *
-	 * @param timeout the limit; {@link Timeout#DISABLED} waits for as long as the
-	 *                server stays silent
-	 * @return response payload as a string, or {@code null} when the response has
-	 *         no entity
-	 * @throws IllegalArgumentException if the URL cannot be reached, the limit
-	 *                                  passes, or the endpoint returns a non-2xx
-	 *                                  status
-	 */
-	public static String putRequestStringBody(String url, Map<String, String> headersMap, String body,
-			ContentType contentType, String keyStore, String keyStorePass, String keyPass, Timeout timeout) {
-		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
-				timeout)) {
-			HttpPut httpPut = new HttpPut(toUri(url));
+		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass,
+				keyPass)) {
+			HttpPut httpPut = new HttpPut(url);
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpPut.addHeader(key, headersMap.get(key));
@@ -1243,7 +1052,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute PUT request to URL: {}", forMessage(url), e);
+			classLogger.error("Failed to execute PUT request to URL: {}", url, e);
 			throw buildConnectionException("PUT", url, e);
 		}
 	}
@@ -1265,30 +1074,10 @@ public final class HttpHelperUtility {
 	 */
 	public static String putRequestBytesBody(String url, Map<String, String> headersMap, byte[] bodyBytes,
 			ContentType contentType, String keyStore, String keyStorePass, String keyPass) {
-		return putRequestBytesBody(url, headersMap, bodyBytes, contentType, keyStore, keyStorePass, keyPass,
-				Timeout.DISABLED);
-	}
+		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass,
+				keyPass)) {
 
-	/**
-	 * Same as
-	 * {@link #putRequestBytesBody(String, Map, byte[], ContentType, String, String, String)},
-	 * with a limit on how long the request waits to connect and for each read of
-	 * the response.
-	 *
-	 * @param timeout the limit; {@link Timeout#DISABLED} waits for as long as the
-	 *                server stays silent
-	 * @return response payload as a string, or {@code null} when the response has
-	 *         no entity
-	 * @throws IllegalArgumentException if the URL cannot be reached, the limit
-	 *                                  passes, or the endpoint returns a non-2xx
-	 *                                  status
-	 */
-	public static String putRequestBytesBody(String url, Map<String, String> headersMap, byte[] bodyBytes,
-			ContentType contentType, String keyStore, String keyStorePass, String keyPass, Timeout timeout) {
-		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
-				timeout)) {
-
-			HttpPut httpPut = new HttpPut(toUri(url));
+			HttpPut httpPut = new HttpPut(url);
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (Map.Entry<String, String> entry : headersMap.entrySet()) {
 					httpPut.addHeader(entry.getKey(), entry.getValue());
@@ -1311,7 +1100,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute PUT request with byte[] payload to URL: {}", forMessage(url), e);
+			classLogger.error("Failed to execute PUT request with byte[] payload to URL: {}", url, e);
 			throw buildConnectionException("PUT", url, e);
 		}
 	}
@@ -1333,28 +1122,9 @@ public final class HttpHelperUtility {
 	 */
 	public static String putRequestUrlEncodedBody(String url, Map<String, String> headersMap,
 			Map<String, String> bodyMap, String keyStore, String keyStorePass, String keyPass) {
-		return putRequestUrlEncodedBody(url, headersMap, bodyMap, keyStore, keyStorePass, keyPass, Timeout.DISABLED);
-	}
-
-	/**
-	 * Same as
-	 * {@link #putRequestUrlEncodedBody(String, Map, Map, String, String, String)},
-	 * with a limit on how long the request waits to connect and for each read of
-	 * the response.
-	 *
-	 * @param timeout the limit; {@link Timeout#DISABLED} waits for as long as the
-	 *                server stays silent
-	 * @return response payload as a string, or {@code null} when the response has
-	 *         no entity
-	 * @throws IllegalArgumentException if the URL cannot be reached, the limit
-	 *                                  passes, or the endpoint returns a non-2xx
-	 *                                  status
-	 */
-	public static String putRequestUrlEncodedBody(String url, Map<String, String> headersMap,
-			Map<String, String> bodyMap, String keyStore, String keyStorePass, String keyPass, Timeout timeout) {
-		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
-				timeout)) {
-			HttpPut httpPost = new HttpPut(toUri(url));
+		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass,
+				keyPass)) {
+			HttpPut httpPost = new HttpPut(url);
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpPost.addHeader(key, headersMap.get(key));
@@ -1380,7 +1150,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute PUT request to URL: {}", forMessage(url), e);
+			classLogger.error("Failed to execute PUT request to URL: {}", url, e);
 			throw buildConnectionException("PUT", url, e);
 		}
 	}
@@ -1402,29 +1172,9 @@ public final class HttpHelperUtility {
 	 */
 	public static String patchRequestStringBody(String url, Map<String, String> headersMap, String body,
 			ContentType contentType, String keyStore, String keyStorePass, String keyPass) {
-		return patchRequestStringBody(url, headersMap, body, contentType, keyStore, keyStorePass, keyPass,
-				Timeout.DISABLED);
-	}
-
-	/**
-	 * Same as
-	 * {@link #patchRequestStringBody(String, Map, String, ContentType, String, String, String)},
-	 * with a limit on how long the request waits to connect and for each read of
-	 * the response.
-	 *
-	 * @param timeout the limit; {@link Timeout#DISABLED} waits for as long as the
-	 *                server stays silent
-	 * @return response payload as a string, or {@code null} when the response has
-	 *         no entity
-	 * @throws IllegalArgumentException if the URL cannot be reached, the limit
-	 *                                  passes, or the endpoint returns a non-2xx
-	 *                                  status
-	 */
-	public static String patchRequestStringBody(String url, Map<String, String> headersMap, String body,
-			ContentType contentType, String keyStore, String keyStorePass, String keyPass, Timeout timeout) {
-		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
-				timeout)) {
-			HttpPatch httpPatch = new HttpPatch(toUri(url));
+		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass,
+				keyPass)) {
+			HttpPatch httpPatch = new HttpPatch(url);
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpPatch.addHeader(key, headersMap.get(key));
@@ -1446,7 +1196,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute PATCH request to URL: {}", forMessage(url), e);
+			classLogger.error("Failed to execute PATCH request to URL: {}", url, e);
 			throw buildConnectionException("PATCH", url, e);
 		}
 	}
@@ -1465,26 +1215,9 @@ public final class HttpHelperUtility {
 	 */
 	public static String headRequest(String url, Map<String, String> headersMap, String keyStore, String keyStorePass,
 			String keyPass) {
-		return headRequest(url, headersMap, keyStore, keyStorePass, keyPass, Timeout.DISABLED);
-	}
-
-	/**
-	 * Same as {@link #headRequest(String, Map, String, String, String)}, with a
-	 * limit on how long the request waits to connect and for each read of the
-	 * response.
-	 *
-	 * @param timeout the limit; {@link Timeout#DISABLED} waits for as long as the
-	 *                server stays silent
-	 * @return JSON array of header name/value maps
-	 * @throws IllegalArgumentException if the URL cannot be reached, the limit
-	 *                                  passes, or the endpoint returns a non-2xx
-	 *                                  status
-	 */
-	public static String headRequest(String url, Map<String, String> headersMap, String keyStore, String keyStorePass,
-			String keyPass, Timeout timeout) {
-		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
-				timeout)) {
-			HttpHead httpHead = new HttpHead(toUri(url));
+		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass,
+				keyPass)) {
+			HttpHead httpHead = new HttpHead(url);
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpHead.addHeader(key, headersMap.get(key));
@@ -1510,7 +1243,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute HEAD request to URL: {}", forMessage(url), e);
+			classLogger.error("Failed to execute HEAD request to URL: {}", url, e);
 			throw buildConnectionException("HEAD", url, e);
 		}
 	}
@@ -1528,25 +1261,9 @@ public final class HttpHelperUtility {
 	 */
 	public static int headRequestStatus(String url, Map<String, String> headersMap, String keyStore,
 			String keyStorePass, String keyPass) {
-		return headRequestStatus(url, headersMap, keyStore, keyStorePass, keyPass, Timeout.DISABLED);
-	}
-
-	/**
-	 * Same as {@link #headRequestStatus(String, Map, String, String, String)}, with
-	 * a limit on how long the request waits to connect and for each read of the
-	 * response.
-	 *
-	 * @param timeout the limit; {@link Timeout#DISABLED} waits for as long as the
-	 *                server stays silent
-	 * @return HTTP status code from the response
-	 * @throws IllegalArgumentException if the URL cannot be reached or the limit
-	 *                                  passes
-	 */
-	public static int headRequestStatus(String url, Map<String, String> headersMap, String keyStore,
-			String keyStorePass, String keyPass, Timeout timeout) {
-		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
-				timeout)) {
-			HttpHead httpHead = new HttpHead(toUri(url));
+		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass,
+				keyPass)) {
+			HttpHead httpHead = new HttpHead(url);
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpHead.addHeader(key, headersMap.get(key));
@@ -1559,7 +1276,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute HEAD request while fetching status for URL: {}", forMessage(url), e);
+			classLogger.error("Failed to execute HEAD request while fetching status for URL: {}", url, e);
 			throw buildConnectionException("HEAD", url, e);
 		}
 	}
@@ -1579,28 +1296,9 @@ public final class HttpHelperUtility {
 	 */
 	public static String deleteRequestStringBody(String url, Map<String, String> headersMap, String keyStore,
 			String keyStorePass, String keyPass) {
-		return deleteRequestStringBody(url, headersMap, keyStore, keyStorePass, keyPass, Timeout.DISABLED);
-	}
-
-	/**
-	 * Same as
-	 * {@link #deleteRequestStringBody(String, Map, String, String, String)}, with a
-	 * limit on how long the request waits to connect and for each read of the
-	 * response.
-	 *
-	 * @param timeout the limit; {@link Timeout#DISABLED} waits for as long as the
-	 *                server stays silent
-	 * @return response payload as a string, or {@code null} when the response has
-	 *         no entity
-	 * @throws IllegalArgumentException if the URL cannot be reached, the limit
-	 *                                  passes, or the endpoint returns a non-2xx
-	 *                                  status
-	 */
-	public static String deleteRequestStringBody(String url, Map<String, String> headersMap, String keyStore,
-			String keyStorePass, String keyPass, Timeout timeout) {
-		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
-				timeout)) {
-			HttpDelete httpHead = new HttpDelete(toUri(url));
+		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass,
+				keyPass)) {
+			HttpDelete httpHead = new HttpDelete(url);
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpHead.addHeader(key, headersMap.get(key));
@@ -1619,7 +1317,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute DELETE request to URL: {}", forMessage(url), e);
+			classLogger.error("Failed to execute DELETE request to URL: {}", url, e);
 			throw buildConnectionException("DELETE", url, e);
 		}
 	}
@@ -1664,27 +1362,13 @@ public final class HttpHelperUtility {
 	 */
 	public static AccessToken getAccessToken(String url, Map<String, String> params, Map<String, String> headers,
 			boolean json, boolean extract) {
-		return getAccessToken(url, params, headers, json, extract, Timeout.DISABLED);
-	}
-
-	/**
-	 * Same as {@link #getAccessToken(String, Map, Map, boolean, boolean)}, with a
-	 * limit on how long the request waits to connect and for each read of the
-	 * response. A request that passes the limit returns {@code null}.
-	 *
-	 * @param timeout the limit; {@link Timeout#DISABLED} waits for as long as the
-	 *                server stays silent
-	 * @return parsed {@link AccessToken}, or {@code null}
-	 */
-	public static AccessToken getAccessToken(String url, Map<String, String> params, Map<String, String> headers,
-			boolean json, boolean extract, Timeout timeout) {
 		AccessToken tok = null;
 		CloseableHttpClient httpclient = null;
 		String result = null;
 		try {
-			httpclient = getSystemClient(null, null, null, null, timeout);
+			httpclient = getSystemClient();
 			// this is a post
-			HttpPost httppost = new HttpPost(toUri(url));
+			HttpPost httppost = new HttpPost(url);
 			if (headers != null) {
 				headers.forEach(httppost::addHeader);
 			}
@@ -1699,8 +1383,7 @@ public final class HttpHelperUtility {
 				@Override
 				public AccessToken handleResponse(ClassicHttpResponse response) throws IOException {
 					int status = response.getCode();
-					classLogger.info("Request for access token at {} returned status code = {}", forMessage(url),
-							status);
+					classLogger.info("Request for access token at {} returned status code = {}", url, status);
 
 					HttpEntity entity = response.getEntity();
 					if (entity != null) {
@@ -1710,7 +1393,7 @@ public final class HttpHelperUtility {
 					} else {
 						resultHolder[0] = null;
 					}
-					classLogger.debug("Request response = {}", () -> Utility.cleanLogString(resultHolder[0]));
+					classLogger.debug("Request response = {}", Utility.cleanLogString(resultHolder[0]));
 
 					if (status == 200 && extract) {
 						if (json) {
@@ -1723,19 +1406,19 @@ public final class HttpHelperUtility {
 			});
 			result = resultHolder[0];
 		} catch (UnsupportedEncodingException e) {
-			classLogger.error("Unsupported encoding while processing token response from URL: {}", forMessage(url), e);
+			classLogger.error("Unsupported encoding while processing token response from URL: {}", url, e);
 		} catch (ClientProtocolException e) {
-			classLogger.error("HTTP protocol error while requesting token from URL: {}", forMessage(url), e);
+			classLogger.error("HTTP protocol error while requesting token from URL: {}", url, e);
 		} catch (UnsupportedOperationException e) {
-			classLogger.error("Unsupported operation while requesting token from URL: {}", forMessage(url), e);
+			classLogger.error("Unsupported operation while requesting token from URL: {}", url, e);
 		} catch (IOException e) {
-			classLogger.error("I/O error while requesting token from URL: {}", forMessage(url), e);
+			classLogger.error("I/O error while requesting token from URL: {}", url, e);
 		} finally {
 			if (httpclient != null) {
 				try {
 					httpclient.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close HTTP client after token request to URL: {}", forMessage(url), e);
+					classLogger.error("Failed to close HTTP client after token request to URL: {}", url, e);
 				}
 			}
 		}
@@ -1762,29 +1445,14 @@ public final class HttpHelperUtility {
 	 *         parsing succeeds; otherwise {@code null}
 	 */
 	public static AccessToken getIdToken(String url, Map<String, String> params, boolean json, boolean extract) {
-		return getIdToken(url, params, json, extract, Timeout.DISABLED);
-	}
-
-	/**
-	 * Same as {@link #getIdToken(String, Map, boolean, boolean)}, with a limit on
-	 * how long the request waits to connect and for each read of the response. A
-	 * request that passes the limit returns {@code null}.
-	 *
-	 * @param timeout the limit; {@link Timeout#DISABLED} waits for as long as the
-	 *                server stays silent
-	 * @return parsed {@link AccessToken} when {@code extract} is {@code true} and
-	 *         parsing succeeds; otherwise {@code null}
-	 */
-	public static AccessToken getIdToken(String url, Map<String, String> params, boolean json, boolean extract,
-			Timeout timeout) {
 		// still using accessToken object
 		AccessToken tok = null;
 		CloseableHttpClient httpclient = null;
 		String result = null;
 		try {
-			httpclient = getSystemClient(null, null, null, null, timeout);
+			httpclient = getSystemClient();
 			// this is a post
-			HttpPost httppost = new HttpPost(toUri(url));
+			HttpPost httppost = new HttpPost(url);
 			// loop through all keys and add as basic name value pair
 			List<NameValuePair> paramList = new ArrayList<NameValuePair>();
 			params.keySet().stream().forEach(param -> paramList.add(new BasicNameValuePair(param, params.get(param))));
@@ -1796,8 +1464,7 @@ public final class HttpHelperUtility {
 				@Override
 				public AccessToken handleResponse(ClassicHttpResponse response) throws IOException {
 					int status = response.getCode();
-					classLogger.info("Request for access token at {} returned status code = {}", forMessage(url),
-							status);
+					classLogger.info("Request for access token at {} returned status code = {}", url, status);
 
 					HttpEntity entity = response.getEntity();
 					if (entity != null) {
@@ -1807,7 +1474,7 @@ public final class HttpHelperUtility {
 					} else {
 						resultHolder[0] = null;
 					}
-					classLogger.debug("Request response = {}", () -> Utility.cleanLogString(resultHolder[0]));
+					classLogger.debug("Request response = {}", Utility.cleanLogString(resultHolder[0]));
 
 					if (status == 200 && extract) {
 						if (json) {
@@ -1820,14 +1487,13 @@ public final class HttpHelperUtility {
 			});
 			result = resultHolder[0];
 		} catch (Exception e) {
-			classLogger.error("Failed to request or parse ID token from URL: {}", forMessage(url), e);
+			classLogger.error("Failed to request or parse ID token from URL: {}", url, e);
 		} finally {
 			if (httpclient != null) {
 				try {
 					httpclient.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close HTTP client after ID token request to URL: {}", forMessage(url),
-							e);
+					classLogger.error("Failed to close HTTP client after ID token request to URL: {}", url, e);
 				}
 			}
 		}
@@ -1869,8 +1535,8 @@ public final class HttpHelperUtility {
 	 * @param input       response body in key-value pair format
 	 * @param nameOfToken token key to read (for example {@code access_token} or
 	 *                    {@code id_token})
-	 * @return populated {@link AccessToken} including the refresh token when the
-	 *         response carries one
+	 * @return populated {@link AccessToken} including optional refresh-token
+	 *         metadata
 	 */
 	public static AccessToken getAccessToken(String input, String nameOfToken) {
 		String accessToken = null;
@@ -1888,10 +1554,10 @@ public final class HttpHelperUtility {
 		tok.setAccess_token(accessToken);
 		if (refreshToken != null && !refreshToken.isEmpty()) {
 			try {
-				tok.setRefresh_token(URLDecoder.decode(refreshToken, StandardCharsets.UTF_8.toString()));
+				tok.addMetaValue("refresh_token", URLDecoder.decode(refreshToken, StandardCharsets.UTF_8.toString()));
 			} catch (UnsupportedEncodingException e) {
 				classLogger.error("Failed to decode refresh token value while parsing token response", e);
-				tok.setRefresh_token(refreshToken);
+				tok.addMetaValue("refresh_token", refreshToken);
 			}
 		}
 		tok.init();
@@ -1939,7 +1605,7 @@ public final class HttpHelperUtility {
 			if (refreshTokenNode != null && !refreshTokenNode.isNull()) {
 				String refreshToken = refreshTokenNode.asText();
 				if (refreshToken != null && !refreshToken.isEmpty()) {
-					tok.setRefresh_token(refreshToken);
+					tok.addMetaValue("refresh_token", refreshToken);
 				}
 			}
 			tok.init();
@@ -1983,7 +1649,7 @@ public final class HttpHelperUtility {
 			if (refreshTokenNode != null && !refreshTokenNode.isNull()) {
 				String refreshToken = refreshTokenNode.asText();
 				if (refreshToken != null && !refreshToken.isEmpty()) {
-					tok.setRefresh_token(refreshToken);
+					tok.addMetaValue("refresh_token", refreshToken);
 				}
 			}
 			tok.init();
@@ -2014,23 +1680,10 @@ public final class HttpHelperUtility {
 	 * @return response body, or {@code null} when the request fails
 	 */
 	public static String makePostCall(String url, String accessToken, Object input, boolean json) {
-		return makePostCall(url, accessToken, input, json, Timeout.DISABLED);
-	}
-
-	/**
-	 * Same as {@link #makePostCall(String, String, Object, boolean)}, with a limit
-	 * on how long the request waits to connect and for each read of the response.
-	 *
-	 * @param timeout the limit; {@link Timeout#DISABLED} waits for as long as the
-	 *                server stays silent
-	 * @return response body, or {@code null} when the request fails or passes the
-	 *         limit
-	 */
-	public static String makePostCall(String url, String accessToken, Object input, boolean json, Timeout timeout) {
 		CloseableHttpClient httpclient = null;
 		try {
-			httpclient = getSystemClient(null, null, null, null, timeout);
-			HttpPost httppost = new HttpPost(toUri(url));
+			httpclient = getSystemClient();
+			HttpPost httppost = new HttpPost(url);
 			httppost.addHeader("Authorization", "Bearer " + accessToken);
 			httppost.addHeader("Content-Type", "application/json; charset=utf-8");
 			List<NameValuePair> paramList = new ArrayList<NameValuePair>();
@@ -2068,13 +1721,13 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (Exception ex) {
-			classLogger.error("Failed to execute POST request to URL: {}", forMessage(url), ex);
+			classLogger.error("Failed to execute POST request to URL: {}", url, ex);
 		} finally {
 			if (httpclient != null) {
 				try {
 					httpclient.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close HTTP client after POST request to URL: {}", forMessage(url), e);
+					classLogger.error("Failed to close HTTP client after POST request to URL: {}", url, e);
 				}
 			}
 		}
@@ -2093,25 +1746,10 @@ public final class HttpHelperUtility {
 	 * @return response body, or {@code null} when the request fails
 	 */
 	public static String makeBinaryFilePutCall(String url, String accessToken, String fileName, String localPath) {
-		return makeBinaryFilePutCall(url, accessToken, fileName, localPath, Timeout.DISABLED);
-	}
-
-	/**
-	 * Same as {@link #makeBinaryFilePutCall(String, String, String, String)}, with
-	 * a limit on how long the request waits to connect and for each read of the
-	 * response.
-	 *
-	 * @param timeout the limit; {@link Timeout#DISABLED} waits for as long as the
-	 *                server stays silent
-	 * @return response body, or {@code null} when the request fails or passes the
-	 *         limit
-	 */
-	public static String makeBinaryFilePutCall(String url, String accessToken, String fileName, String localPath,
-			Timeout timeout) {
 		CloseableHttpClient httpclient = null;
 		try {
-			httpclient = getSystemClient(null, null, null, null, timeout);
-			HttpPut httpput = new HttpPut(toUri(url));
+			httpclient = getSystemClient();
+			HttpPut httpput = new HttpPut(url);
 			httpput.addHeader("Authorization", "Bearer " + accessToken);
 			httpput.addHeader("Content-Type", "application/json; charset=utf-8");
 			File fileupload = new File(callerPath(localPath));
@@ -2136,14 +1774,13 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (Exception ex) {
-			classLogger.error("Failed to upload file via PUT request to URL: {}", forMessage(url), ex);
+			classLogger.error("Failed to upload file via PUT request to URL: {}", url, ex);
 		} finally {
 			if (httpclient != null) {
 				try {
 					httpclient.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close HTTP client after PUT file upload to URL: {}", forMessage(url),
-							e);
+					classLogger.error("Failed to close HTTP client after PUT file upload to URL: {}", url, e);
 				}
 			}
 		}
@@ -2162,25 +1799,10 @@ public final class HttpHelperUtility {
 	 * @return response body, or {@code null} when the request fails
 	 */
 	public static String makeBinaryFilePostCall(String url, String accessToken, String filename, String filepath) {
-		return makeBinaryFilePostCall(url, accessToken, filename, filepath, Timeout.DISABLED);
-	}
-
-	/**
-	 * Same as {@link #makeBinaryFilePostCall(String, String, String, String)}, with
-	 * a limit on how long the request waits to connect and for each read of the
-	 * response.
-	 *
-	 * @param timeout the limit; {@link Timeout#DISABLED} waits for as long as the
-	 *                server stays silent
-	 * @return response body, or {@code null} when the request fails or passes the
-	 *         limit
-	 */
-	public static String makeBinaryFilePostCall(String url, String accessToken, String filename, String filepath,
-			Timeout timeout) {
 		CloseableHttpClient httpclient = null;
 		try {
-			httpclient = getSystemClient(null, null, null, null, timeout);
-			HttpPost httppost = new HttpPost(toUri(url));
+			httpclient = getSystemClient();
+			HttpPost httppost = new HttpPost(url);
 			httppost.addHeader("Authorization", "Bearer " + accessToken);
 			httppost.addHeader("Content-Type", "application/octet-stream");
 			httppost.addHeader("Dropbox-API-Arg",
@@ -2207,14 +1829,13 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (Exception ex) {
-			classLogger.error("Failed to upload file via POST request to URL: {}", forMessage(url), ex);
+			classLogger.error("Failed to upload file via POST request to URL: {}", url, ex);
 		} finally {
 			if (httpclient != null) {
 				try {
 					httpclient.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close HTTP client after POST file upload to URL: {}", forMessage(url),
-							e);
+					classLogger.error("Failed to close HTTP client after POST file upload to URL: {}", url, e);
 				}
 			}
 		}
@@ -2230,24 +1851,10 @@ public final class HttpHelperUtility {
 	 * @return response body, or {@code null} when the request fails
 	 */
 	public static String makeBinaryFilePatchCall(String url, String accessToken, String filepath) {
-		return makeBinaryFilePatchCall(url, accessToken, filepath, Timeout.DISABLED);
-	}
-
-	/**
-	 * Same as {@link #makeBinaryFilePatchCall(String, String, String)}, with a
-	 * limit on how long the request waits to connect and for each read of the
-	 * response.
-	 *
-	 * @param timeout the limit; {@link Timeout#DISABLED} waits for as long as the
-	 *                server stays silent
-	 * @return response body, or {@code null} when the request fails or passes the
-	 *         limit
-	 */
-	public static String makeBinaryFilePatchCall(String url, String accessToken, String filepath, Timeout timeout) {
 		CloseableHttpClient httpclient = null;
 		try {
-			httpclient = getSystemClient(null, null, null, null, timeout);
-			HttpPatch httppatch = new HttpPatch(toUri(url));
+			httpclient = getSystemClient();
+			HttpPatch httppatch = new HttpPatch(url);
 			httppatch.addHeader("Authorization", "Bearer " + accessToken);
 
 			File fileupload = new File(callerPath(filepath));
@@ -2272,14 +1879,13 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (Exception ex) {
-			classLogger.error("Failed to upload file via PATCH request to URL: {}", forMessage(url), ex);
+			classLogger.error("Failed to upload file via PATCH request to URL: {}", url, ex);
 		} finally {
 			if (httpclient != null) {
 				try {
 					httpclient.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close HTTP client after PATCH file upload to URL: {}", forMessage(url),
-							e);
+					classLogger.error("Failed to close HTTP client after PATCH file upload to URL: {}", url, e);
 				}
 			}
 		}
@@ -2320,42 +1926,6 @@ public final class HttpHelperUtility {
 	}
 
 	/**
-	 * The url as a log line or an error message may show it. A pre-authenticated
-	 * url, such as a SharePoint download url or an Outlook upload session, carries
-	 * its credential in the query string, and an error message reaches the user and
-	 * the model, so the credential is redacted and the rest of the url kept.
-	 *
-	 * @param url the url of the request
-	 * @return the url without secrets
-	 */
-	static String forMessage(String url) {
-		return SecretRedactor.redactError(url);
-	}
-
-	/**
-	 * The url as the request takes it. A url that is not a valid URI is refused
-	 * here, with a message that leaves the query string out: the HTTP request
-	 * classes quote the whole url in theirs, and the query string of a
-	 * pre-authenticated url is its credential, which no pattern can find reliably
-	 * in a url that does not parse, such as one with a space in it.
-	 *
-	 * @param url the url of the request
-	 * @return the url as a URI
-	 * @throws IllegalArgumentException if the url is not a valid URI
-	 */
-	static URI toUri(String url) {
-		try {
-			return URI.create(url);
-		} catch (IllegalArgumentException e) {
-			int query = url.indexOf('?');
-			String address = query < 0 ? url : url.substring(0, query) + "?[query omitted]";
-			String reason = e.getCause() instanceof java.net.URISyntaxException syntax ? syntax.getReason() : null;
-			throw new IllegalArgumentException(
-					"Invalid request URL " + forMessage(address) + (reason == null ? "" : ": " + reason));
-		}
-	}
-
-	/**
 	 * Builds a consistent exception for non-2xx HTTP responses.
 	 *
 	 * @param method       HTTP method (GET, POST, etc.)
@@ -2367,10 +1937,9 @@ public final class HttpHelperUtility {
 	private static HttpStatusException buildHttpStatusException(String method, String url, int statusCode,
 			String responseBody) {
 		StringBuilder message = new StringBuilder();
-		message.append(method).append(" request to ").append(forMessage(url)).append(" returned HTTP ")
-				.append(statusCode);
+		message.append(method).append(" request to ").append(url).append(" returned HTTP ").append(statusCode);
 
-		String normalizedBody = normalizeErrorBody(SecretRedactor.redactError(responseBody));
+		String normalizedBody = normalizeErrorBody(responseBody);
 		if (!normalizedBody.isEmpty()) {
 			message.append(". Response body: ").append(normalizedBody);
 		}
@@ -2414,8 +1983,8 @@ public final class HttpHelperUtility {
 	 */
 	private static IllegalArgumentException buildConnectionException(String method, String url, Exception cause) {
 		StringBuilder message = new StringBuilder();
-		message.append("Failed to execute ").append(method).append(" request to ").append(forMessage(url));
-		String causeMessage = SecretRedactor.redactError(cause.getMessage());
+		message.append("Failed to execute ").append(method).append(" request to ").append(url);
+		String causeMessage = cause.getMessage();
 		if (causeMessage != null && !causeMessage.trim().isEmpty()) {
 			message.append(". Cause: ").append(causeMessage.trim());
 		}

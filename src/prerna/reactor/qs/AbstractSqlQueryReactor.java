@@ -86,11 +86,10 @@ public abstract class AbstractSqlQueryReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(AbstractSqlQueryReactor.class);
 
-	private static final int DEFAULT_LIMIT = 500;
-	private static final int MAX_LIMIT = 1_000_000;
+	private static final int DEFAULT_LIMIT = 50;
 	private static final String COMMIT_KEY = "commit";
-	private static final String TRANSACTION_KEY = ReactorKeysEnum.TRANSACTION.getKey();
-	private static final String TIMEOUT_KEY = ReactorKeysEnum.TIMEOUT.getKey();
+	private static final String TRANSACTION_KEY = "transaction";
+	private static final String TIMEOUT_KEY = "timeout";
 
 	/** The first words of the statements that start, end or mark a transaction */
 	private static final Set<String> TRANSACTION_CONTROL = Set.of("BEGIN", "START", "COMMIT", "END", "ROLLBACK",
@@ -321,7 +320,7 @@ public abstract class AbstractSqlQueryReactor extends AbstractReactor {
 		if (level == null) {
 			throw new SemossPixelException("User does not have permission to query this database");
 		}
-		if (route.requiresEdit && !AccessPermissionEnum.canEdit(level.getId())) {
+		if (route.requiresEdit && !AccessPermissionEnum.isEditor(level.getId())) {
 			throw new SemossPixelException("User does not have permission to modify this database");
 		}
 	}
@@ -864,26 +863,14 @@ public abstract class AbstractSqlQueryReactor extends AbstractReactor {
 		return qs;
 	}
 
-	/**
-	 * Reads the most rows a statement returns: the default when none is given or it
-	 * is not a number, and at most the maximum. A limit of -1 is kept, which the
-	 * select's task and a script in one transaction read as every row.
-	 *
-	 * @param limitStr the limit as given, or null
-	 * @return the limit to use
-	 */
-	static int parseLimit(String limitStr) {
-		int limit = DEFAULT_LIMIT;
+	private int parseLimit(String limitStr) {
+		int limit = DEFAULT_LIMIT; // default
 		if (limitStr != null && !limitStr.trim().isEmpty()) {
 			try {
 				limit = Integer.parseInt(limitStr.trim());
 			} catch (NumberFormatException e) {
 				classLogger.warn("Invalid limit value: {}, using default {}", limitStr, DEFAULT_LIMIT);
 			}
-		}
-		if (limit > MAX_LIMIT) {
-			classLogger.warn("Limit value {} exceeds maximum {}, using maximum", limit, MAX_LIMIT);
-			return MAX_LIMIT;
 		}
 		return limit;
 	}
@@ -894,7 +881,7 @@ public abstract class AbstractSqlQueryReactor extends AbstractReactor {
 				.key(ReactorKeysEnum.DATABASE, "The database id")
 				.key(ReactorKeysEnum.LIMIT,
 						"Limits the number of rows retrieved by a select query, or kept from each statement with "
-								+ "transaction=true: 500 when not given")
+								+ "transaction=true")
 				.key(TRANSACTION_KEY, """
 						When true, runs every statement in one transaction that commits once, so a failing \
 						statement leaves none of the script's changes. Each statement needs the access it needs \

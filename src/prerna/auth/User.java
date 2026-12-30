@@ -69,7 +69,6 @@ import prerna.util.Constants;
 import prerna.util.Settings;
 import prerna.util.SymlinkHelper;
 import prerna.util.openshell.OpenShellUserSandboxes;
-import prerna.util.InternalUtility;
 import prerna.util.Utility;
 import prerna.util.sandbox.ISandbox;
 import prerna.util.sandbox.SandboxFactory;
@@ -115,8 +114,8 @@ public class User implements Serializable {
 	private AuthProvider primaryLogin;
 
 	// in-memory mutex for user-scoped lazy init/mutations (asset project creation,
-	// symlink setup, temporal key generation,
-	// playwright context/session store setup)
+	// symlink setup, temporal key generation, playwright context/session store
+	// setup)
 	private transient ReentrantLock userLock = new ReentrantLock();
 
 	// need to move everything here
@@ -277,9 +276,6 @@ public class User implements Serializable {
 
 		String cachedProjectId = this.assetProjectMap.get(token);
 		if (cachedProjectId != null) {
-			// a project whose last download failed can have files missing, so it is
-			// downloaded again before anyone reads or saves in it
-			ClusterUtil.retryFailedUserAssetPull(cachedProjectId);
 			return cachedProjectId;
 		}
 
@@ -335,7 +331,7 @@ public class User implements Serializable {
 		if (projectId == null) {
 			return null;
 		}
-		return InternalUtility.getUserAssetProject(projectId);
+		return Utility.getUserAssetProject(projectId);
 	}
 
 	public Map<AuthProvider, String> getAssetEngineMap() {
@@ -393,8 +389,8 @@ public class User implements Serializable {
 		String id = getUid(engineId, rdbmsId);
 		this.openInsights.computeIfPresent(id, (k, openInstances) -> {
 			openInstances.remove(insightId);
-			// Returning null automatically removes the key from the map
-			// if the list is now empty
+			// Returning null automatically removes the key from the map if the list is now
+			// empty
 			return openInstances.isEmpty() ? null : openInstances;
 		});
 	}
@@ -520,10 +516,10 @@ public class User implements Serializable {
 	}
 
 	/**
-	 * OPENSHELL: the user's python is one persistent worker in their own sandbox,
-	 * shared by every session of theirs. On this instance all of those sessions use
-	 * one wrapper (one connection, one record of what was transported); the wrapper
-	 * attaches to the sandbox if it is running anywhere and creates it otherwise.
+	 * OPENSHELL: the user's python is one persistent worker in their own sandbox, shared
+	 * by every session of theirs. On this instance all of those sessions use one wrapper
+	 * (one connection, one record of what was transported); the wrapper attaches to the
+	 * sandbox if it is running anywhere and creates it otherwise.
 	 */
 	private SocketClient getOpenShellPythonSocketClient(String venvEngineId) {
 		while (true) {
@@ -557,9 +553,8 @@ public class User implements Serializable {
 	}
 
 	/**
-	 * The user's sandbox: where their workers and commands run, and what they may
-	 * see. The one way to grant a folder or project, start a worker or run a
-	 * command, whichever backend is configured.
+	 * The user's sandbox: where their workers and commands run, and what they may see. The one way to
+	 * grant a folder or project, start a worker or run a command, whichever backend is configured.
 	 *
 	 * @return the sandbox
 	 * @throws IllegalArgumentException when chroot is not enabled on this instance
@@ -575,8 +570,7 @@ public class User implements Serializable {
 	public SymlinkHelper getUserSymlinkHelper() {
 		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
 			if (OpenShellUserSandboxes.appliesTo(this)) {
-				// shared by the user's sessions on this instance;
-				// see getOpenShellPythonSocketClient
+				// shared by the user's sessions on this instance; see getOpenShellPythonSocketClient
 				symlinkHelper = OpenShellUserSandboxes.local(this).getHelper();
 				// permission checks run as the session that asked most recently
 				symlinkHelper.setUser(this);
@@ -650,8 +644,8 @@ public class User implements Serializable {
 			Path serverDirectoryPath = null;
 
 			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
-				// unique user is just for testing so when i ls on R,
-				// I can see it is me and not someone else
+				// unique user is just for testing so when i ls on R, I can see it is me and not
+				// someone else
 				this.symlinkHelper = getUserSymlinkHelper();
 
 				// we do not define the Server Directory here - because it will dynamically

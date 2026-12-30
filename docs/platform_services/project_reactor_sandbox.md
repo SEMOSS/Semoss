@@ -31,7 +31,7 @@ Guarded by [SandboxBlockedClassesUnitTests](../../test/prerna/util/SandboxBlocke
 
 | Group | Classes | Test |
 | --- | --- | --- |
-| Platform state and internal helpers | `prerna.util.DIHelper`, `prerna.util.SystemEngineRegistry`, `prerna.security.SecretRedactor`, `prerna.util.InternalUtility`, the classes that build the proxy that checks every call to an engine, `prerna.engine.impl.pipeline.EngineProxyFactory` and `PipelineInvocationHandler`, `prerna.engine.impl.pipeline.PlatformOperation`, which marks the platform's own work for that check, `prerna.om.InsightStore`, which holds every open insight of every user, and the classes that set up the system databases when the server starts, `prerna.util.LocalMasterConceptIdHash`, `SystemProjectSeeder` and `SystemDatabaseSchemaUtils`, `prerna.util.EngineCloneUtility`, which copies any engine with its stored secrets, `prerna.engine.impl.SmssFile`, which changes any engine's or project's smss file, `prerna.util.InsightsRDBMSUtils`, which opens any app's insights database, and `prerna.util.EngineSyncUtility` and `ProjectSyncUtility`, which close any open engine, hold the lock that loads an engine or a project, and keep every engine's cached metamodel, all for the reactors that check the user first, and `prerna.util.AbstractFileWatcher` and the smss watchers that extend it, `ProjectWatcher`, `SMSSWebWatcher` and `SMSSNoInitEngineWatcher`, which load and register every engine and project the server finds at start up | `platformStateAndInternalHelpersAreBlocked` |
+| Platform state and internal helpers | `prerna.util.DIHelper`, `prerna.util.SystemEngineRegistry`, `prerna.security.SecretRedactor`, `prerna.util.InternalUtility`, the classes that build the proxy that checks every call to an engine, `prerna.engine.impl.pipeline.EngineProxyFactory` and `PipelineInvocationHandler`, `prerna.engine.impl.pipeline.PlatformOperation`, which marks the platform's own work for that check, `prerna.om.InsightStore`, which holds every open insight of every user, and the classes that set up the system databases when the server starts, `prerna.util.LocalMasterConceptIdHash`, `SystemProjectSeeder` and `SystemDatabaseSchemaUtils` | `platformStateAndInternalHelpersAreBlocked` |
 | The secret store | `prerna.io.connector.secrets.*` | `theSecretStoreIsBlocked` |
 | Classes that require an admin | Every `prerna` class whose name starts with `Admin`, and `prerna.auth.utils.SecurityAdminUtils` | `classesThatRequireAnAdminAreBlocked`, `everyAdminNamedClassInThePlatformSourceIsBlocked` |
 | Reflection | `java.lang.reflect.*`, `java.lang.invoke.MethodHandles` and its `Lookup`, `sun.misc.Unsafe`, `jdk.internal.misc.Unsafe` | `reflectionIsBlocked` |
@@ -45,7 +45,7 @@ Guarded by [SandboxBlockedClassesUnitTests](../../test/prerna/util/SandboxBlocke
 | Sockets and servers | `java.net.Socket`, `ServerSocket`, `DatagramSocket`, `MulticastSocket`, the socket and datagram channels in `java.nio.channels`, `javax.net.*`, `java.util.logging.SocketHandler`, `com.sun.net.httpserver.*`, `javax.print.*`, and `java.net.NetworkInterface`, which lists the host's network interfaces | `socketsAreBlocked` |
 | HTTP clients other than the platform helper | `java.net.http.*`, `java.net.URLConnection`, `HttpURLConnection`, `JarURLConnection`, `javax.net.ssl.HttpsURLConnection` | `httpClientsOtherThanThePlatformHelperAreBlocked` |
 | Hooks into every HTTP call of the JVM | `java.net.ProxySelector`, `Authenticator`, `CookieHandler`, `CookieManager`, `ResponseCache`, `javax.net.ssl.SSLContext`, `HostnameVerifier` | `hooksIntoEveryHttpCallOfTheJvmAreBlocked` |
-| Threads and thread pools | `java.lang.Thread`, `java.util.concurrent.ThreadPoolExecutor`, `ScheduledThreadPoolExecutor`, `ForkJoinPool`; work runs on other threads through `SignedInTasks.newExecutor()` and `newVirtualThreadExecutor()`, see [work on other threads](#work-on-other-threads) | `threadsAndThreadPoolsAreBlocked` |
+| Threads and thread pools. To run work on other threads as the signed in user, use `UserContextExecutor` (see below) | `java.lang.Thread`, `java.util.concurrent.ThreadPoolExecutor`, `ScheduledThreadPoolExecutor`, `ForkJoinPool` | `threadsAndThreadPoolsAreBlocked`, `theExecutorIsNotOnTheListOfClassesACustomReactorCannotUse` |
 | Mail transports | `jakarta.mail.Transport`, `Store`, `Service`, `Folder`; mail is sent through `EmailUtility` | `mailIsSentThroughThePlatformHelper` |
 | Java deserialization | `java.io.ObjectInputStream` | `javaDeserializationIsBlocked` |
 
@@ -69,7 +69,7 @@ Guarded by [SandboxReplacedCallsUnitTests](../../test/prerna/util/SandboxReplace
 | The calls that change who the signed in user is: `Insight.setUser`, `ThreadStore.setUser` and `setThreadMapObject`, `User.setAccessToken`, `setGlobalAccessToken`, `dropAccessToken` and `setPrimaryLogin`, and `AccessToken.setId`, `setProvider`, `setUserGroups`, `setUserGroupType` and `setLocked` | `SecurityException` | `theSignedInUserCannotBeChanged` |
 | The `ThreadStore` calls that change which request the thread serves: `setInsightId`, `setSessionId`, `setRouteId`, `setJobId`, `setSchedulerMode`, `setLocalHostname`, `setLocalProtocol`, `setLocalPort`, `setContextProjectIdOverride`, `setContextProjectNameOverride`, `clearContextProjectOverride`, `remove`, and `getTheadMapObject`, which hands out the thread's map itself | `SecurityException` | `theRequestTheThreadServesCannotBeChanged` |
 | `ThreadStore.getSessionId`, since the session id is all a browser needs to act as the user | `SecurityException` | `theSessionIdIsNotHandedToAProject` |
-| A static method of a class that works on a system database directly: every class of `prerna.auth.utils`, `prerna.usertracking`, `prerna.theme`, `prerna.masterdatabase`, `prerna.engine.logging`, `prerna.engine.impl.model.inferencetracking`, `prerna.prompt`, `prerna.notifications`, `prerna.collaboration`, `prerna.reactor.scheduler`, `prerna.reactor.agent.run` and `prerna.reactor.automation.run`, the appenders `AuditLogsJDBCAppender` and `ServerLogsJDBCAppender`, and `MicrosoftGraphUserLookup`. A project reaches the system databases through the platform's reactors, which check the user first, and through `CustomReactorSecurity`, which answers what the signed in user may do and finds people in the organization; see [What custom reactors use instead](#what-custom-reactors-use-instead). The security utilities still answer what a user may do when a custom reactor asks them directly: their methods named `userCan...`, `userIs...`, `userHas...`, `userGroupCan...`, `adminOnly...` and `adminSet...` run, and are deprecated in custom reactors; see [Compile output](#compile-output) | `SecurityException` | `aClassThatWorksOnASystemDatabaseCannotBeCalledDirectly`, `theSecurityUtilitiesStillAnswerWhatAUserMayDo`, `aCustomReactorAsksAboutPeopleAndPermissionsThroughCustomReactorSecurity`, and `everyClassThatAsksForASystemDatabaseIsClosedToAProjectsDirectCalls` in `SandboxBlockedClassesUnitTests`, which reads the platform source so a new class is covered |
+| A static method of a class that works on a system database directly: every class of `prerna.auth.utils`, `prerna.usertracking`, `prerna.theme`, `prerna.masterdatabase`, `prerna.engine.logging`, `prerna.engine.impl.model.inferencetracking`, `prerna.prompt`, `prerna.notifications`, `prerna.collaboration`, `prerna.reactor.scheduler`, `prerna.reactor.agent.run` and `prerna.reactor.automation.run`, the appenders `AuditLogsJDBCAppender` and `ServerLogsJDBCAppender`, and `MicrosoftGraphUserLookup`. A project reaches the system databases through the platform's reactors, which check the user first, and through `CustomReactorSecurity`, which answers what the signed in user may do and finds people in the organization; see [What custom reactors use instead](#what-custom-reactors-use-instead). The security utilities still answer what a user may do when a custom reactor asks them directly: their methods named `userCan...`, `userIs...`, `userHas...`, `userGroupCan...`, `userGroupIs...`, `adminOnly...` and `adminSet...` run, and are deprecated in custom reactors; see [Compile output](#compile-output) | `SecurityException` | `aClassThatWorksOnASystemDatabaseCannotBeCalledDirectly`, `theSecurityUtilitiesStillAnswerWhatAUserMayDo`, `aCustomReactorAsksAboutPeopleAndPermissionsThroughCustomReactorSecurity`, and `everyClassThatAsksForASystemDatabaseIsClosedToAProjectsDirectCalls` in `SandboxBlockedClassesUnitTests`, which reads the platform source so a new class is covered |
 | Extending one of those classes, or creating an object of a `prerna.auth.utils` class | The class is refused when it loads | `aClassThatWorksOnASystemDatabaseCannotBeExtended`, `aSecurityUtilityCannotBeCreated` |
 | Extending a query wrapper of `prerna.rdf.engine.wrappers`, which holds the connection, statement and result set of the engine it reads | The class is refused when it loads | `aQueryWrapperCannotBeExtended` |
 | The `InetAddress` calls that look up a host name or probe an address: `getByName`, `getAllByName`, `isReachable` | `SecurityException` | `hostNamesAreNotLookedUpAndAddressesAreNotProbed` |
@@ -112,11 +112,11 @@ With `CHROOT_ENABLE` on, every file a project's code opens is inside the user's 
 | The `File` methods that read or change the file system, such as `exists`, `delete`, `listFiles`, `mkdirs` and `renameTo`, act on the file inside the user's folder | `aPathWorkedOutByNavigationIsCheckedWhereItIsUsed` |
 | A method reference to a file call, such as `Files::readString`, `File::delete` or `FileReader::new`, follows the same rule | `aMethodReferenceToAFileCallFollowsTheSameRule` |
 | Working out a path, such as `Path.resolve(Path)` or `relativize`, gives the same result as outside the sandbox | `workingOutAPathIsLeftAlone` |
-| A shared library or platform call that takes a path as text follows the rule: `new XSSFWorkbook(path)`, `OPCPackage.open(path)`, `new FileDataSource(path)`, `MimeBodyPart.attachFile(path)`, and `Utility.writeResultToFile`, `writeResultToJson`, `writeWorkbook`, `folderHasAnyFiles`, `folderIsNotEmpty` and `getUniqueFilePath`, and the output path of `Unoserver.convertToFile` | `aCallThatTakesAPathAsTextGetsThePathRule`, `aPlatformHelperThatTakesAPathChecksTheUsersFolder`, `aFileHandedToASharedLibraryIsTheOneInsideTheUsersFolder` |
+| A shared library or platform call that takes a path as text follows the rule: `new XSSFWorkbook(path)`, `OPCPackage.open(path)`, `new FileDataSource(path)`, `MimeBodyPart.attachFile(path)`, and `Utility.writeResultToFile`, `writeResultToJson`, `writeWorkbook`, `folderHasAnyFiles`, `folderIsNotEmpty` and `getUniqueFilePath` | `aCallThatTakesAPathAsTextGetsThePathRule`, `aPlatformHelperThatTakesAPathChecksTheUsersFolder`, `aFileHandedToASharedLibraryIsTheOneInsideTheUsersFolder` |
 | A project class that extends a class that opens a file by name follows the rule in its constructor | `aSubclassThatOpensAFileByNameGetsThePathRule` |
 | A zip or jar file opened as a file system by its address, `FileSystems.newFileSystem(uri, env)` with a `jar:file:` address, is the one inside the user's folder; any other address is refused | `aZipFileSystemOpenedByItsAddressIsTheOneInsideTheUsersFolder` |
 | A project class cannot extend `java.io.File` | `aProjectClassCannotExtendFile` |
-| File work happens on the thread that runs the reactor and in the tasks it submits to a `SignedInTasks` executor, which carry the user's folder. With `CHROOT_ENABLE` on, a thread that does not carry the user's folder, such as one from `Executors` or a parallel stream, cannot open files | `withChrootOnAThreadWithoutTheUsersFolderCannotOpenFiles`, `withChrootOnATaskSubmittedToASignedInExecutorOpensFilesInTheUsersFolder` |
+| File work happens on the thread that runs the reactor. With `CHROOT_ENABLE` on, a thread that does not carry the user's folder, such as one from an executor or a parallel stream, cannot open files | `withChrootOnAThreadWithoutTheUsersFolderCannotOpenFiles` |
 | `java.util.logging.FileHandler` cannot be used | `logFilesAreWrittenByThePlatform` in `SandboxBlockedClassesUnitTests` |
 | With `CHROOT_ENABLE` off, as on a developer machine, a reactor opens files exactly as named, and the platform logs a warning that this would typically require `CHROOT_ENABLE` for security | `withChrootOffAReactorStillRunsAndThePlatformWarns`, `withNoUsersFolderAFileOpenedByNameIsTheOneNamed` |
 
@@ -175,7 +175,6 @@ A project shares a short list of the platform's libraries. Every other library o
 | Tuples | `org.javatuples.*` |
 | PDF files | `org.apache.pdfbox.*` and `org.apache.fontbox.*` |
 | Mail and attachments | `jakarta.mail.*`, `jakarta.activation.*` |
-| Caches | Caffeine: `com.github.benmanes.caffeine.cache` and `com.github.benmanes.caffeine.cache.stats` |
 
 An admin shares more packages with the RDF_Map setting `PROJECT_REACTOR_SHARED_PACKAGES`, a comma separated list of package names such as `org.apache.commons.lang3, com.mycompany.shared`. The block list applies to an approved package like any other.
 
@@ -186,8 +185,6 @@ An admin shares more packages with the RDF_Map setting `PROJECT_REACTOR_SHARED_P
 | A copy works like the library and follows the sandbox rules: environment variables are hidden from it, and its files stay inside the user's folder | `aLibraryCopyWorksAndFollowsTheSandboxRules` |
 | A library compiled for any Java version, back to Java 1.1, loads and runs as a copy, `finally` blocks from old compilers included | `aLibraryCompiledForAnOldJavaRunsInTheSandbox`, `aFinallyBlockFromAnOldCompilerRunsInTheSandbox` |
 | A library class that needs a blocked class, such as a mail transport, cannot be loaded | `aLibraryCopyThatTheSandboxRefusesCannotBeLoaded` |
-| A project builds and uses a Caffeine cache, which is the platform's own Caffeine whatever version the project's `pom.xml` names; see [caching values](../how-to-guides/writing_custom_reactors.md#caching-values) | `aCaffeineCacheWorksInAProject` |
-| Caffeine's `cache` and `cache.stats` packages are shared, and its other modules, such as its JCache and Guava adapters, are not | `onlyCaffeinesCacheAndStatsPackagesAreShared` |
 | An admin approves more packages in RDF_Map, under the block list | `anAdminCanApproveMorePackages`, `anApprovedPackageStaysUnderTheBlockList` |
 | A project's Maven dependencies share the same libraries and copy the rest | `mavenDependenciesShareTheSameLibrariesAndCopyTheRest` |
 | Jackson reads and writes JSON, and the calls and the `@JsonTypeInfo` settings that create objects of classes the data names are refused: `enableDefaultTyping`, `activateDefaultTyping`, `setDefaultTyping`, `TypeFactory.constructFromCanonical` and `findClass`, and `use = Id.CLASS` or `Id.MINIMAL_CLASS` | `aJacksonMapperStillReadsAndWritesJson`, `jacksonCannotCreateObjectsOfClassesTheDataNames`, `aJacksonAnnotationThatNamesClassesInTheJsonIsRefused`, `aJacksonAnnotationThatNamesTypesByALogicalNameIsAllowed` |
@@ -207,7 +204,7 @@ An admin shares more packages with the RDF_Map setting `PROJECT_REACTOR_SHARED_P
 
 ## HTTP requests
 
-A project's custom reactors make HTTP requests through [HttpHelperUtility](../../src/prerna/security/HttpHelperUtility.java). Every request it sends, for any caller, follows the [request lists](../development_guides/configuration_and_environment.md) an admin sets in RDF_Map: `BLACK_LIST_DOMAINS` and `WHITE_LIST_DOMAINS`. The lists are checked on the host of the URL, on every redirect, and on every address the host resolves to. Two clients send the requests, alike except for certificates: `getSystemClient` checks the server's certificate and host name against the JVM's truststore, for sign ins, and `getCustomClient`, which the request methods use unless they are given a client, accepts self-signed and internal certificates (`onlyTheCustomClientTrustsASelfSignedCertificate`). Both take the JVM's proxy settings. The platform's calls to its own services go through `HttpHelperUtility.getPlatformClient` and are outside the lists for the hosts their settings name, so a list that closes localhost or the internal network leaves them running: the scheduler's calls to `SCHEDULER_ENDPOINT`, document conversion calls to `UNOSERVER`, and app build calls to `NODE_SERVER_ENDPOINT` (`thePlatformReachesItsOwnServicesWhenTheListsCloseTheirHost`). Guarded by [UrlAccessRulesUnitTests](../../test/prerna/security/UrlAccessRulesUnitTests.java) and [HttpHelperUtilityUnitTests](../../test/prerna/security/HttpHelperUtilityUnitTests.java).
+A project's custom reactors make HTTP requests through [HttpHelperUtility](../../src/prerna/security/HttpHelperUtility.java). Every request it sends, for any caller, follows the [request lists](../development_guides/configuration_and_environment.md) an admin sets in RDF_Map: `BLACK_LIST_DOMAINS` and `WHITE_LIST_DOMAINS`. The lists are checked on the host of the URL, on every redirect, and on every address the host resolves to. Two clients send the requests, alike except for certificates: `getSystemClient` checks the server's certificate and host name against the JVM's truststore, for sign ins, and `getCustomClient`, which the request methods use unless they are given a client, accepts self-signed and internal certificates (`onlyTheCustomClientTrustsASelfSignedCertificate`). Both take the JVM's proxy settings. The scheduler's calls to its own endpoint, `SCHEDULER_ENDPOINT`, go through `HttpHelperUtility.getSchedulerClient` and are outside the lists, so a list that closes localhost leaves scheduled jobs running (`theSchedulerReachesItsOwnEndpointWhenTheListsCloseLocalhost`). Guarded by [UrlAccessRulesUnitTests](../../test/prerna/security/UrlAccessRulesUnitTests.java) and [HttpHelperUtilityUnitTests](../../test/prerna/security/HttpHelperUtilityUnitTests.java).
 
 Requests from a project's code follow these rules as well, guarded by [SandboxHttpUnitTests](../../test/prerna/util/SandboxHttpUnitTests.java):
 
@@ -215,7 +212,7 @@ Requests from a project's code follow these rules as well, guarded by [SandboxHt
 | --- | --- |
 | A project reactor reaches localhost and any other host the lists leave open. An admin closes localhost with `BLACK_LIST_DOMAINS`, for example `localhost, 127.0.0.0/8, ::1` | `aProjectReactorCallsLocalhostUnlessTheAdminBlacklistsIt`, `anAdminClosesLocalhostWithTheBlacklist` in `UrlAccessRulesUnitTests` |
 | A project reactor does not reach link local addresses, which include the cloud metadata service, or the wildcard address | `aProjectReactorCannotCallTheCloudMetadataService`, `aProjectReactorCannotReachTheMetadataServiceOrTheWildcardAddress` in `UrlAccessRulesUnitTests` |
-| A project reactor uses the request methods; `getCustomClient`, `getPlatformClient` and `getSystemClient` are refused | `aProjectReactorCannotBuildItsOwnClient` |
+| A project reactor uses the request methods; `getCustomClient`, `getSchedulerClient` and `getSystemClient` are refused | `aProjectReactorCannotBuildItsOwnClient` |
 | With `CHROOT_ENABLE` on, a file a project reactor downloads or uploads through the helper, and a keystore it names, are inside the user's folder | `withAUserRootADownloadIsSavedInsideIt` |
 
 ## Acting as the user
@@ -229,22 +226,6 @@ A custom reactor works for the user who runs it, on the request it serves, with 
 | The session id stays with the platform: `ThreadStore.getSessionId` is refused, and the folder that holds a session's files is named by a hash of the id | `theSessionIdIsNotHandedToAProject` in `SandboxReplacedCallsUnitTests`, `aSessionsFolderNameDoesNotTellTheSessionId` |
 | The signed in user cannot be changed or built: the calls that set who a user is are refused, `User`, `AccessToken` and `Insight` cannot be extended, and a JSON mapper builds none of them | `theSignedInUserCannotBeChanged`, `aClassWithRefusedCallsCannotBeExtended` in `SandboxReplacedCallsUnitTests`, `gsonDoesNotReachIntoAPlatformObjectOrBuildOne`, `aJacksonMapperDoesNotReachIntoAPlatformObjectOrBuildOne` in `SandboxJsonUnitTests` |
 | An engine object a custom reactor creates or extends and calls itself reaches other engines with the user's permission or the app's; see [engine access](engine_access.md#who-is-acting) | `anEngineObjectACustomReactorDrivesItselfActsAsItsProject` in `SandboxEngineAccessUnitTests` |
-
-## Work on other threads
-
-A project's custom code runs work on other threads, such as one model call per document, through [SignedInTasks](../../src/prerna/util/SignedInTasks.java). `SignedInTasks.newExecutor()` returns an `ExecutorService` whose tasks run on platform threads the server shares, and `SignedInTasks.newVirtualThreadExecutor()` one whose tasks run on virtual threads, for many tasks at once that spend their time waiting, such as model calls; see [running work in parallel](../how-to-guides/writing_custom_reactors.md#running-work-in-parallel) for an example. Guarded by [SignedInTasksUnitTests](../../test/prerna/util/SignedInTasksUnitTests.java).
-
-| Rule | Test |
-| --- | --- |
-| A task runs as the user signed in on the thread that submits it, with that thread's insight, session, route and job, its log context and the user's folder, so its engine calls and files follow the same rules as the reactor's own | `aTaskRunsAsTheUserSignedInOnTheThreadThatSubmitsIt`, `aTaskCarriesTheLogContextAndTheUsersFolder`, `withChrootOnATaskSubmittedToASignedInExecutorOpensFilesInTheUsersFolder` in `SandboxFilesUnitTests` |
-| A task runs as the user who submits it, whoever started the executor | `aTaskRunsAsTheUserWhoSubmitsItNotTheOneWhoStartedTheExecutor` |
-| An executor starts, and takes a task, only on a thread with a signed in user | `anExecutorStartsOnlyForASignedInUser`, `aTaskSubmittedWithNoSignedInUserIsRefused` |
-| A thread keeps nothing of a task once the task ends | `aThreadKeepsNothingOnceItsTaskEnds` |
-| Every rule above holds for both executors, and a virtual thread executor's tasks run on virtual threads | each test runs for both executors; `aTaskRunsAsTheUserSignedInOnTheThreadThatSubmitsIt` checks the kind of thread |
-| A platform thread executor runs up to 16 of its tasks at once (`SignedInTasks.PLATFORM_PARALLEL`) and a virtual thread executor up to 256 (`VIRTUAL_PARALLEL`). Either holds up to 1024 more (`MOST_WAITING`), in the order they were submitted, and closing it waits for every one | `anExecutorRunsAtMostItsParallelTasksAtOnceAndClosingWaitsForEveryTask`, `anExecutorHoldsAtMostItsLimitOfWaitingTasks` |
-| The server runs up to 64 tasks at once on platform threads (`PLATFORM_THREADS`), with up to 1024 more waiting for one (`MOST_QUEUED`), and up to 4096 on virtual threads (`VIRTUAL_THREADS`). Past that, a new executor's task is refused, and an executor already running holds its next task until one of its own ends | `aFullServerRefusesANewExecutorsTaskAndHoldsOneForAnExecutorAlreadyRunning`, `aServerRunningAllItsVirtualThreadsRefusesANewExecutorsTaskAndHoldsOneForAnExecutorAlreadyRunning` |
-| `shutdownNow` interrupts the running tasks and cancels the waiting ones | `shutdownNowInterruptsTheRunningTasksAndCancelsTheWaitingOnes` |
-| A task's failure comes back from its `Future` | `aTaskThatFailsHandsItsFailureToItsFuture` |
 
 ## Jars and platform packages
 
@@ -261,7 +242,7 @@ A project's custom code runs work on other threads, such as one model call per d
 | --- | --- |
 | An RDF_Map setting | `Utility.getDIHelperProperty(key)` |
 | An engine or project | `Utility.getDatabase`, `Utility.getModel`, `Utility.getStorage`, `Utility.getProject` and the other typed getters. Every call on what they return is checked against the signed in user's permission or the permission the engine gave the app; see [engine access](engine_access.md#calls-from-custom-reactors) |
-| An engine for people who have no access to it | A permission the engine's owner gives the app; see [giving an app, an agent or an engine a permission](engine_access.md#giving-an-app-an-agent-or-an-engine-a-permission) |
+| An engine for people who have no access to it | A permission the engine's owner gives the app; see [giving an app or an engine a permission on an engine](engine_access.md#giving-an-app-or-an-engine-a-permission-on-an-engine) |
 | Whether the user may do something | `CustomReactorSecurity`, with the signed in user from `requireUser()`: `userCanViewEngine(user, engineId)`, `userCanEditEngine` and `userIsEngineOwner`; `userCanViewProject`, `userCanEditProject` and `userIsProjectOwner`; `userCanViewInsight(user, projectId, insightId)` and `userCanEditInsight`; `userIsExporter(user)` and `userIsPublisher(user)`; and `adminSetExporter()`, whether only exporters may export |
 | People in the organization | `CustomReactorSecurity.searchUsers(user, searchTerm, limit, offset)`, which searches the Microsoft directory when the server uses it for user searches and the security database otherwise, as the user search endpoint does; a fifth argument of `false` searches the security database. Each person comes back with `id`, `type`, `name` and `email`, up to 100 a page and 1000 in all. A directory search uses the user's Microsoft login, unless the server searches with application credentials |
 | A list of engines, projects, members or permissions, or a change to one | The platform's reactors, run through Pixel, which check the user first |
@@ -271,14 +252,45 @@ A project's custom code runs work on other threads, such as one model call per d
 | An HTTP call | [HttpHelperUtility](../../src/prerna/security/HttpHelperUtility.java); see [calling web services](../how-to-guides/writing_custom_reactors.md#calling-web-services) |
 | XML from a web address | Fetch the text with `HttpHelperUtility`, then parse it from a `StringReader` |
 | An email | [EmailUtility](../../src/prerna/util/EmailUtility.java) |
+| A thread other than the reactor's | `UserContextExecutor.create(insight, threads)`; see [running work on other threads](#running-work-on-other-threads) |
 | A wait between attempts | `TimeUnit.MILLISECONDS.sleep(...)` |
-| Work on other threads, such as model calls in parallel | `SignedInTasks.newVirtualThreadExecutor()` or `newExecutor()`, an `ExecutorService` whose tasks run as the signed in user; see [work on other threads](#work-on-other-threads) |
 | A library the platform has | Name it as usual; the project gets the shared class or its own sandboxed copy |
-| Values kept between calls, such as a lookup the reactor would otherwise repeat | A Caffeine cache; see [caching values](../how-to-guides/writing_custom_reactors.md#caching-values) |
 | An Excel workbook with a password, `.xls` or `.xlsx` | `WorkbookFactory.create(file, password)`, or the form that takes an `InputStream`. POI holds the password only while that call opens the workbook |
 | Cell values formatted for a locale | `new DataFormatter(locale)`, which formats with that locale for that formatter only |
 | A properties file | `Utility.loadProperties(path)` |
 | An admin action | The admin reactors, run by an admin through Pixel |
+
+## Running work on other threads
+
+A custom reactor cannot create threads, write the signed in user, session or insight onto a thread, or reach `InsightStore`, so on its own a worker thread has no user and every engine call it makes is refused. `prerna.util.UserContextExecutor` does that on the platform's side. The reactor passes its own `Insight`, never a user.
+
+```java
+try (UserContextExecutor executor = UserContextExecutor.create(this.insight, 4)) {
+	List<Future<String>> futures = new ArrayList<>();
+	for (String item : items) {
+		futures.add(executor.submit(taskInsight -> draft(taskInsight, item)));
+	}
+	for (Future<String> future : futures) {
+		results.add(future.get());
+	}
+}
+```
+
+| Rule | Test |
+| --- | --- |
+| A task runs as the user signed in on the thread that created the executor, so an engine call it makes is checked against that user's permission | `aTaskRunsAsTheUserSignedInOnTheCallingThread`, `aCustomReactorsTaskSeesTheSignedInUserOnAnExecutorThread` |
+| A thread made by hand has no user, which is why the executor exists | `theSameTaskOnAThreadMadeByHandSeesNoUser` |
+| A task carries the caller's session, route, job, project context and request details | `aTaskCarriesTheSessionAndTheProjectContextOfTheCaller` |
+| A task gets an insight of its own, a child of the reactor's with the same user, kept in `InsightStore` only while the task runs | `aTaskGetsAnInsightOfItsOwnThatIsInTheStoreOnlyWhileItRuns`, `everyTaskGetsADifferentInsight` |
+| A task that throws leaves nothing behind | `aTaskThatThrowsStillLeavesNothingBehind` |
+| The calling thread is never changed | `theCallingThreadIsNeverChanged` |
+| The folder rule of the calling thread goes with the task, so file work stays inside the user's folder with `CHROOT_ENABLE` on | `theFolderRuleOfTheCallingThreadGoesWithTheTask`, `aCallingThreadWithNoFolderRuleGivesTheTaskNone` |
+| Tasks run at the same time, up to the number of threads, and an idle thread ends by itself after a minute if nobody closed the executor | `tasksRunAtTheSameTime`, `anExecutorNobodyClosedLetsItsIdleThreadsEnd` |
+| It needs a signed in user, an insight, a task and at least one thread | `aCreatorWithNoSignedInUserIsRefused`, `noInsightIsRefused`, `aTaskIsRequired`, `fewerThanOneThreadIsRefused` |
+| An insight of another user is refused: the insight's user must be the signed in user, the same object or the same login ids and types | `anInsightOfAnotherUserIsRefused`, `theSameUserIsTheSameObjectOrTheSameLogins` |
+| One executor has at most `PROJECT_USER_THREADS_MAX` threads (RDF_Map, 8 when it is not set or not a number above zero) | `theThreadCapComesFromTheSettingAndFallsBackToTheDefault`, `anExecutorNeverHasMoreThreadsThanTheCap` |
+
+Close the executor when the work is done: closing drops tasks that have not started and interrupts the running ones, so read the results first. The cap is per executor, not per user.
 
 ## Adding a rule
 

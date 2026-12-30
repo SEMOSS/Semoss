@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.reactor.collaboration;
 
-import java.util.List;
 import java.util.Map;
 
 import prerna.collaboration.WorkTwinSuggest;
@@ -35,47 +34,32 @@ import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 // WorkSuggestTwinKnowledge(prompt=["The Apollo migration and the Contoso contract"]);
-// WorkSuggestTwinKnowledge(prompt=["The Apollo migration"], kinds=["email", "file"], sinceDays=[30]);
 // takes no model on purpose: the text model is the one an admin set in RDF_Map
 public class WorkSuggestTwinKnowledgeReactor extends AbstractCollaborationReactor {
 
 	private static final String PROMPT = "prompt";
-	private static final String KINDS = "kinds";
-	private static final String SINCE_DAYS = "sinceDays";
-	private static final String TWIN_ID = "twinId";
-	private static final String EXCLUDE_EXISTING = "excludeExisting";
 
 	public WorkSuggestTwinKnowledgeReactor() {
-		this.keysToGet = new String[] { PROMPT, KINDS, SINCE_DAYS, TWIN_ID, EXCLUDE_EXISTING };
-		this.keyRequired = new int[] { 0, 0, 0, 0, 0 };
+		this.keysToGet = new String[] { PROMPT };
+		this.keyRequired = new int[] { 1 };
 	}
 
 	@Override
 	public NounMetadata execute() {
-		return mapResult(WorkTwinSuggest.suggest(getUser(), getString(PROMPT), getNounAsStringList(KINDS),
-				getInt(SINCE_DAYS), getString(TWIN_ID), getBoolean(EXCLUDE_EXISTING)));
+		return mapResult(WorkTwinSuggest.suggest(getUser(), getString(PROMPT)));
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
 				"Suggests emails, Teams chats and files for the signed-in user's Digital Twin: searches their own "
-						+ "Outlook mailbox, Teams chats, OneDrive and Teams files for what the prompt or twin describes, and returns "
+						+ "Outlook mailbox, Teams chats and OneDrive for what the prompt describes, and returns "
 						+ "the ones that fit with the reason for each. Nothing is copied or saved; the caller "
 						+ "copies in the ones the user picks")
-				.key(PROMPT, "Optional when twinId is provided; what the Digital Twin should know, up to 1000 characters")
-				.key(KINDS, key -> key.type(List.class).description("Optional sources to search: email (Outlook), "
-						+ "chat (Teams chats), file (OneDrive) and teams-files (files from joined Microsoft Teams). "
-						+ "All four when left out"))
-				.key(SINCE_DAYS, key -> key.type(Integer.class)
-						.description("Optional number of days back to look. Defaults to days since last twin copy when twinId is given"))
-				.key(TWIN_ID, "Optional Digital Twin projectId to seed search from its description/sources and filter already-copied items")
-				.key(EXCLUDE_EXISTING, key -> key.type(Boolean.class)
-						.description("Optional; excludes items already in twin-sources.json (defaults to true when twinId is passed)"))
+				.key(PROMPT, "What the Digital Twin should know, in the user's words, up to 1000 characters")
 				.output(Map.class, "suggestions, the best first, each with kind (email, chat or file), id (an "
 						+ "email's conversationId, a chatId, or a drive item id with its driveId), title, from, "
-						+ "date, preview, reason, source (teams-files for a Teams file), optional sensitivityLabel/"
-						+ "sensitivityWarning, and where it is known person; "
-						+ "and notes, one for each place that could not be searched or was searched only in part");
+						+ "date, preview and reason; and notes, one for each place that could not be searched or "
+						+ "was searched only in part");
 	}
 }
