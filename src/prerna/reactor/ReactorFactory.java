@@ -66,10 +66,16 @@ import prerna.reactor.algorithms.CreateNLPVizReactor;
 import prerna.reactor.algorithms.NLPInstanceCacheReactor;
 import prerna.reactor.algorithms.NLSQueryHelperReactor;
 import prerna.reactor.algorithms.NaturalLanguageSearchReactor;
+import prerna.reactor.algorithms.RAlgReactor;
 import prerna.reactor.algorithms.RatioReactor;
 import prerna.reactor.algorithms.RunAnomalyReactor;
+import prerna.reactor.algorithms.RunClusteringReactor;
+import prerna.reactor.algorithms.RunLOFReactor;
 import prerna.reactor.algorithms.RunMatrixRegressionReactor;
+import prerna.reactor.algorithms.RunMultiClusteringReactor;
 import prerna.reactor.algorithms.RunNumericalCorrelationReactor;
+import prerna.reactor.algorithms.RunOutlierReactor;
+import prerna.reactor.algorithms.RunSimilarityReactor;
 import prerna.reactor.algorithms.UpdateNLPHistoryReactor;
 import prerna.reactor.algorithms.dataquality.GetDQRulesReactor;
 import prerna.reactor.algorithms.dataquality.RunDataQualityReactor;
@@ -115,9 +121,15 @@ import prerna.reactor.database.upload.PredictDataTypesReactor;
 import prerna.reactor.database.upload.PredictExcelDataTypesReactor;
 import prerna.reactor.database.upload.PredictExcelRangeMetadataReactor;
 import prerna.reactor.database.upload.PredictMetamodelReactor;
+import prerna.reactor.database.upload.gremlin.external.CreateExternalDSEGraphDatabaseReactor;
 import prerna.reactor.database.upload.gremlin.external.CreateExternalGraphDatabaseReactor;
+import prerna.reactor.database.upload.gremlin.external.CreateJanusGraphDatabaseReactor;
+import prerna.reactor.database.upload.gremlin.external.GetDSEGraphMetaModelReactor;
+import prerna.reactor.database.upload.gremlin.external.GetDSEGraphPropertiesReactor;
 import prerna.reactor.database.upload.gremlin.external.GetGraphMetaModelReactor;
 import prerna.reactor.database.upload.gremlin.external.GetGraphPropertiesReactor;
+import prerna.reactor.database.upload.gremlin.external.GetJanusGraphMetaModelReactor;
+import prerna.reactor.database.upload.gremlin.external.GetJanusGraphPropertiesReactor;
 import prerna.reactor.database.upload.gremlin.file.TinkerCsvUploadReactor;
 import prerna.reactor.database.upload.rdbms.csv.RdbmsCsvUploadReactor;
 import prerna.reactor.database.upload.rdbms.csv.RdbmsUploadTableDataReactor;
@@ -137,6 +149,7 @@ import prerna.reactor.export.EmptyDataReactor;
 import prerna.reactor.export.GoogleUploaderReactor;
 import prerna.reactor.export.GrabScalarElementReactor;
 import prerna.reactor.export.IterateReactor;
+import prerna.reactor.export.OneDriveUploaderReactor;
 import prerna.reactor.export.ToCsvReactor;
 import prerna.reactor.export.ToDatabaseReactor;
 import prerna.reactor.export.ToExcelReactor;
@@ -283,6 +296,7 @@ import prerna.reactor.panel.rules.RetrievePanelColorByValueReactor;
 import prerna.reactor.panel.sort.AddPanelSortReactor;
 import prerna.reactor.panel.sort.SetPanelSortReactor;
 import prerna.reactor.panel.sort.UnsortPanelReactor;
+import prerna.reactor.planner.GraphPlanReactor;
 import prerna.reactor.project.AddDefaultInsightsReactor;
 import prerna.reactor.qs.AbstractQueryStructReactor;
 import prerna.reactor.qs.DistinctReactor;
@@ -319,6 +333,7 @@ import prerna.reactor.qs.selectors.UniqueCountReactor;
 import prerna.reactor.qs.selectors.UniqueGroupConcatReactor;
 import prerna.reactor.qs.selectors.UniqueSumReactor;
 import prerna.reactor.qs.source.APIReactor;
+import prerna.reactor.qs.source.AuditDatabaseReactor;
 import prerna.reactor.qs.source.DatabaseReactor;
 import prerna.reactor.qs.source.DirectJdbcConnectionReactor;
 import prerna.reactor.qs.source.DropBoxFileRetrieverReactor;
@@ -328,6 +343,13 @@ import prerna.reactor.qs.source.FrameReactor;
 import prerna.reactor.qs.source.GoogleFileRetrieverReactor;
 import prerna.reactor.qs.source.GoogleListFilesReactor;
 import prerna.reactor.qs.source.JdbcSourceReactor;
+import prerna.reactor.qs.source.OneDriveFileRetrieverReactor;
+import prerna.reactor.qs.source.OneDriveListFilesReactor;
+import prerna.reactor.qs.source.SharePointDriveSelectorReactor;
+import prerna.reactor.qs.source.SharePointFileRetrieverReactor;
+import prerna.reactor.qs.source.SharePointListFilesReactor;
+import prerna.reactor.qs.source.SharePointSiteSelectorReactor;
+import prerna.reactor.qs.source.SharePointWebDavPullReactor;
 import prerna.reactor.qs.source.URLSourceReactor;
 import prerna.reactor.runtime.JavaReactor;
 import prerna.reactor.scheduler.ListAllJobsReactor;
@@ -353,6 +375,8 @@ import prerna.reactor.task.modifiers.FlatMapLambdaReactor;
 import prerna.reactor.task.modifiers.ToNumericTypeReactor;
 import prerna.reactor.task.modifiers.ToUrlTypeReactor;
 import prerna.reactor.task.modifiers.TransposeRowsReactor;
+import prerna.reactor.tax.RetrieveValue;
+import prerna.reactor.tax.StoreValue;
 import prerna.reactor.test.LSASpaceColumnLearnedReactor;
 import prerna.reactor.test.RunLSILearnedReactor;
 import prerna.reactor.utils.AddOperationAliasReactor;
@@ -481,39 +505,55 @@ public class ReactorFactory {
 	 */
 	private static void loadFromCP(String... packages) {
 		try {
-			ScanResult sr = new ClassGraph().enableClasspath().enableClassInfo().acceptPackages(packages).scan();
-			ClassInfoList classes = sr.getAllClassesImplementing(IReactor.class.getName());
+			ScanResult sr = new ClassGraph().whitelistPackages(packages).scan();
+			ClassInfoList classes = sr.getClassesImplementing(IReactor.class.getName());
 
 			for (int classIndex = 0; classIndex < classes.size(); classIndex++) {
 				String name = classes.get(classIndex).getSimpleName();
 				String packageName = classes.get(classIndex).getPackageName();
-				// loaded without running static initializers
-				Class actualClass = Class.forName(classes.get(classIndex).getName(), false,
-						ReactorFactory.class.getClassLoader());
+				Class actualClass = classes.get(classIndex).loadClass();
 
 				// ignore abstract and engines
 				if (!Modifier.isAbstract(actualClass.getModifiers())
 						&& !Arrays.asList(actualClass.getInterfaces()).contains(IEngine.class)) {
-					// ReactorNames holds these rules so the OpenAPI export reads reactors the same
-					// way
-					String reactorName = ReactorNames.pixelName(name);
-					String frameType = ReactorNames.frameType(packageName);
+					String[] packagePaths = packageName.split("\\.");
+					// System.out.println("Package name " + packageName);
+					packageName = packagePaths[packagePaths.length - 1];
+					boolean frame = false;
+					if (packagePaths.length > 2) {
+						frame = packagePaths[packagePaths.length - 2].equalsIgnoreCase("frame");
+					}
+					// we will allow for 1 more level
+					// i.e. things of the form so *.frame.r.?
+					if (!frame && packagePaths.length > 3) {
+						packageName = packagePaths[packagePaths.length - 2];
+						frame = packagePaths[packagePaths.length - 3].equalsIgnoreCase("frame");
+					}
+					String reactorName = name;
+					final String REACTOR_KEY = "REACTOR";
+					if (reactorName.toUpperCase().endsWith(REACTOR_KEY)) {
+						reactorName = reactorName.substring(0, reactorName.length() - REACTOR_KEY.length());
+					}
 
-					if (frameType != null) {
-						if (frameType.equalsIgnoreCase("rdbms")) {
+					if (frame) {
+						if (packageName.equalsIgnoreCase("rdbms")) {
 							h2FrameHash.put(reactorName, actualClass);
-						} else if (frameType.equalsIgnoreCase("r")) {
+						} else if (packageName.equalsIgnoreCase("r")) {
 							rFrameHash.put(reactorName, actualClass);
-						} else if (frameType.equalsIgnoreCase("py")) {
+						} else if (packageName.equalsIgnoreCase("py")) {
 							pandasFrameHash.put(reactorName, actualClass);
-						} else {
-							// tinker or graph
+						} else if (packageName.equalsIgnoreCase("tinker") || packageName.equalsIgnoreCase("graph")) {
 							tinkerFrameHash.put(reactorName, actualClass);
+						} else {// nullify the package name
+							packageName = null;
+							// general reactor
+							// example - frame filters
+							reactorHash.put(reactorName, actualClass);
 						}
-						reactorName = frameType + "_" + reactorName;
+						if (packageName != null) {
+							reactorName = packageName + "_" + reactorName;
+						}
 					} else {
-						// general reactor, including those under a frame package that is
-						// not a frame type, such as frame filters
 						reactorHash.put(reactorName, actualClass);
 					}
 					nmList.add(reactorName);
@@ -522,47 +562,12 @@ public class ReactorFactory {
 					reactors.put(reactorName.toUpperCase(), actualClass);
 				}
 			}
-		} catch (Exception | LinkageError e) {
+		} catch (Exception e) {
 			classLogger.error("Error scanning classpath to load reactors", e);
 		}
 	}
 
-	/**
-	 * Registers the frame agnostic reactors used by pixel.
-	 *
-	 * <p>
-	 * <b>DO NOT ADD NEW REACTORS HERE.</b> Reactors are discovered at runtime. The
-	 * static initializer calls this method first and then calls
-	 * {@link #loadFromCP(String...)}, which scans the classpath for every
-	 * {@link IReactor} implementation under "prerna" (plus anything listed in
-	 * ADDITIONAL_REACTOR_PACKAGES) and registers each one under its simple class
-	 * name with a trailing "Reactor" stripped. That scan runs last, so it
-	 * overwrites whatever this method put in the map.
-	 *
-	 * <p>
-	 * An entry added here therefore does nothing: the scan writes the identical
-	 * mapping a moment later. That is already true of 299 of the 316 active entries
-	 * below, which are pure duplicates kept only for historical reasons.
-	 *
-	 * <p>
-	 * To add a reactor, only write the class. Name it {@code <PixelName>Reactor},
-	 * put it in a package under "prerna", and {@code PixelName()} is callable on
-	 * the next startup with no change to this file. Renaming the class likewise
-	 * renames the pixel automatically.
-	 *
-	 * <p>
-	 * The 17 entries that do have an effect are aliases whose key cannot be derived
-	 * from any class name, such as "Mean" for AverageReactor or "GroupBy" for
-	 * GroupReactor. They exist to keep an already released pixel name working after
-	 * its class was renamed. Do not add more as a matter of style: name the class
-	 * after the pixel instead. An alias is only warranted when a pixel name that
-	 * already shipped has to keep resolving.
-	 *
-	 * <p>
-	 * Reactors in a {@code *.frame.*} package are routed by that same scan to the
-	 * frame specific maps (h2FrameHash, rFrameHash, pandasFrameHash,
-	 * tinkerFrameHash) rather than to this one.
-	 */
+	// populates the frame agnostic reactors used by pixel
 	private static void createReactorHash(Map<String, Class<? extends IReactor>> reactorHash) {
 		// Import Reactors
 		// takes in a query struct and imports data to a new frame
@@ -624,6 +629,14 @@ public class ReactorFactory {
 		reactorHash.put("GetGraphProperties", GetGraphPropertiesReactor.class);
 		reactorHash.put("GetGraphMetaModel", GetGraphMetaModelReactor.class);
 		reactorHash.put("CreateExternalGraphDatabase", CreateExternalGraphDatabaseReactor.class);
+		// datastax graph reactors
+		reactorHash.put("GetDSEGraphProperties", GetDSEGraphPropertiesReactor.class);
+		reactorHash.put("GetDSEGraphMetaModel", GetDSEGraphMetaModelReactor.class);
+		reactorHash.put("CreateExternalDSEGraphDatabase", CreateExternalDSEGraphDatabaseReactor.class);
+		// janus graph reactors
+		reactorHash.put("GetJanusGraphProperties", GetJanusGraphPropertiesReactor.class);
+		reactorHash.put("GetJanusGraphMetaModel", GetJanusGraphMetaModelReactor.class);
+		reactorHash.put("CreateJanusGraphDatabase", CreateJanusGraphDatabaseReactor.class);
 
 		// Query Struct Reactors
 		// builds the select portion of the QS
@@ -672,6 +685,7 @@ public class ReactorFactory {
 		// specifies that our pixel operations after this point are dealing with the
 		// specified database
 		reactorHash.put("Database", DatabaseReactor.class);
+		reactorHash.put("AuditDatabase", AuditDatabaseReactor.class);
 		reactorHash.put("API", APIReactor.class);
 		reactorHash.put("FileRead", FileReadReactor.class);
 		reactorHash.put("JdbcSource", JdbcSourceReactor.class);
@@ -681,11 +695,21 @@ public class ReactorFactory {
 		reactorHash.put("DropBoxUploader", DropBoxUploaderReactor.class);
 		reactorHash.put("DropBoxListFiles", DropBoxListFilesReactor.class);
 		reactorHash.put("DropBoxFileRetriever", DropBoxFileRetrieverReactor.class);
+		// one drive
+		reactorHash.put("OneDriveUploader", OneDriveUploaderReactor.class);
+		reactorHash.put("OneDriveListFiles", OneDriveListFilesReactor.class);
+		reactorHash.put("OneDriveFileRetriever", OneDriveFileRetrieverReactor.class);
 		// google
 		reactorHash.put("GoogleUploader", GoogleUploaderReactor.class);
 		reactorHash.put("GoogleListFiles", GoogleListFilesReactor.class);
 		reactorHash.put("GoogleFileRetriever", GoogleFileRetrieverReactor.class);
 
+		// share point
+		reactorHash.put("SharePointListFiles", SharePointListFilesReactor.class);
+		reactorHash.put("SharePointFileRetriever", SharePointFileRetrieverReactor.class);
+		reactorHash.put("SharePointSiteSelector", SharePointSiteSelectorReactor.class);
+		reactorHash.put("SharePointDriveSelector", SharePointDriveSelectorReactor.class);
+		reactorHash.put("SharePointWebDavPull", SharePointWebDavPullReactor.class);
 		// survey monkey
 		reactorHash.put("SurveyMonkeyListSurveys", SurveyMonkeyListSurveysReactor.class);
 		reactorHash.put("NaturalLanguageSearch", NaturalLanguageSearchReactor.class);
@@ -903,6 +927,12 @@ public class ReactorFactory {
 		reactorHash.put("FrameFilterModelNumericRange", FrameFilterModelNumericRangeReactor.class);
 
 		// Algorithm Reactors
+		reactorHash.put("rAlg", RAlgReactor.class);
+		reactorHash.put("RunClustering", RunClusteringReactor.class);
+		reactorHash.put("RunMultiClustering", RunMultiClusteringReactor.class);
+		reactorHash.put("RunLOF", RunLOFReactor.class);
+		reactorHash.put("RunSimilarity", RunSimilarityReactor.class);
+		reactorHash.put("RunOutlier", RunOutlierReactor.class);
 		reactorHash.put("Ratio", RatioReactor.class);
 		reactorHash.put("RunAnomaly", RunAnomalyReactor.class);
 
@@ -928,6 +958,11 @@ public class ReactorFactory {
 		reactorHash.put("RunMatrixRegression", RunMatrixRegressionReactor.class);
 		reactorHash.put("RunClassification", RunClassificationReactor.class);
 		reactorHash.put("RunAssociatedLearning", RunAssociatedLearningReactor.class);
+
+		// In mem storage of data
+		reactorHash.put("StoreValue", StoreValue.class);
+		reactorHash.put("RetrieveValue", RetrieveValue.class);
+		reactorHash.put("GraphPlan", GraphPlanReactor.class);
 
 		// App Metadata
 //		reactorHash.put("MyApps", MyAppsReactor.class);
@@ -967,6 +1002,11 @@ public class ReactorFactory {
 		// Forms
 		reactorHash.put("UpdateForm", UpdateFormReactor.class);
 
+		// Pixels for legacy playsheets
+		reactorHash.put("RunPlaysheetMethod", prerna.reactor.legacy.playsheets.RunPlaysheetMethodReactor.class);
+		reactorHash.put("RunPlaysheet", prerna.reactor.legacy.playsheets.RunPlaysheetReactor.class);
+		reactorHash.put("GetPlaysheetParams", prerna.reactor.legacy.playsheets.GetPlaysheetParamsReactor.class);
+
 		// LSA
 		reactorHash.put("LSASpaceColumnLearned", LSASpaceColumnLearnedReactor.class);
 		reactorHash.put("RunLSILearned", RunLSILearnedReactor.class);
@@ -1002,10 +1042,6 @@ public class ReactorFactory {
 		reactorHash.put("WEEK", WeekReactor.class);
 		reactorHash.put("MONTH", MonthReactor.class);
 		reactorHash.put("YEAR", YearReactor.class);
-
-		// Do not append new reactors below. See the javadoc on this method: the
-		// classpath scan in loadFromCP runs after this method and registers every
-		// reactor automatically, overwriting anything added here.
 	}
 
 	private static void populateNativeFrameHash(Map<String, Class<? extends IReactor>> nativeFrameHash) {
@@ -1194,7 +1230,7 @@ public class ReactorFactory {
 			}
 		}
 		if (frame == null && insight != null) {
-			frame = insight.getCurrentFrame();
+			frame = (ITableDataFrame) insight.getDataMaker();
 		}
 
 		return getReactor(reactorId, frame, parentReactor);

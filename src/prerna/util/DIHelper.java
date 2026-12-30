@@ -35,14 +35,12 @@ import java.awt.geom.Rectangle2D;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.io.StringReader;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.Arrays;
+import java.util.Hashtable;
 import java.util.List;
-import java.util.Map;
 import java.util.Properties;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -52,18 +50,12 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.engine.api.IDatabaseEngine;
-import prerna.query.parsers.PropertiesTextParser;
-import prerna.security.SecretRedactor;
-import prerna.security.SensitiveKeys;
 
 /**
- * DIHelper holds the RDF_Map settings, the smss paths and ids of the engines
- * and projects a server has registered, and the values the desktop tools keep
- * in memory. Only {@code prerna.util} reaches it directly; every other caller
- * goes through {@link Utility#getDIHelperProperty(String)} or
- * {@link InternalUtility}.
+ * DIHelper is used throughout SEMOSS to obtain property names from core
+ * propfiles and engine core propfiles.
  */
-final class DIHelper {
+public final class DIHelper {
 
 	private static final Logger classLogger = LogManager.getLogger(DIHelper.class);
 
@@ -82,12 +74,6 @@ final class DIHelper {
 			"AZURE_TENANT_ID",
 			"VAULT_ADDR",
 			"VAULT_TOKEN",
-			"AWS_SECRETS_MANAGER_REGION",
-			"AWS_SECRETS_MANAGER_ENDPOINT",
-			"AWS_SECRETS_MANAGER_ACCESS_KEY",
-			"AWS_SECRETS_MANAGER_SECRET_KEY",
-			"AWS_SECRETS_MANAGER_SESSION_TOKEN",
-			"AWS_SECRETS_MANAGER_KMS_KEY_ID",
 			"PM_SEMOSS_EXECUTE_SQL_ENCRYPTION_PASSWORD"
 		);
 	// @formatter:on
@@ -102,10 +88,15 @@ final class DIHelper {
 	private Properties engineProp = null;
 	private Properties projectProp = null;
 
-	// Values kept in memory by name, such as "core" (false in a worker process),
-	// the worker's connection to the server, and the shapes and colors of the
-	// desktop graphs. Many threads read it while others add to it
-	private final Map<String, Object> localProp = new ConcurrentHashMap<>();
+	// Hashtable of local properties
+	// will have the following keys
+	// Perspective -<Hashtable of questions and identifier> - Possibly change this
+	// over to vector
+	// Question-ID Key
+	private Hashtable<String, Object> localProp = new Hashtable<>();
+
+//	// localprop for engine
+//	private Hashtable<String, Object> engineLocalProp = new Hashtable<>();
 
 	/**
 	 * Constructor for DIHelper.
@@ -115,8 +106,8 @@ final class DIHelper {
 	}
 
 	/**
-	 * Set up shapes and colors. Put properties for each in the map of local
-	 * properties.
+	 * Set up shapes, colors, and layouts. Put properties for each in a hashtable of
+	 * local properties.
 	 * 
 	 * @return DIHelper Properties.
 	 */
@@ -155,6 +146,7 @@ final class DIHelper {
 				helper.localProp.put(Constants.PENTAGON, pent);
 
 				Shape squareL = new Rectangle2D.Double(0, 0, 40, 40);
+				// Shape circleL = new Ellipse2D.Double(0, 0, 13, 13);
 				Shape circleL = new Ellipse2D.Double(0, 0, 20, 20);
 				Shape triangleL = helper.createUpTriangleL();
 				Shape starL = helper.createStarL();
@@ -198,6 +190,19 @@ final class DIHelper {
 				helper.localProp.put(Constants.DARK_GRAY, darkGray);
 				helper.localProp.put(Constants.LIGHT_GRAY, lightGray);
 				helper.localProp.put(Constants.CYAN, cyan);
+
+				/*
+				 * MOVED TO GraphPlaySheet
+				 */
+				// put all the layouts as well
+//				helper.localProp.put(Constants.FR, FRLayout.class);
+//				helper.localProp.put(Constants.KK, KKLayout.class);
+//				helper.localProp.put(Constants.ISO, ISOMLayout.class);
+//				helper.localProp.put(Constants.SPRING, SpringLayout.class);
+//				helper.localProp.put(Constants.CIRCLE_LAYOUT, CircleLayout.class);
+//				helper.localProp.put(Constants.RADIAL_TREE_LAYOUT, RadialTreeLayout.class);
+//				helper.localProp.put(Constants.TREE_LAYOUT, TreeLayout.class);
+//				helper.localProp.put(Constants.BALLOON_LAYOUT, BalloonLayout.class);
 			}
 		}
 
@@ -248,7 +253,10 @@ final class DIHelper {
 				Object[] repos = list.getSelectedValues();
 				if (repos != null && repos.length > 0) {
 					IDatabaseEngine engine = (IDatabaseEngine) DIHelper.getInstance().getLocalProp(repos[0] + "");
+					// logger.info("Engine is " + engine.getEngineId() +
+					// Utility.cleanLogString(name));
 					retValue = engine.getProperty(name);
+					// logger.info("RetName " + retName);
 				}
 			}
 			return retValue;
@@ -292,6 +300,8 @@ final class DIHelper {
 	 * @return Star
 	 */
 	public Shape createStarL() {
+		// double points[][] = {{7.5,0} ,{9,5} ,{14.5, 5}, {11, 9}, {12.5, 14}, {7.2,
+		// 10.5}, {2.2, 14}, {3.5, 9}, {0,5}, {5, 5}, {7.5, 0}};
 		double points[][] = { { 10, 0 }, { 13, 6.66 }, { 20, 6.66 }, { 14.66, 12 }, { 16.66, 18.66 }, { 10, 14 },
 				{ 3.33, 18.66 }, { 5.33, 12 }, { 0, 6.66 }, { 7, 6.66 }, { 10, 0 } };
 
@@ -450,20 +460,26 @@ final class DIHelper {
 	}
 
 	/**
-	 * Retrieves local properties from the map.
+	 * Retrieves local properties from the hashtable.
 	 * 
-	 * @param Key to the map
+	 * @param Key to the hashtable
 	 * 
 	 * @return Property mapped to a specific key
 	 */
 	public Object getLocalProp(String key) {
 		return localProp.get(key);
+
+//		if(localProp.containsKey(key)) {
+//			return localProp.get(key);
+//		} else {
+//			return engineLocalProp.get(key);
+//		}
 	}
 
 	/**
-	 * Puts local properties into the map.
+	 * Puts local properties into a hashtable.
 	 * 
-	 * @param Property,  serves as the map key.
+	 * @param Property,  serves as the hashtable key.
 	 * @param Identifier for a given property.
 	 */
 	public void setLocalProperty(String property, Object value) {
@@ -474,25 +490,44 @@ final class DIHelper {
 		localProp.remove(property);
 	}
 
+//	/**
+//	 * Get the ID for a specific question.
+//	 * @param String		Question.
+//
+//	 * @return String		ID. */
+//	public String getIDForQuestion(String question) {
+//		return (String)engineLocalProp.get(question);
+//	}
+
 	/**
-	 * Loads the settings of an RDF_Map file in place of the current ones, and
-	 * records its secrets, so error text and the logs never show them.
-	 *
-	 * @param fileName the path of the file
+	 * Creates a new list and loads properties given a certain file name.
+	 * 
+	 * @param String File name.
 	 */
 	public void loadCoreProp(String fileName) {
 		this.rdfMapFileLocation = fileName;
-		coreProp = new Properties();
-		try (FileInputStream fileIn = new FileInputStream(Utility.normalizePath(fileName))) {
-			// Read the way Utility.loadProperties reads it for a worker process
-			coreProp.load(new StringReader(PropertiesTextParser.decode(fileIn.readAllBytes())));
+		FileInputStream fileIn = null;
+		try {
+			coreProp = new Properties();
+			fileIn = new FileInputStream(Utility.normalizePath(fileName));
+			coreProp.load(fileIn);
 			coreProp.put(Constants.DIHELPER_PROP_FILE_LOCATION, fileName);
 		} catch (FileNotFoundException e) {
 			classLogger.error("Failed to load DIHelper core properties file '{}'. File was not found.", fileName, e);
 		} catch (IOException e) {
 			classLogger.error("Failed to read DIHelper core properties file '{}'.", fileName, e);
+		} finally {
+			try {
+				if (fileIn != null) {
+					fileIn.close();
+				}
+			} catch (IOException e) {
+				classLogger.error("Failed to close input stream for DIHelper core properties file '{}'.", fileName, e);
+			}
 		}
-		SecretRedactor.recordSecrets(fileName, coreProp);
+
+		PlaySheetRDFMapBasedEnum.getInstance()
+				.setData(((String) coreProp.get(Constants.PLAYSHEETS_DEFINED) + "").split(";"), coreProp);
 	}
 
 	public void reload() {
@@ -569,13 +604,13 @@ final class DIHelper {
 	}
 
 	/**
-	 * Whether an RDF_Map value is hidden in the RDF_Map editor: the secret keys
-	 * every setting shares, plus the RDF_Map settings listed here.
-	 *
-	 * @param key the RDF_Map key
-	 * @return true when the value is masked
+	 * 
+	 * @param key
+	 * @return
 	 */
-	static boolean containsSensitiveKey(String key) {
-		return SENSITIVE_KEYWORDS.contains(key.toUpperCase()) || SensitiveKeys.isSensitiveKey(key);
+	private static boolean containsSensitiveKey(String key) {
+		String upperKey = key.toUpperCase();
+		// Skip if it contains the excluded keyword
+		return SENSITIVE_KEYWORDS.contains(upperKey);
 	}
 }

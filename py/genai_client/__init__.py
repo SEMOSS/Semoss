@@ -4,11 +4,7 @@ from typing import Any
 
 # register all the clients in the init
 def __getattr__(name: str) -> Any:
-    if name == "TypeSafeClientWrapper":
-        from .typesafe import TypeSafeClientWrapper
-
-        return TypeSafeClientWrapper
-    elif name == "AzureOpenAiClient":
+    if name == "AzureOpenAiClient":
         from .text_generation.openai_clients import AzureOpenAiClient
 
         return AzureOpenAiClient
@@ -74,10 +70,6 @@ def __getattr__(name: str) -> Any:
         from .embedders.vertex_embedder import VertexAiEmbedder
 
         return VertexAiEmbedder
-    elif name == "GoogleGenAiEmbedder":
-        from .embedders.google_genai_embedder import GoogleGenAiEmbedder
-
-        return GoogleGenAiEmbedder
     elif name == "OpenAiTokenizer":
         from .tokenizers.openai_tokenizer import OpenAiTokenizer
 
@@ -90,22 +82,6 @@ def __getattr__(name: str) -> Any:
         from .embedders.bedrock_embedder import BedrockEmbedder
 
         return BedrockEmbedder
-    elif name == "NvidiaEmbedder":
-        from .embedders.nvidia_embedder import NvidiaEmbedder
-
-        return NvidiaEmbedder
-    elif name == "BedrockReranker":
-        from .rerankers.bedrock_reranker import BedrockReranker
-
-        return BedrockReranker
-    elif name == "LocalReranker":
-        from .rerankers.local_reranker import LocalReranker
-
-        return LocalReranker
-    elif name == "NvidiaReranker":
-        from .rerankers.nvidia_reranker import NvidiaReranker
-
-        return NvidiaReranker
     elif name == "ClaudeCodeClient":
         from .agents.claude_code.claude_code_client import ClaudeCodeClient
 
@@ -137,7 +113,7 @@ def get_text_gen_client(client_type, **kwargs):
 
             return OpenAiClient(**kwargs)
     elif client_type == "BEDROCK":
-        from .text_generation.bedrock_clients.bedrock_client import BedrockClient
+        from .text_generation.bedrock_client import BedrockClient
 
         return BedrockClient(**kwargs)
     elif client_type == "VERTEX":
@@ -188,7 +164,7 @@ def get_tokenizer(tokenizer_type: str, tokenizer_name, max_tokens):
     """
     Utility method to  get the appropriate tokenizer based on the Model Engine
     """
-    if (tokenizer_type == "EMBEDDED") or (tokenizer_type == "TEXT_GENERATION") or (tokenizer_type == "TEXT_EMBEDDINGS"):
+    if (tokenizer_type == "EMBEDDED") or (tokenizer_type == "TEXT_GENERATION"):
         from .tokenizers.huggingface_tokenizer import HuggingfaceTokenizer
 
         return HuggingfaceTokenizer(encoder_name=tokenizer_name, max_tokens=max_tokens)
@@ -205,7 +181,6 @@ def get_tokenizer(tokenizer_type: str, tokenizer_name, max_tokens):
 
 
 __all__ = [
-    "TypeSafeClientWrapper",
     "AzureOpenAiClient",
     "OpenAiClient",
     "BedrockClient",
@@ -218,7 +193,6 @@ __all__ = [
     "AzureOpenAiEmbedder",
     "TextEmbeddingsInference",
     "VertexAiEmbedder",
-    "GoogleGenAiEmbedder",
     "OpenAiTokenizer",
     "HuggingfaceTokenizer",
     "LocalWordCountTokenizer",
@@ -226,10 +200,6 @@ __all__ = [
     "get_embedder",
     "get_tokenizer",
     "BedrockEmbedder",
-    "NvidiaEmbedder",
-    "BedrockReranker",
-    "LocalReranker",
-    "NvidiaReranker",
     "ClaudeCodeClient",
     "GitHubCopilotClient",
 ]

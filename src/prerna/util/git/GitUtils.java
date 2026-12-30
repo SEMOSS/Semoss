@@ -87,7 +87,7 @@ public class GitUtils {
 	public static GitHub login(String oAuth, int attempt) {
 		GitHub gh = null;
 		if (attempt < 3) {
-			classLogger.info("Attempting login {}", attempt);
+			System.out.println("Attempting login " + attempt);
 			try {
 				gh = GitHub.connectUsingOAuth(oAuth);
 				gh.getMyself();

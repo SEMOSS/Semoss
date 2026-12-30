@@ -39,13 +39,14 @@ import java.nio.file.Paths;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
@@ -57,7 +58,6 @@ import prerna.cluster.util.CopyFilesToEngineRunner;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
 import prerna.ds.py.PyUtils;
 import prerna.engine.api.VectorDatabaseTypeEnum;
-import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.om.Insight;
 import prerna.query.querystruct.filters.AndQueryFilter;
 import prerna.query.querystruct.filters.BetweenQueryFilter;
@@ -79,11 +79,15 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(FaissDatabaseEngine.class);
 
+	public static final String ENABLE_HYBRID_SEARCH = "ENABLE_HYBRID_SEARCH";
+
 	private String vectorDatabaseSearcher = null;
+	private boolean enableHybridSearch = true;
 
 	@Override
-	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
-		super.openEngine(smssProp);
+	public void open(Properties smssProp) throws Exception {
+		super.open(smssProp);
+		this.enableHybridSearch = Boolean.parseBoolean(this.smssProp.getProperty(ENABLE_HYBRID_SEARCH, "true"));
 
 		// if we've already opened don't automatically drop the searcher variable
 		if (this.vectorDatabaseSearcher == null
@@ -103,14 +107,17 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 		String faissInitScript = this.vectorDatabaseSearcher + "=vector_database.FAISSDatabase("
 				+ "embedder_engine_id = '${EMBEDDER_ENGINE_ID}', tokenizer = cfg_tokenizer"
 				+ ", keyword_engine_id = '${KEYWORD_ENGINE_ID}', distance_method = '${DISTANCE_METHOD}'"
-				+ ", enable_hybrid_search=" + PyUtils.determineStringType(this.useHybridSearch) + ")";
+				+ ", enable_hybrid_search=" + PyUtils.determineStringType(this.enableHybridSearch) + ")";
 		String[] commands = (TOKENIZER_INIT_SCRIPT + faissInitScript).split(PyUtils.PY_COMMAND_SEPARATOR);
 
 		// need to iterate through and potential spin up tables themselves
 		if (this.indexClasses.size() > 0) {
 			ArrayList<String> modifiedCommands = new ArrayList<>(Arrays.asList(commands));
 			for (String indexClass : this.indexClasses) {
-				modifiedCommands.add(createSearcherCommand(indexClass));
+				File basePath = new File(this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass);
+				modifiedCommands.add(this.vectorDatabaseSearcher + ".create_searcher(searcher_name = '" + indexClass
+						+ "', base_path = '" + basePath.getAbsolutePath().replace("\\", FILE_SEPARATOR) + FILE_SEPARATOR
+						+ "')");
 			}
 			commands = modifiedCommands.stream().toArray(String[]::new);
 		}
@@ -132,41 +139,11 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 		checkSocketStatus();
 
 		this.indexClasses.add(indexClass);
-		this.pyTranslator.runScript(createSearcherCommand(indexClass));
-	}
-
-	/**
-	 * Writes the python command that makes the searcher of an index class.
-	 *
-	 * @param indexClass the index class
-	 * @return the command
-	 */
-	private String createSearcherCommand(String indexClass) {
+		// TODO: do we really need base path for this?
 		String basePath = this.schemaFolder.getAbsolutePath().replace("\\", FILE_SEPARATOR) + FILE_SEPARATOR
 				+ indexClass + FILE_SEPARATOR;
-		return this.vectorDatabaseSearcher + ".create_searcher(searcher_name = " + PyUtils.pyQuote(indexClass)
-				+ ", base_path = " + PyUtils.pyQuote(basePath) + ")";
-	}
-
-	/**
-	 * Writes the python expression for the searcher of an index class, which a
-	 * command calls its methods on.
-	 *
-	 * @param indexClass the index class
-	 * @return the expression
-	 */
-	private String searcherOf(String indexClass) {
-		return this.vectorDatabaseSearcher + ".searchers[" + PyUtils.pyQuote(indexClass) + "]";
-	}
-
-	/**
-	 * Writes a python list of strings.
-	 *
-	 * @param values the strings
-	 * @return the list
-	 */
-	private static String pyList(List<String> values) {
-		return values.stream().map(PyUtils::pyQuote).collect(Collectors.joining(", ", "[", "]"));
+		this.pyTranslator.runScript(this.vectorDatabaseSearcher + ".create_searcher(searcher_name = '" + indexClass
+				+ "', base_path = '" + basePath + "')");
 	}
 
 	@Override
@@ -188,7 +165,10 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 		checkSocketStatus();
 
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey("indexClass")) {
+			indexClass = (String) parameters.get("indexClass");
+		}
 		if (!this.indexClasses.contains(indexClass)) {
 			addIndexClass(indexClass);
 		}
@@ -292,10 +272,10 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 		StringBuilder addDocumentPyCommand = new StringBuilder();
 
 		// get the relevant FAISS searcher object in python
-		addDocumentPyCommand.append(searcherOf(indexClass));
+		addDocumentPyCommand.append(vectorDatabaseSearcher).append(".searchers['").append(indexClass).append("']");
 
-		addDocumentPyCommand.append(".addDocument(documentFileLocation = ").append(pyList(vectorCsvFiles))
-				.append(", insight_id = '").append(insight.getInsightId()).append("', columns_to_index = ")
+		addDocumentPyCommand.append(".addDocument(documentFileLocation = ['").append(String.join("','", vectorCsvFiles))
+				.append("'], insight_id = '").append(insight.getInsightId()).append("', columns_to_index = ")
 				.append(columnsToIndex);
 
 		if (parameters.containsKey(VectorDatabaseParamOptionsEnum.COLUMNS_TO_REMOVE.getKey())) {
@@ -329,7 +309,8 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 		// verify the index class loaded the dataset
 		StringBuilder checkForEmptyDatabase = new StringBuilder();
-		checkForEmptyDatabase.append(searcherOf(indexClass)).append(".datasetsLoaded()");
+		checkForEmptyDatabase.append(this.vectorDatabaseSearcher).append(".searchers['").append(indexClass).append("']")
+				.append(".datasetsLoaded()");
 		boolean datasetsLoaded = (boolean) pyTranslator.runDirectPy(insight, checkForEmptyDatabase.toString());
 		List<FileEmbeddingStatus> fileStatusList = new ArrayList<>();
 		for (Map.Entry<String, Integer> entry : fileRecordCountMap.entrySet()) {
@@ -418,7 +399,10 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	@Override
 	public void removeDocument(List<String> fileNames, Map<String, Object> parameters) throws IOException {
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey(INDEX_CLASS)) {
+			indexClass = (String) parameters.get(INDEX_CLASS);
+		}
 
 		if (!this.indexClasses.contains(indexClass)) {
 			throw new IllegalArgumentException("Unable to remove documents from a directory that does not exist");
@@ -479,9 +463,9 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 			}
 
 			try {
-				File documentFile = storedDocumentToRemove(new File(this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR
-						+ indexClass + FILE_SEPARATOR + "documents"), documentName);
-				if (documentFile != null) {
+				File documentFile = new File(this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass
+						+ FILE_SEPARATOR + "documents", document);
+				if (documentFile.exists() && documentFile.isFile()) {
 					FileUtils.forceDelete(documentFile);
 					filesToRemoveFromCloud.add(documentFile.getAbsolutePath());
 				}
@@ -516,25 +500,25 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 				classLogger.error("Failed to delete index class folder for index class '{}'", indexClass, e);
 				throw new IllegalArgumentException("Unable to delete remove the index class folder");
 			}
-			this.pyTranslator.runScript(this.vectorDatabaseSearcher + ".delete_searcher(searcher_name = "
-					+ PyUtils.pyQuote(indexClass) + ")");
+			this.pyTranslator
+					.runScript(this.vectorDatabaseSearcher + ".delete_searcher(searcher_name = '" + indexClass + "')");
 			this.indexClasses.remove(indexClass);
 		} else {
 			// Regenerate the master dataset/vector files
 			StringBuilder updateMasterFilesCommandBuilder = new StringBuilder();
-			updateMasterFilesCommandBuilder.append(searcherOf(indexClass)).append(".createMasterFiles(path_to_files = ")
-					.append(PyUtils.pyQuote(indexDirectory.getParent().toString().replace("\\", FILE_SEPARATOR)))
-					.append(")");
+			updateMasterFilesCommandBuilder.append(this.vectorDatabaseSearcher).append(".searchers['")
+					.append(indexClass).append("']").append(".createMasterFiles(path_to_files = '")
+					.append(indexDirectory.getParent().toString().replace("\\", FILE_SEPARATOR)).append("')");
 
 			String updateFaissMaster = updateMasterFilesCommandBuilder.toString();
 			classLogger.info("Running >>> {}", updateFaissMaster);
 
 			// also handle bm25 files
 			String updateBM25 = null;
-			if (this.useHybridSearch) {
+			if (this.enableHybridSearch) {
 				StringBuilder updateBM25Builder = new StringBuilder();
-				updateBM25Builder.append(this.vectorDatabaseSearcher).append(".rebuild_bm25_indexes(indexClasses=")
-						.append(pyList(List.of(indexClass))).append(")");
+				updateBM25Builder.append(this.vectorDatabaseSearcher).append(".rebuild_bm25_indexes(indexClasses=['")
+						.append(indexClass).append("'])");
 
 				updateBM25 = updateBM25Builder.toString();
 				classLogger.info("Running >>> {}", updateBM25);
@@ -557,23 +541,61 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 		}
 		checkSocketStatus();
 
-		List<String> searchedClasses = VectorDatabaseUtils.getIndexClasses(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey(INDEX_CLASS)) {
+			indexClass = (String) parameters.get(INDEX_CLASS);
+		}
 
 		insight.getVarStore().put(LATEST_VECTOR_SEARCH_STATEMENT,
 				new NounMetadata(question, PixelDataType.CONST_STRING));
 
+		final String TRIPLE_QUOTE = "\"\"\"";
+
 		StringBuilder callMaker = new StringBuilder();
-		// make the python method
-		callMaker.append(this.vectorDatabaseSearcher).append(".nearestNeighbor(").append("indexClasses=")
-				.append(pyList(searchedClasses)).append(", ");
-		callMaker.append("question=").append(PyUtils.pyQuote(question));
+		if (parameters.containsKey(INDEX_CLASS)) {
+			Object indexClassObj = parameters.get(INDEX_CLASS);
+			if (indexClassObj instanceof String) {
+				indexClass = (String) indexClassObj;
+				// make the python method
+				callMaker.append(this.vectorDatabaseSearcher).append(".nearestNeighbor(").append("indexClasses=['")
+						.append(indexClass).append("'], ");
+			} else if (indexClassObj instanceof Collection) {
+				indexClass = PyUtils.determineStringType(indexClassObj);
+				// make the python method
+				callMaker.append(this.vectorDatabaseSearcher).append(".nearestNeighbor(").append("indexClasses=")
+						.append(indexClass).append(", ");
+			}
+		} else {
+			// make the python method
+			callMaker.append(this.vectorDatabaseSearcher).append(".nearestNeighbor(").append("indexClasses=['")
+					.append(indexClass).append("'], ");
+		}
+
+		if (question.startsWith("\"")) {
+			question = " " + question;
+		}
+		if (question.endsWith("\"")) {
+			question = question + " ";
+		}
+		question = question.replace(TRIPLE_QUOTE, "\\\"\\\"\\\"");
+		callMaker.append("question=").append(TRIPLE_QUOTE).append(question).append(TRIPLE_QUOTE);
 
 		callMaker.append(", insight_id='").append(insight.getInsightId()).append("'");
 
+		String searchFilters = "None";
 		if (parameters.containsKey("filters")) {
 			// TODO modify so query can come from py world
 			List<IQueryFilter> filters = (List<IQueryFilter>) parameters.remove("filters");
-			callMaker.append(", filter=").append(PyUtils.pyQuote(addFilters(filters)));
+			searchFilters = addFilters(filters);
+
+			if (searchFilters.startsWith("\"")) {
+				searchFilters = " " + searchFilters;
+			}
+			if (searchFilters.endsWith("\"")) {
+				searchFilters = searchFilters + " ";
+			}
+			searchFilters = searchFilters.replace(TRIPLE_QUOTE, "\\\"\\\"\\\"");
+			callMaker.append(", filter=").append(TRIPLE_QUOTE).append(searchFilters).append(TRIPLE_QUOTE);
 		}
 
 		// make the limit, i.e. the number of responses we want
@@ -627,7 +649,6 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 		if (indexClass == null || indexClass.isEmpty()) {
 			indexClass = this.defaultIndexClass;
 		}
-		Utility.requireSafePathSegment(indexClass, "index class");
 
 		File indexClassDirectory = new File(this.schemaFolder, indexClass);
 
@@ -636,9 +657,10 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 		}
 
 		StringBuilder executionScript = new StringBuilder();
-		executionScript.append(searcherOf(indexClass)).append(".removeCorruptedFiles(path_to_files = ")
-				.append(PyUtils.pyQuote(indexClassDirectory.getAbsolutePath().replace("\\", FILE_SEPARATOR)))
-				.append(")");
+		executionScript.append(vectorDatabaseSearcher).append(".searchers['").append(indexClass).append("']");
+
+		executionScript.append(".removeCorruptedFiles(").append("path_to_files = '")
+				.append(indexClassDirectory.getAbsolutePath().replace("\\", FILE_SEPARATOR)).append("')");
 
 		@SuppressWarnings("unchecked")
 		Map<String, String> corruptedFilesToReason = (Map<String, String>) this.pyTranslator
@@ -654,14 +676,17 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	@Override
 	public List<Map<String, Object>> listDocuments(Map<String, Object> parameters) {
-		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
+		String indexClass = this.defaultIndexClass;
+		if (parameters.containsKey(INDEX_CLASS)) {
+			indexClass = (String) parameters.get(INDEX_CLASS);
+		}
 
 		checkSocketStatus();
 
 		StringBuilder listDocumentsCommand = new StringBuilder();
-		listDocumentsCommand.append(searcherOf(indexClass)).append(".list_documents()  if ")
-				.append(this.vectorDatabaseSearcher).append(".searcher_exists(").append(PyUtils.pyQuote(indexClass))
-				.append(") else []");
+		listDocumentsCommand.append(this.vectorDatabaseSearcher).append(".searchers['").append(indexClass).append("']")
+				.append(".list_documents()  if ").append(this.vectorDatabaseSearcher).append(".searcher_exists('")
+				.append(indexClass).append("') else []");
 
 		List<String> sources = (List<String>) pyTranslator.runDirectPy(listDocumentsCommand.toString());
 
@@ -672,8 +697,8 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 			for (String fileName : sources) {
 				Map<String, Object> fileInfo = new HashMap<>();
 				fileInfo.put("fileName", fileName);
-				File thisF = AbstractVectorDatabaseEngine.storedDocument(documentsDir, fileName);
-				if (thisF != null && thisF.isFile()) {
+				File thisF = new File(documentsDir, fileName);
+				if (thisF.exists() && thisF.isFile()) {
 					long fileSizeInBytes = thisF.length();
 					double fileSizeInMB = (double) fileSizeInBytes / (1024);
 					SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
@@ -718,20 +743,25 @@ public class FaissDatabaseEngine extends AbstractVectorDatabaseEngine {
 	 */
 	@Override
 	protected void startServer(int port) {
-		// Detect any legacy .pkl files BEFORE Python starts;
-		// FAISSSearcher.__init__ will
-		// auto-migrate them to .parquet/.npy (and delete the .pkl) as part of the init
-		// script.
-		Map<String, String> pendingPickleMigrations = detectLegacyPickleFiles();
+		this.startServerLock.lock();
+		try {
+			// Detect any legacy .pkl files BEFORE Python starts;
+			// FAISSSearcher.__init__ will
+			// auto-migrate them to .parquet/.npy (and delete the .pkl) as part of the init
+			// script.
+			Map<String, String> pendingPickleMigrations = detectLegacyPickleFiles();
 
-		super.startServer(port);
+			super.startServer(port);
 
-		// In cluster mode the engine folder was just hydrated from cloud and likely
-		// still contains the legacy .pkl entries we just converted locally. Push the
-		// migrated counterparts up and remove the obsolete .pkl from cloud so peers
-		// don't re-pull them.
-		if (!pendingPickleMigrations.isEmpty()) {
-			syncMigratedFilesToCloud(pendingPickleMigrations);
+			// In cluster mode the engine folder was just hydrated from cloud and likely
+			// still contains the legacy .pkl entries we just converted locally. Push the
+			// migrated counterparts up and remove the obsolete .pkl from cloud so peers
+			// don't re-pull them.
+			if (!pendingPickleMigrations.isEmpty()) {
+				syncMigratedFilesToCloud(pendingPickleMigrations);
+			}
+		} finally {
+			this.startServerLock.unlock();
 		}
 	}
 
