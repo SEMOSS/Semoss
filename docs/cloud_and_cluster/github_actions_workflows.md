@@ -16,6 +16,7 @@ The workflows in [.github/workflows](../../.github/workflows/) build Java artifa
 | [docker-build-ubi8.yml](../../.github/workflows/docker-build-ubi8.yml), [docker-build-ubi9.yml](../../.github/workflows/docker-build-ubi9.yml) | UBI application images |
 | [ubuntu2204_cuda.yml](../../.github/workflows/ubuntu2204_cuda.yml) | CUDA application image |
 | [snyk-code.yml](../../.github/workflows/snyk-code.yml) | Source analysis workflow |
+| [history-check.yml](../../.github/workflows/history-check.yml) | Check that every pull request, branch and tag has the current git history |
 
 ## Java artifacts
 
