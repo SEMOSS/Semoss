@@ -256,6 +256,18 @@ public class UserTrackingUtils {
 	 */
 	public static void trackQueryExecution(User user, String databaseId, String queryExecuted, Timestamp startTime,
 			Timestamp endTime, Long executionTime, boolean failed) {
+		trackQueryExecution(UUID.randomUUID().toString(), user, databaseId, queryExecuted, startTime, endTime,
+				executionTime, failed);
+	}
+
+	/**
+	 * Same as above, with the id the row is stored under chosen by the caller, so the same id can be
+	 * attached to the statement itself (for example as a Databricks query tag).
+	 *
+	 * @param trackingId the id of the tracking row
+	 */
+	public static void trackQueryExecution(String trackingId, User user, String databaseId, String queryExecuted,
+			Timestamp startTime, Timestamp endTime, Long executionTime, boolean failed) {
 		if (!Utility.isUserTrackingEnabled()) {
 			return;
 		}
@@ -266,7 +278,7 @@ public class UserTrackingUtils {
 
 		String userId = null;
 		String userType = null;
-		String id = UUID.randomUUID().toString();
+		String id = trackingId;
 		if (user != null) {
 			Pair<String, String> userIdType = User.getPrimaryUserIdAndTypePair(user);
 			userId = userIdType.getValue0();
@@ -298,6 +310,71 @@ public class UserTrackingUtils {
 		} catch (Exception e) {
 			classLogger.error("Failed to track query execution against database {} for user {} (failed={})", databaseId,
 					userId, failed, e);
+		}
+	}
+
+	/**
+	 * Records one call to a billed function engine (AWS Textract or Transcribe) with the quantity
+	 * AWS bills by. No-op when user tracking is disabled. The file's name and text are never stored.
+	 *
+	 * @param user         the user who ran it; may be {@code null}
+	 * @param engineId     the function engine
+	 * @param functionKind {@code TEXTRACT} or {@code TRANSCRIBE}
+	 * @param detail       the Textract operation and features; may be {@code null}
+	 * @param region       the AWS region the call went to; may be {@code null}
+	 * @param startTime    when the call started
+	 * @param endTime      when it finished
+	 * @param failed       whether it failed
+	 * @param pages        the pages Textract processed; {@code null} when not known
+	 * @param audioMillis  the milliseconds of audio Transcribe processed; {@code null} when not known
+	 */
+	public static void trackFunctionExecution(User user, String engineId, String functionKind, String detail,
+			String region, Timestamp startTime, Timestamp endTime, boolean failed, Long pages, Long audioMillis) {
+		if (!Utility.isUserTrackingEnabled()) {
+			return;
+		}
+		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
+		String insertQuery = "INSERT INTO FUNCTION_TRACKING "
+				+ "(ID, USERID, USERTYPE, ENGINEID, FUNCTION_KIND, DETAIL, REGION, START_TIME, END_TIME, "
+				+ "TOTAL_EXECUTION_TIME, FAILED_EXECUTION, PAGES, AUDIO_MS) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)";
+		String userId = null;
+		String userType = null;
+		if (user != null) {
+			Pair<String, String> userIdType = User.getPrimaryUserIdAndTypePair(user);
+			userId = userIdType.getValue0();
+			userType = userIdType.getValue1();
+		}
+		String trackingUserId = userId;
+		String trackingUserType = userType;
+		String id = UUID.randomUUID().toString();
+		try {
+			QueryExecutionUtility.executeUpdate(userTrackingDb, insertQuery, ps -> {
+				int index = 1;
+				ps.setString(index++, id);
+				ps.setString(index++, trackingUserId);
+				ps.setString(index++, trackingUserType);
+				ps.setString(index++, engineId);
+				ps.setString(index++, functionKind);
+				ps.setString(index++, detail);
+				ps.setString(index++, region);
+				ps.setTimestamp(index++, startTime);
+				ps.setTimestamp(index++, endTime);
+				ps.setLong(index++, endTime.getTime() - startTime.getTime());
+				ps.setBoolean(index++, failed);
+				if (pages == null) {
+					ps.setNull(index++, java.sql.Types.BIGINT);
+				} else {
+					ps.setLong(index++, pages);
+				}
+				if (audioMillis == null) {
+					ps.setNull(index++, java.sql.Types.BIGINT);
+				} else {
+					ps.setLong(index++, audioMillis);
+				}
+			});
+		} catch (Exception e) {
+			classLogger.error("Failed to track {} call of function engine {} for user {} (failed={})", functionKind,
+					engineId, userId, failed, e);
 		}
 	}
 

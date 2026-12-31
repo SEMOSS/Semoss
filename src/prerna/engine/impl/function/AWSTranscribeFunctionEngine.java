@@ -32,6 +32,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Timestamp;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -45,11 +46,14 @@ import org.apache.logging.log4j.Logger;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import prerna.auth.User;
 import prerna.engine.api.FunctionTypeEnum;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IStorageEngine;
 import prerna.engine.api.StorageTypeEnum;
 import prerna.engine.impl.CaseInsensitiveProperties;
+import prerna.om.Insight;
+import prerna.util.Constants;
 import prerna.util.Utility;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -169,7 +173,9 @@ public class AWSTranscribeFunctionEngine extends AbstractFunctionEngine {
 			audioFileName = filePathDir.getName();
 			folderPath = this.objectPath + DIR_SEPARATOR + audioFileName;
 
-			output = transcriptionTextFromAudio(folderPath);
+			Object insight = parameterValues.get(Constants.INSIGHT);
+			output = transcriptionTextFromAudio(folderPath,
+					insight instanceof Insight ? ((Insight) insight).getUser() : null);
 
 		} catch (Exception e) {
 			classLogger.error("Failed to transcribe {}", filePath, e);
@@ -179,8 +185,15 @@ public class AWSTranscribeFunctionEngine extends AbstractFunctionEngine {
 		return output;
 	}
 
-	protected String transcriptionTextFromAudio(String audioFilePath) throws Exception {
+	/**
+	 * @param audioFilePath
+	 * @param user          the user the job is recorded for; may be null
+	 */
+	protected String transcriptionTextFromAudio(String audioFilePath, User user) throws Exception {
 		String transcriptionText = null;
+		Timestamp started = new Timestamp(System.currentTimeMillis());
+		boolean failed = true;
+		long[] audioMillis = new long[] { -1L };
 		try {
 			ZoneId zoneId = Utility.getApplicationZoneIdObj();
 			ZonedDateTime now = ZonedDateTime.now(ZoneId.of(zoneId.getId()));
@@ -205,7 +218,8 @@ public class AWSTranscribeFunctionEngine extends AbstractFunctionEngine {
 				TranscriptionJobStatus status = response.transcriptionJob().transcriptionJobStatus();
 
 				if (status == TranscriptionJobStatus.COMPLETED) {
-					transcriptionText = getTranscriptionTextFromS3(jobName);
+					transcriptionText = getTranscriptionTextFromS3(jobName, audioMillis);
+					failed = false;
 					break;
 				} else if (status == TranscriptionJobStatus.FAILED) {
 					classLogger.error("Transcription job {} failed: {}", jobName,
@@ -217,11 +231,19 @@ public class AWSTranscribeFunctionEngine extends AbstractFunctionEngine {
 		} catch (Exception e) {
 			classLogger.error("Failed to transcribe {}", audioFilePath, e);
 			throw e;
+		} finally {
+			AwsFunctionUsage.trackTranscribe(user, this.engineId, this.region, started, failed,
+					audioMillis[0] < 0 ? null : audioMillis[0]);
 		}
 		return transcriptionText;
 	}
 
-	protected String getTranscriptionTextFromS3(String jobName) throws Exception {
+	/**
+	 * @param jobName
+	 * @param audioMillisOut a one element array that gets the length of the audio in milliseconds,
+	 *                       and stays -1 when the transcript does not say
+	 */
+	protected String getTranscriptionTextFromS3(String jobName, long[] audioMillisOut) throws Exception {
 		String transcriptionText = null;
 		Path tempFile = null;
 		try {
@@ -239,6 +261,10 @@ public class AWSTranscribeFunctionEngine extends AbstractFunctionEngine {
 				JSONObject result = jsonobj.getJSONObject("results");
 				JSONArray transcripts = result.getJSONArray("transcripts");
 				transcriptionText = transcripts.getJSONObject(0).getString("transcript");
+				Long audioMillis = AwsFunctionUsage.audioMillis(result);
+				if (audioMillis != null) {
+					audioMillisOut[0] = audioMillis;
+				}
 			} finally {
 				if (tempFile != null) {
 					try {
