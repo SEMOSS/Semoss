@@ -44,9 +44,11 @@ point is the `ExecuteNodeCode` agent platform tool (see
   `<BaseFolder>/js/node_env`).
 - `NODE_PERMISSION_FLAGS` - optional raw flags inserted before the worker
   script, e.g. the node permission model for your node version:
-  `--permission --allow-fs-read=... --allow-fs-write=... --allow-worker`.
+  `--permission --allow-fs-read=... --allow-fs-write=... --allow-worker --allow-net`.
   The worker itself needs read access to this folder and read/write on its
-  insight scratch folder, plus `--allow-worker` for its executor threads.
+  insight scratch folder, plus `--allow-worker` for its executor threads and
+  `--allow-net` for the socket it answers on. `--allow-net` is a flag of Node 25
+  and later.
 - `NODE_IDLE_TIMEOUT` - idle minutes before a user's worker self-exits
   (default 30).
 

@@ -123,8 +123,9 @@ COPY --from=tomcat_builder /usr/local/bin/nono /usr/local/bin/nono
 COPY --from=tomcat_builder /usr/bin/openshell /usr/local/bin/openshell
 
 ENV DEBIAN_FRONTEND=noninteractive
+# libatomic1: a system library that the Node.js binary below loads
 RUN	apt-get update -qq \
-	&& apt-get install -y -qq git curl unzip lsof vim nano ca-certificates openssl libssl3
+	&& apt-get install -y -qq git curl unzip lsof vim nano ca-certificates openssl libssl3 libatomic1
 
 RUN curl -fsSL https://rclone.org/install.sh | bash \
 	&& chmod 755 /usr/bin/rclone
@@ -148,8 +149,8 @@ COPY --from=quay.io/semoss/python-builder:3.14-cpu  /usr/lib/python /usr/lib/pyt
 # assembly includes it). AGENT_DEFAULT_TOOLS_ENABLE_NODE is seeded false so
 # the runtime env passthrough scripts have a line to sed, matching the other
 # agent tool flags.
-ARG NODE_VERSION=24.24.0
-# Node 24.24.0 comes with npm 11.21.3. Track the newest 11.x, so npm patch
+ARG NODE_VERSION=26.15.1
+# Node 26.15.1 comes with npm 11.21.3. Track the newest 11.x, so npm patch
 # releases land on rebuild; pin an exact version to freeze.
 ARG NPM_VERSION=11
 ENV NODE_HOME=/opt/node
