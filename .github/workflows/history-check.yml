@@ -1,0 +1,54 @@
+name: History check
+
+# Every pull request, branch and tag has to start from the first commits in KNOWN. One that does not comes from an outdated clone.
+# Do not merge such a pull request. Put its branch back to its last good commit while the pull request is still open, and replace that clone.
+# If a branch is meant to have a first commit of its own, add that commit to KNOWN.
+# The hourly run looks at all branches, tags and open pull requests. When it fails, GitHub writes to the person who last changed the schedule below.
+on:
+  pull_request:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  check:
+    name: Git history is clean
+    if: github.event_name != 'schedule' || github.repository == 'SEMOSS/Semoss'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Look at the first commits
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          URL: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+          KNOWN: 5e8152e2b4f0c751a0df22ab6333021ccfe1aa76 bbd5b1c72a93274174b73bead8e35bc277c73503 fce9e386e7797903b032cffc217e09185b830526
+        run: |
+          git init -q --bare --object-format=sha1 all.git
+          get() { git -C all.git fetch -q --no-tags --filter=tree:0 --stdin "$URL"; }
+          if [ "$PULL_REQUEST" ]; then
+            echo "$PULL_REQUEST" > numbers.txt
+          else
+            printf '%s\n' '+refs/*:refs/*' '^refs/pull/*' | get
+            gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" --jq '.[].number' > numbers.txt
+          fi
+          sed 's#.*#+refs/pull/&/head:refs/pull/&/head#' numbers.txt | get
+          firsts=$(git -C all.git rev-list --max-parents=0 --all)
+          [ "$firsts" ] || { echo '::error::GitHub sent no commits. Run this check again.'; exit 1; }
+          bad=0
+          for first in $firsts; do
+            case " $KNOWN " in *" $first "*) continue ;; esac
+            bad=1
+            if [ "$PULL_REQUEST" ]; then
+              echo '::error title=Do not merge this pull request::It brings along commits from an outdated clone. Make a new clone, bring your changes over, and push this branch again with --force while the pull request is still open.'
+            else
+              git -C all.git for-each-ref --contains "$first" --format='::error::%(refname:lstrip=1) does not start from a known commit. Last change by %(authorname)%(taggername) on %(creatordate:short)'
+            fi
+          done
+          [ "$bad" = 0 ] && echo "Fine: $(git -C all.git for-each-ref | wc -l) branches, tags and pull requests, $(git -C all.git rev-list --count --all) commits"
+          exit "$bad"
