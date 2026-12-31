@@ -52,6 +52,9 @@ import org.apache.logging.log4j.Logger;
  */
 public final class AgentRunStreamService {
 
+	/** Internal completion metadata, in addition to the ordinary content and tool deltas. */
+	public static final String RESPONSE_ITEM = "response_item";
+
 	/** Logs suppressed stream types and buffer overflows. */
 	private static final Logger logger = LogManager.getLogger(AgentRunStreamService.class);
 
@@ -141,6 +144,15 @@ public final class AgentRunStreamService {
 		private int modelCallOrdinal = 0;
 		/** The item id of the reply streaming at the moment, or null. */
 		private String activeMessageId = null;
+		/** Responses may produce several messages within one model call. */
+		private int messageCount;
+		private String lastSavedMessageId;
+		/** Completed text items still belonging to the unfinished model call. */
+		private final StringBuilder precedingText = new StringBuilder();
+		private Integer outputIndex;
+		private String formattedText;
+		/** Provider calls already published before the saved reply reached the harness. */
+		private final Set<String> providerTools = new HashSet<>();
 		/** The text the streaming reply has so far. */
 		private final StringBuilder messageText = new StringBuilder();
 		/** The item id of the reasoning streaming at the moment, or null. */
@@ -220,11 +232,24 @@ public final class AgentRunStreamService {
 		}
 		// Model text arrives as content deltas, reasoning as thinking deltas
 		String streamType = String.valueOf(envelope.get("stream_type"));
-		if ("content".equals(streamType)) {
+		Integer index = data.get("output_index") instanceof Number n ? n.intValue() : null;
+		if (RESPONSE_ITEM.equals(streamType)) {
+			if (data.get("text") instanceof String text && !text.isEmpty()) {
+				acceptMessage(session, index, text, true);
+			} else if (data.get("id") instanceof String id && data.get("name") instanceof String name) {
+				Map<String, Object> args = data.get("arguments") instanceof Map<?, ?> map
+						? (Map<String, Object>) map : Map.of();
+				Map<String, Object> item = AgentStreamItems.toolItem(id, name, args, null, AgentStreamItems.TOOL_COMPLETED);
+				if (data.get("output") instanceof String output) {
+					item.put("output", AgentStreamItems.truncate(output, AgentStreamItems.MAX_TOOL_OUTPUT_CHARS));
+				}
+				publishProviderTool(jobId, item);
+			}
+		} else if ("content".equals(streamType)) {
 			// A piece of the reply
 			Object delta = data.get("content");
 			if (delta instanceof String && !((String) delta).isEmpty()) {
-				appendMessageDelta(session, (String) delta);
+				acceptMessage(session, index, (String) delta, false);
 			}
 		} else if ("thinking".equals(streamType)) {
 			// A piece of the model's reasoning
@@ -254,9 +279,13 @@ public final class AgentRunStreamService {
 		try {
 			// Whatever the previous call left streaming completes first
 			completeActiveReasoningLocked(session);
-			completeActiveMessageLocked(session, null, null);
+			completeActiveMessageLocked(session, null, session.formattedText);
 			// The next call's items take their ids from this count
 			session.modelCallOrdinal++;
+			session.messageCount = 0;
+			session.lastSavedMessageId = null;
+			session.precedingText.setLength(0);
+			session.providerTools.clear();
 		} finally {
 			session.lock.unlock();
 		}
@@ -284,10 +313,27 @@ public final class AgentRunStreamService {
 			if (session.expiresAtMs != null) {
 				return;
 			}
+			// A result tool can deliver a separate saved reply without another
+			// model call. Only suppress a replay of the same saved message.
+			if (session.activeMessageId == null && messageId != null && messageId.equals(session.lastSavedMessageId)) {
+				return;
+			}
+			session.lastSavedMessageId = messageId;
+			boolean alreadySent = !session.precedingText.isEmpty();
+			session.precedingText.setLength(0);
+			// Only the last item can carry the saved message ID. Its text must
+			// not include earlier items or lose citations to a legacy snapshot.
+			if (session.activeMessageId != null && session.outputIndex != null) {
+				completeActiveMessageLocked(session, messageId, session.formattedText);
+				return;
+			}
+			if (session.activeMessageId == null && alreadySent) {
+				return;
+			}
 			// Nothing streamed, as from a model call that sent no deltas: the reply
 			// goes out as a started and a completed item at once
 			if (session.activeMessageId == null && finalText != null && !finalText.isBlank()) {
-				String itemId = AgentStreamItems.messageItemId(session.runId, session.modelCallOrdinal);
+				String itemId = nextMessageId(session);
 				emitLocked(session, TYPE_ITEM_STARTED, Map.of("item",
 						AgentStreamItems.messageItem(itemId, finalText, messageId)));
 				emitLocked(session, TYPE_ITEM_COMPLETED, Map.of("item",
@@ -360,6 +406,32 @@ public final class AgentRunStreamService {
         // Each snapshot goes out whole, as a completed item
         publishItemEvent(runId, TYPE_ITEM_COMPLETED, item);
     }
+
+	/**
+	 * Publish a provider-executed call once, whether it arrives first in the
+	 * provider stream or only with the saved response. Never dispatch the tool.
+	 */
+	public void publishProviderTool(String runId, Map<String, Object> item) {
+		Session session = sessionFor(runId);
+		if (session == null || !(item.get("id") instanceof String id) || id.isBlank()) {
+			return;
+		}
+		session.lock.lock();
+		try {
+			if (session.expiresAtMs != null || !session.providerTools.add(id)) {
+				return;
+			}
+			completeActiveReasoningLocked(session);
+			finishProviderItemLocked(session);
+			Map<String, Object> started = new LinkedHashMap<>(item);
+			started.remove("output");
+			started.put("status", AgentStreamItems.TOOL_RUNNING);
+			emitLocked(session, TYPE_ITEM_STARTED, Map.of("item", started));
+			emitLocked(session, TYPE_ITEM_COMPLETED, Map.of("item", item));
+		} finally {
+			session.lock.unlock();
+		}
+	}
 
 	/**
 	 * Sends a tool call's item as started.
@@ -521,7 +593,11 @@ public final class AgentRunStreamService {
 			if (session.expiresAtMs == null) {
 				// The reply streaming now is what the user saw of it; between model
 				// calls no reply is streaming
-				session.textAtEnd = session.activeMessageId == null ? null : session.messageText.toString();
+				String text = session.precedingText.toString();
+				if (session.activeMessageId != null) {
+					text += (text.isEmpty() ? "" : "\n\n") + session.messageText;
+				}
+				session.textAtEnd = text.isEmpty() ? null : text;
 				// Pollers can still read the ended stream until the grace period
 				// passes
 				session.expiresAtMs = System.currentTimeMillis() + TERMINAL_GRACE_MS;
@@ -571,26 +647,48 @@ public final class AgentRunStreamService {
 		return runId == null ? null : sessions.get(runId);
 	}
 
-	/**
-	 * Adds a piece of reply text: the model call's first piece starts the reply's
-	 * item, and each piece goes out as an update carrying it.
-	 */
-	private void appendMessageDelta(Session session, String delta) {
+	private static String nextMessageId(Session session) {
+		String id = AgentStreamItems.messageItemId(session.runId, session.modelCallOrdinal);
+		int ordinal = session.messageCount++;
+		return ordinal == 0 ? id : id + ":" + ordinal;
+	}
+
+	/** Close one item, retaining its visible text until the whole response is saved. */
+	private void finishProviderItemLocked(Session session) {
+		if (session.activeMessageId != null) {
+			if (!session.precedingText.isEmpty()) {
+				session.precedingText.append("\n\n");
+			}
+			session.precedingText.append(session.formattedText != null ? session.formattedText : session.messageText);
+			completeActiveMessageLocked(session, null, session.formattedText);
+		}
+	}
+
+	/** A new provider output index starts a separate message within this call. */
+	private void acceptMessage(Session session, Integer index, String delta, boolean complete) {
 		session.lock.lock();
 		try {
-			// The run ended: text from a model call a stop could not interrupt is
-			// dropped, so what the user saw stays as it was
 			if (session.expiresAtMs != null) {
 				return;
 			}
-			// Reply text completes the reasoning streaming before it
 			completeActiveReasoningLocked(session);
-			// The call's first piece starts the reply item, named by the call's count
+			if (index != null && session.outputIndex != null && !index.equals(session.outputIndex)) {
+				finishProviderItemLocked(session);
+			}
 			if (session.activeMessageId == null) {
-				session.activeMessageId = AgentStreamItems.messageItemId(session.runId, session.modelCallOrdinal);
-				session.messageText.setLength(0);
+				session.activeMessageId = nextMessageId(session);
 				emitLocked(session, TYPE_ITEM_STARTED, Map.of("item",
 						AgentStreamItems.messageItem(session.activeMessageId, "", null)));
+			}
+			if (index != null) {
+				session.outputIndex = index;
+			}
+			if (complete) {
+				// Wait for the next item or the saved message ID before closing.
+				session.formattedText = delta;
+				if (!session.messageText.isEmpty()) {
+					return;
+				}
 			}
 			// The full text is kept for the completed item and for markTerminal
 			session.messageText.append(delta);
@@ -651,6 +749,8 @@ public final class AgentRunStreamService {
 				AgentStreamItems.messageItem(session.activeMessageId, text, messageId)));
 		// No reply streams until the next piece starts one
 		session.activeMessageId = null;
+		session.outputIndex = null;
+		session.formattedText = null;
 		session.messageText.setLength(0);
 	}
 
