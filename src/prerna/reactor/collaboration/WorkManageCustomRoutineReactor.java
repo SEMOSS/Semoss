@@ -65,11 +65,13 @@ public class WorkManageCustomRoutineReactor extends AbstractCollaborationReactor
 							+ "not a sub-agent: do not wait for it or check it with sub-agent tools. Tell the owner "
 							+ "it started and where the result will go. To see whether it finished, use ListRoutines "
 							+ "later, only if the owner asks."));
+		case "clone":
+			return mapResult(WorkCustomRoutine.clone(user, routineId));
 		case "delete":
 			WorkCustomRoutine.delete(user, routineId);
 			return mapResult(Map.of("routineId", routineId, "deleted", true));
 		default:
-			throw new IllegalArgumentException("action must be pause, resume, run or delete");
+			throw new IllegalArgumentException("action must be pause, resume, run, clone or delete");
 		}
 	}
 
@@ -84,12 +86,13 @@ public class WorkManageCustomRoutineReactor extends AbstractCollaborationReactor
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Pauses, resumes, runs now, or deletes one of the owner's routines, by its id from ListRoutines. When "
+				"Pauses, resumes, runs now, clones, or deletes one of the owner's routines, by its id from ListRoutines. When "
 						+ "the owner asks to run, test, try or preview a routine, call this with action run right away: the "
 						+ "owner approves it on a card, so never tell them to do it themselves. A run uses today's data and "
 						+ "runs on its own, apart from this chat, for a few minutes; it is not a sub-agent, so do not wait "
 						+ "for it. Its result shows in Routines and goes where the routine delivers; ListRoutines shows "
-						+ "whether it is still running.")
-				.key(ROUTINE_ID, "Id of the routine, from ListRoutines.").key(ACTION, "pause, resume, run or delete.");
+						+ "whether it is still running. Clone creates a copy of the routine with the same settings, turned off, "
+						+ "so the owner can customize it.")
+				.key(ROUTINE_ID, "Id of the routine, from ListRoutines.").key(ACTION, "pause, resume, run, clone or delete.");
 	}
 }
