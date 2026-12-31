@@ -28,6 +28,7 @@
 package prerna.io.connector;
 
 import prerna.auth.AuthProvider;
+import prerna.io.connector.ms.obo.MicrosoftOboScope;
 import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
@@ -52,6 +53,17 @@ public abstract class AbstractConnectorReactor extends AbstractReactor {
 	@Override
 	public final NounMetadata execute() {
 		requireLogin(getAuthProvider());
-		return executeAuthenticated();
+		// null, so nothing changes, unless this is a Microsoft reactor and
+		// ms_agent_mode is obo
+		try (MicrosoftOboScope obo = MicrosoftOboScope.openFor(getAuthProvider(), this.insight)) {
+			try {
+				return executeAuthenticated();
+			} catch (RuntimeException e) {
+				// a 401 from Graph drops the agent's cached token, so the next run gets a
+				// fresh one
+				MicrosoftOboScope.onFailure(e);
+				throw e;
+			}
+		}
 	}
 }
