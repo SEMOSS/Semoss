@@ -1,6 +1,7 @@
 name: Docker in Docker Builder
-# Publishes the image that has the Docker command line in it, for amd64 and arm64
-# under one tag. Docker picks the one that matches the machine it runs on.
+# Publishes the image that has the Docker command line in it as `latest` and under
+# the date it was built. Each tag holds amd64 and arm64, and Docker picks the one
+# that matches the machine it runs on.
 on:
   workflow_dispatch:
   # Weekly rebuild picks up Ubuntu and Docker security fixes with no code change.
@@ -17,8 +18,6 @@ permissions:
 
 env:
   IMAGE: quay.io/semoss/dind-builder
-  # The Ubuntu version is BASE_TAG in docker/Dockerfile.dind. Change both together.
-  TAG: ubuntu26
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -63,8 +62,8 @@ jobs:
           no-cache: true
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
 
-      # The tag moves only after this passes, so a broken image never gets it.
-      - name: Verify Ubuntu and Docker
+      # The tags are set only after this passes, so a broken image never gets one.
+      - name: Verify architecture and Docker
         shell: bash
         run: |
           set -euo pipefail
@@ -72,8 +71,6 @@ jobs:
           docker pull "$image_ref"
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$image_ref" bash -c '
             set -euo pipefail
-            . /etc/os-release
-            test "ubuntu${VERSION_ID%%.*}" = "'"$TAG"'"
             test "$(dpkg --print-architecture)" = "${{ matrix.arch }}"
             docker version
             docker buildx version
@@ -96,7 +93,8 @@ jobs:
           retention-days: 1
 
   # ---------------------------------------------------------------------------
-  # Stitch the per-arch digests into one tagged manifest list.
+  # Stitch the per-arch digests into one manifest list, tagged with the date and
+  # `latest`. A second build on the same day replaces that day's tag.
   # ---------------------------------------------------------------------------
   merge:
     needs: build
@@ -119,12 +117,21 @@ jobs:
           username: ${{ secrets.QUAY_ROBOT_USERNAME }}
           password: ${{ secrets.QUAY_ROBOT_PASSWORD }}
 
+      - name: Compute tags
+        id: tags
+        shell: bash
+        run: |
+          date_tag=$(date -u +'%Y-%m-%d')
+          tags=( "-t" "${IMAGE}:${date_tag}" "-t" "${IMAGE}:latest" )
+          echo "args=${tags[*]}" >> "$GITHUB_OUTPUT"
+          echo "date_tag=${date_tag}" >> "$GITHUB_OUTPUT"
+
       - name: Create and push manifest list
         working-directory: /tmp/digests
         shell: bash
         run: |
-          docker buildx imagetools create -t "${IMAGE}:${TAG}" \
+          docker buildx imagetools create ${{ steps.tags.outputs.args }} \
             $(printf "${IMAGE}@sha256:%s " *)
 
       - name: Inspect manifest list
-        run: docker buildx imagetools inspect "${IMAGE}:${TAG}"
+        run: docker buildx imagetools inspect "${IMAGE}:${{ steps.tags.outputs.date_tag }}"
