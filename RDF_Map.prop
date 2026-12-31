@@ -123,8 +123,12 @@ NODE_ENV_DIR C:\\workspace\\Semoss\\js\\node_env
 # User processes, chroot and sandbox
 # ------------------------------------------------------------
 ULIMIT_PROCESS
-CHROOT_DIR
+# On/off switch for every jail, whatever SANDBOX_MODE is. When on, files opened by project reactors
+# also stay inside the user's folder.
 CHROOT_ENABLE	false
+# Parent folder for each user's folder. Used by every mode.
+CHROOT_DIR
+# For the fakechroot jail. Comma-separated host paths linked into each user's folder.
 CHROOT_SYMLINK_PATHS
 # Python user-process sandbox mode: FAKECHROOT (the default, and what any other value means),
 # NAMESPACE (the Linux namespace jail), NONO (a Landlock process jail per user; needs the nono CLI
@@ -182,7 +186,8 @@ OPENSHELL_WORKER_MAX_CLIENTS
 NONO_CLI
 # Base folder for per-user nono workspaces; keep it short (default <user chroot folder>/.nono-sandbox)
 NONO_ROOT_DIR
-# Short parent folder for per-worker io sockets (default <NONO_ROOT_DIR>/<user>/io)
+# Short parent folder for per-worker io sockets, such as /tmp/nono-io. The default,
+# <NONO_ROOT_DIR>/<user>/io, includes the login id, and Linux limits a socket path to 107 characters.
 NONO_IO_DIR
 # true gives workers unrestricted outbound network and ignores NONO_ALLOW_DOMAINS (default false)
 NONO_ALLOW_ALL_NETWORK
