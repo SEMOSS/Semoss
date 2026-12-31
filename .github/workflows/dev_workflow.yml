@@ -94,7 +94,7 @@ jobs:
       image: public.ecr.aws/docker/library/maven:3.10.3-amazoncorretto-21-debian
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
@@ -122,7 +122,7 @@ jobs:
       image: public.ecr.aws/docker/library/maven:3.10.3-amazoncorretto-21-debian
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       # - name: Setup Java
       #   uses: actions/setup-java@v2
       #   with:
@@ -192,7 +192,7 @@ jobs:
       image: public.ecr.aws/docker/library/maven:3.10.3-amazoncorretto-21-debian
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       # - name: Setup Java
       #   uses: actions/setup-java@v2
       #   with:
