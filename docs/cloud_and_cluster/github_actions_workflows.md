@@ -10,6 +10,7 @@ The workflows in [.github/workflows](../../.github/workflows/) build Java artifa
 | [python-builder.yml](../../.github/workflows/python-builder.yml) | Python runtime/dependency image |
 | [sandbox-builder.yml](../../.github/workflows/sandbox-builder.yml) | OpenShell sandbox image: python-builder plus the `py/` worker ([details](../deployment/executor_sandbox.md#image)) |
 | [tomcat-builder.yml](../../.github/workflows/tomcat-builder.yml) | Java/Tomcat builder image |
+| [dind-builder.yml](../../.github/workflows/dind-builder.yml) | Ubuntu image with the Docker command line, for building images from inside a container (amd64 and arm64) |
 | [all-docker-builds.yml](../../.github/workflows/all-docker-builds.yml) | Application image build orchestration |
 | [ubuntu2204.yml](../../.github/workflows/ubuntu2204.yml), [ubuntu2404.yml](../../.github/workflows/ubuntu2404.yml), [ubuntu2604.yml](../../.github/workflows/ubuntu2604.yml) | Ubuntu application images |
 | [al2023.yml](../../.github/workflows/al2023.yml) | Amazon Linux application image |
@@ -20,7 +21,7 @@ The workflows in [.github/workflows](../../.github/workflows/) build Java artifa
 
 ## Java artifacts
 
-The current core CI uses a Maven 3.9.9 / Java 21 container. It sets `ci.version` and chooses development or publication paths based on the workflow event and repository configuration. Test execution is affected by the configured skip variable; a successful publishing job is not by itself proof that all integrations ran.
+The current core CI uses a Maven 3.10.3 / Java 21 container. It sets `ci.version` and chooses development or publication paths based on the workflow event and repository configuration. Test execution is affected by the configured skip variable; a successful publishing job is not by itself proof that all integrations ran.
 
 Semoss produces core artifacts, including the `org.semoss:semoss` jar consumed by Monolith. [Monolith's workflow](https://github.com/SEMOSS/Monolith/blob/dev/.github/workflows/monolith_dev_workflow.yml) builds the web application. Keep their artifact versions compatible.
 
