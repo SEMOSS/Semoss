@@ -159,6 +159,7 @@ COPY --from=fakechroot_builder /usr/local/lib/fakechroot /usr/local/lib/fakechro
 
 # Single consolidated dnf install (without playwright)
 # Adding [procps] to avoid error: "java.io.IOException: Cannot run program "pkill""
+# Adding [libatomic], a system library that the Node.js binary below loads
 RUN dnf install -y --setopt=install_weak_deps=False \
         git \
         unzip \
@@ -170,6 +171,7 @@ RUN dnf install -y --setopt=install_weak_deps=False \
         util-linux \
         glibc-langpack-en \
 		procps \
+        libatomic \
         tar \
         gzip \
     && dnf clean all
@@ -197,8 +199,8 @@ COPY --from=quay.io/semoss/python-builder:3.14-cpu /usr/lib/python /usr/lib/pyth
 # assembly includes it). AGENT_DEFAULT_TOOLS_ENABLE_NODE is seeded false so
 # the runtime env passthrough scripts have a line to sed, matching the other
 # agent tool flags.
-ARG NODE_VERSION=24.24.0
-# Node 24.24.0 comes with npm 11.21.3. Track the newest 11.x, so npm patch
+ARG NODE_VERSION=26.15.1
+# Node 26.15.1 comes with npm 11.21.3. Track the newest 11.x, so npm patch
 # releases land on rebuild; pin an exact version to freeze.
 ARG NPM_VERSION=11
 ENV NODE_HOME=/opt/node

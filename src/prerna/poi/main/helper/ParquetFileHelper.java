@@ -28,6 +28,7 @@
 package prerna.poi.main.helper;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -43,6 +44,7 @@ import dev.hardwood.HardwoodContext;
 import dev.hardwood.InputFile;
 import dev.hardwood.metadata.LogicalType;
 import dev.hardwood.reader.ParquetFileReader;
+import dev.hardwood.reader.ParquetReadException;
 import dev.hardwood.reader.RowReader;
 import dev.hardwood.schema.ColumnSchema;
 import dev.hardwood.schema.FileSchema;
@@ -359,12 +361,17 @@ public class ParquetFileHelper {
 	 * Reads the next row, holding the values of the current headers in their order.
 	 *
 	 * @return The row's values, or null once every row has been read
+	 * @throws UncheckedIOException when the file cannot be read any further
 	 */
 	public Object[] getNextRow() {
-		if (!this.rowReader.hasNext()) {
-			return null;
+		try {
+			if (!this.rowReader.hasNext()) {
+				return null;
+			}
+			this.rowReader.next();
+		} catch (IOException e) {
+			throw new UncheckedIOException("Failed to read the next row of the parquet file: " + e.getMessage(), e);
 		}
-		this.rowReader.next();
 
 		Object[] row = new Object[this.currHeaders.length];
 		for (int i = 0; i < this.currHeaders.length; i++) {
@@ -388,7 +395,12 @@ public class ParquetFileHelper {
 	 */
 	public void clear() {
 		if (this.rowReader != null) {
-			this.rowReader.close();
+			// the file below is closed even when the row reader cannot be
+			try {
+				this.rowReader.close();
+			} catch (IOException e) {
+				classLogger.error("Failed to close parquet row reader: {}", e.getMessage(), e);
+			}
 			this.rowReader = null;
 		}
 		if (this.fileReader != null) {
@@ -407,7 +419,8 @@ public class ParquetFileHelper {
 	 *
 	 * @param fileLocation The path of the parquet file
 	 * @return Each header with its data type, in file order
-	 * @throws IOException                   when the file cannot be read
+	 * @throws IOException                   when the file cannot be read or is
+	 *                                       damaged
 	 * @throws UnsupportedOperationException for nested or repeated columns
 	 */
 	public static Map<String, SemossDataType> getHeadersAndDataTypes(String fileLocation) throws IOException {
@@ -423,6 +436,8 @@ public class ParquetFileHelper {
 				headersPlusDataTypes.put(column.name(), ParquetColumnType.of(column).semossType);
 			}
 			return headersPlusDataTypes;
+		} catch (ParquetReadException e) {
+			throw new IOException("Failed to read the parquet file: " + e.getMessage(), e);
 		}
 	}
 
