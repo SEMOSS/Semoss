@@ -30,6 +30,7 @@ package prerna.util.git;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -39,8 +40,10 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.lib.StoredConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -50,7 +53,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Which file of a repository a path names when files are added, removed and
- * read from an older version.
+ * read from an older version, where a new repository is made, and which remote
+ * a branch uses.
  */
 class GitRepoUtilsUnitTests {
 
@@ -116,6 +120,39 @@ class GitRepoUtilsUnitTests {
 		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
 				() -> GitRepoUtils.getFile("zzzzzz", "assets/note.txt", repositoryFolder));
 		assertFalse(refused.getMessage().contains(repositoryFolder));
+	}
+
+	@Test
+	void aNewRepositoryIsNotMadeThroughALink() throws Exception {
+		Path project = Files.createDirectories(this.folder.resolve("other/version"));
+		Path elsewhere = this.folder.resolve("elsewhere");
+		Files.createSymbolicLink(project.resolve(".git"), elsewhere.resolve("repository"));
+		Files.createSymbolicLink(project.resolve(".gitignore"), elsewhere.resolve("ignored"));
+		Files.createDirectories(elsewhere);
+
+		GitRepoUtils.init(project.toString());
+
+		try (Stream<Path> made = Files.list(elsewhere)) {
+			assertEquals(List.of(), made.toList());
+		}
+	}
+
+	@Test
+	void theRemoteOfABranchIsTheOneItTracksOrOrigin() throws Exception {
+		StoredConfig settings = this.git.getRepository().getConfig();
+		settings.setString("remote", "origin", "url", "https://host/team/mine.git");
+		settings.setString("remote", "team", "url", "https://host/team/shared.git");
+		settings.save();
+		String repositoryFolder = this.repository.toString();
+
+		assertEquals("https://host/team/mine.git", GitRepoUtils.getConfigRemoteURL(repositoryFolder, null));
+		assertEquals("https://host/team/shared.git", GitRepoUtils.getConfigRemoteURL(repositoryFolder, "team"));
+		assertNull(GitRepoUtils.getConfigRemoteURL(repositoryFolder, "missing"));
+
+		settings.setString("branch", this.git.getRepository().getBranch(), "remote", "team");
+		settings.save();
+
+		assertEquals("https://host/team/shared.git", GitRepoUtils.getConfigRemoteURL(repositoryFolder, null));
 	}
 
 	private Path write(String file, String text) throws Exception {

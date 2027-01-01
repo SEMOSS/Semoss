@@ -51,6 +51,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
+import prerna.util.git.GitRepoGuard;
 import prerna.util.git.GitRepoUtils;
 
 public class DeleteAppAssetsReactor extends AbstractReactor {
@@ -119,7 +120,7 @@ public class DeleteAppAssetsReactor extends AbstractReactor {
 		// Using git add --update (setUpdate=true) to detect all deletions on disk
 		// This is more reliable than GitDestroyer.removeSpecificFiles() which uses
 		// addFilepattern and can silently fail if the pattern doesn't match the index
-		try (Git git = Git.open(new File(versionGitFolder))) {
+		try (Git git = GitRepoGuard.open(new File(versionGitFolder))) {
 			git.add().addFilepattern(".").setUpdate(true).call();
 		} catch (Exception e) {
 			classLogger.error("Error staging deleted files in git for project {}", projectId, e);

@@ -34,8 +34,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.logging.log4j.LogManager;
@@ -44,6 +44,7 @@ import org.apache.logging.log4j.Logger;
 import prerna.auth.User;
 import prerna.om.ClientProcessWrapper;
 import prerna.util.CmdExecUtil;
+import prerna.util.sandbox.SandboxEnv;
 
 /**
  * Runs shell commands <b>inside</b> the user's OpenShell sandbox.
@@ -166,12 +167,13 @@ public final class OpenShellShellRunner {
 					classLogger.warn("Refresh before shell command failed", refreshError);
 				}
 			}
+			Map<String, String> environment = SandboxEnv.gitIdentity(user);
 			if (trimmed.startsWith("cd ") || trimmed.equals("cd")) {
 				String target = trimmed.length() > 2 ? trimmed.substring(3).trim() : "/";
 				if (target.equals("~")) {
 					target = "/";
 				}
-				Outcome resolved = runInSandbox(sandboxName, dir, "cd " + target + " && pwd");
+				Outcome resolved = runInSandbox(sandboxName, environment, dir, "cd " + target + " && pwd");
 				// pwd runs last, so the directory is the last line. The lines before it come
 				// from the login shell or from the rest of the line that was typed.
 				String printed = resolved.output.stripTrailing();
@@ -187,7 +189,7 @@ public final class OpenShellShellRunner {
 				String before = printed.substring(0, lastLineStart).stripTrailing();
 				return new Result(before.isEmpty() ? newDir : before, newDir, true);
 			}
-			Outcome outcome = runInSandbox(sandboxName, dir, trimmed);
+			Outcome outcome = runInSandbox(sandboxName, environment, dir, trimmed);
 			// Shell writes are not requests on the python socket, so they do not pass the
 			// fetch-back hook there. Reconcile here too, which brings what a `git commit`
 			// or a `cat > file` wrote back to the host.
@@ -248,6 +250,7 @@ public final class OpenShellShellRunner {
 	 * printed.
 	 *
 	 * @param sandboxName the sandbox to run in
+	 * @param environment the variables to add to the command's environment
 	 * @param workingDir  the directory to start in; the shell starts in its own
 	 *                    default directory when the sandbox does not have it
 	 * @param command     the shell line to run
@@ -255,10 +258,9 @@ public final class OpenShellShellRunner {
 	 * @throws IOException when the CLI cannot be started or its output cannot be
 	 *                     read
 	 */
-	private static Outcome runInSandbox(String sandboxName, String workingDir, String command) throws IOException {
-		List<String> argv = new ArrayList<>(
-				Arrays.asList(OpenShellTransport.cliPath(), "sandbox", "exec", "-n", sandboxName, "--", "bash", "-lc",
-						"cd " + CmdExecUtil.quoteArgument(workingDir) + " 2>/dev/null; " + command));
+	private static Outcome runInSandbox(String sandboxName, Map<String, String> environment, String workingDir,
+			String command) throws IOException {
+		List<String> argv = describeCommand(sandboxName, environment, workingDir, command);
 		Path capture = Files.createTempFile("openshell-shell-", ".out");
 		try {
 			ProcessBuilder builder = new ProcessBuilder(argv);
@@ -307,12 +309,22 @@ public final class OpenShellShellRunner {
 	 * it.
 	 *
 	 * @param sandboxName the sandbox to run in
+	 * @param environment the variables to add to the command's environment
 	 * @param workingDir  the directory to start in
 	 * @param command     the shell line to run
 	 * @return the CLI and its arguments, in order
 	 */
-	public static List<String> describeCommand(String sandboxName, String workingDir, String command) {
-		return Arrays.asList(OpenShellTransport.cliPath(), "sandbox", "exec", "-n", sandboxName, "--", "bash", "-lc",
-				"cd " + CmdExecUtil.quoteArgument(workingDir) + " 2>/dev/null; " + command);
+	public static List<String> describeCommand(String sandboxName, Map<String, String> environment, String workingDir,
+			String command) {
+		List<String> argv = new ArrayList<>(
+				List.of(OpenShellTransport.cliPath(), "sandbox", "exec", "-n", sandboxName, "--"));
+		if (!environment.isEmpty()) {
+			// the CLI's own environment does not reach the sandbox, so env sets the
+			// variables there
+			argv.add("env");
+			environment.forEach((name, value) -> argv.add(name + "=" + value));
+		}
+		argv.addAll(List.of("bash", "-lc", "cd " + CmdExecUtil.quoteArgument(workingDir) + " 2>/dev/null; " + command));
+		return argv;
 	}
 }

@@ -33,6 +33,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.when;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -50,6 +55,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
+
+import prerna.auth.AccessToken;
+import prerna.auth.AuthProvider;
+import prerna.auth.User;
+import prerna.util.SymlinkHelper;
+import prerna.util.Utility;
 
 /**
  * Tests the folders, the copies and the command line that run a script under
@@ -570,6 +582,37 @@ class NonoSandboxUnitTests {
 			assertTrue(out.contains("OK_DEVNULL"), out);
 			assertFalse(Files.exists(Path.of(probeFile)));
 			NonoSecrets.cleanupFile(baseProfile);
+		} finally {
+			org.apache.commons.io.FileUtils.deleteQuietly(base.toFile());
+		}
+	}
+
+	@Test
+	void liveNonoCommandHasTheNameAndEmailOfTheUser() throws Exception {
+		Assumptions.assumeTrue(isNonoAvailable(), "nono is not installed or cannot run a sandboxed command here");
+
+		Path base = createLiveTestFolder("nono-git-");
+		try (MockedStatic<Utility> utility = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
+			utility.when(() -> Utility.getDIHelperProperty(anyString())).thenReturn(null);
+			utility.when(() -> Utility.getDIHelperProperty("NONO_ROOT_DIR")).thenReturn(base.toString());
+			AccessToken login = new AccessToken();
+			login.setProvider(AuthProvider.GITHUB);
+			login.setId("user");
+			login.setUsername("Sam Smith");
+			login.setEmail("sam@example.com");
+			User user = new User();
+			user.setAccessToken(login);
+			SymlinkHelper helper = mock(SymlinkHelper.class);
+			when(helper.getUser()).thenReturn(user);
+			when(helper.getUserChrootFolder()).thenReturn(base.resolve("user").toString());
+			when(helper.getTransporter())
+					.thenReturn(new NonoTransporter(new NonoWorkspace(base.resolve("user"), base.resolve("user/io"))));
+
+			ExecResult result = new NonoSandbox(helper).exec(null,
+					"echo \"$GIT_AUTHOR_NAME <$GIT_AUTHOR_EMAIL>, $GIT_COMMITTER_NAME <$GIT_COMMITTER_EMAIL>\"", 30);
+
+			assertTrue(result.success(), result.output());
+			assertEquals("Sam Smith <sam@example.com>, Sam Smith <sam@example.com>", result.output().trim());
 		} finally {
 			org.apache.commons.io.FileUtils.deleteQuietly(base.toFile());
 		}

@@ -39,17 +39,18 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.om.ClientProcessWrapper;
-import prerna.util.Constants;
 import prerna.util.SymlinkHelper;
 
 /**
- * The namespace jail ({@code py/sandbox_launcher.py}): the worker runs in its own user, mount and
- * network namespace, and folders are added to it live through a control socket.
+ * The namespace jail ({@code py/sandbox_launcher.py}): the worker runs in its
+ * own user, mount and network namespace, and folders are added to it live
+ * through a control socket.
  *
  * <p>
- * Two things are not namespace-jailed and run the way they always have, logged once each: the Java
- * worker (fakechroot) and one-shot commands (fakechroot, or refused with
- * {@code NAMESPACE_EXEC_FALLBACK=refuse}). The node worker is jailed here and needs no helper.
+ * Two things run in another jail, logged once each: the Java worker
+ * (fakechroot) and one-shot commands (fakechroot, or refused with
+ * {@code NAMESPACE_EXEC_FALLBACK=refuse}). The node worker is jailed here and
+ * needs no helper.
  */
 public final class NamespaceSandbox extends AbstractSandbox {
 
@@ -59,7 +60,12 @@ public final class NamespaceSandbox extends AbstractSandbox {
 	private static final AtomicBoolean WARNED_JAVA = new AtomicBoolean(false);
 	private static final AtomicBoolean WARNED_EXEC = new AtomicBoolean(false);
 
-	/** @param helper the user's helper; null only for the node worker, which has none */
+	/**
+	 * Creates the jail for the worker of one user.
+	 *
+	 * @param helper the user's helper; null only for the node worker, which has
+	 *               none
+	 */
 	NamespaceSandbox(SymlinkHelper helper) {
 		super(helper);
 	}
@@ -99,8 +105,8 @@ public final class NamespaceSandbox extends AbstractSandbox {
 		String serverDirectory = serverDirectoryPath.toString();
 		ClientProcessWrapper.writeLogConfigurationFile(serverDirectory);
 
-		// the user's chroot folder name is the source identity; the launcher shortens it to keep
-		// AF_UNIX socket paths valid
+		// the user's chroot folder name is the source identity; the launcher shortens
+		// it to keep AF_UNIX socket paths valid
 		String ioDirName = Paths.get(helper.getUserChrootFolder()).getFileName().toString();
 		Object[] ret = ClientProcessWrapper.startTCPServerNativePySandbox(serverDirectory, spec.port() + "",
 				spec.timeout(), spec.loggerLevel(), ioDirName, helper.getUserChrootFolder());
@@ -112,8 +118,9 @@ public final class NamespaceSandbox extends AbstractSandbox {
 			ready = injector.awaitReady(CONTROL_SOCKET_WAIT_MS);
 		} finally {
 			if (!ready) {
-				// The caller only receives the handle when this method returns, so a worker that
-				// never became ready would be owned by nobody: stop it and remove what it made.
+				// The caller only receives the handle when this method
+				// returns, so a worker that never became ready would
+				// be owned by nobody: stop it and remove what it made.
 				discard(handle);
 			}
 		}
@@ -125,7 +132,9 @@ public final class NamespaceSandbox extends AbstractSandbox {
 		return handle;
 	}
 
-	/** Stops a worker that never became ready and removes the folders it was given. */
+	/**
+	 * Stops a worker that never became ready and removes the folders it was given.
+	 */
 	static void discard(WorkerHandle handle) {
 		Process process = handle.process();
 		if (process != null) {
@@ -154,6 +163,7 @@ public final class NamespaceSandbox extends AbstractSandbox {
 			classLogger.info("One-shot commands have no namespace jail; they run in fakechroot "
 					+ "(NAMESPACE_EXEC_FALLBACK=refuse to turn them off)");
 		}
-		return ShellExecutor.runInChroot(helper.getUserChrootFolder(), workingDir, command, timeoutSeconds);
+		return ShellExecutor.runInChroot(helper.getUser(), helper.getUserChrootFolder(), workingDir, command,
+				timeoutSeconds);
 	}
 }
