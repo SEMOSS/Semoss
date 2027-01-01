@@ -41,7 +41,12 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.UploadInputUtility;
+import prerna.util.Utility;
 
+/**
+ * Writes a value as UTF-8 text to a file in the insight, user or project space,
+ * and returns the file name. A file that is already there is replaced.
+ */
 public class WriteObjectToFileReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(WriteObjectToFileReactor.class);
@@ -53,22 +58,28 @@ public class WriteObjectToFileReactor extends AbstractReactor {
 
 	@Override
 	public NounMetadata execute() {
-		String filePath = UploadInputUtility.getFilePath(this.store, this.insight);
+		String filePath = UploadInputUtility.getFilePath(this.store, this.insight, UploadInputUtility.FILE_PATH, true);
 		Object value = getObject();
+		if (value == null) {
+			throw new IllegalArgumentException("The object to write to file is null");
+		}
 
 		File f = new File(filePath);
 		try {
 			FileUtils.writeStringToFile(f, value.toString(), "UTF-8");
 			return new NounMetadata(f.getName(), PixelDataType.CONST_STRING);
 		} catch (IOException e) {
-			classLogger.error("Failed to write the object to the file {}", f, e);
-			throw new SemossPixelException("Unable to write object to file");
+			classLogger.error("Failed to write the object to the file {}", Utility.cleanLogString(f.getPath()), e);
+			throw new SemossPixelException("Unable to write object to file " + f.getName(), e);
 		}
 	}
 
 	/**
+	 * Returns the value to write: the named value input, or the first unnamed input
+	 * when that one is missing.
 	 * 
-	 * @return
+	 * @return the value to write
+	 * @throws NullPointerException when neither input was given
 	 */
 	private Object getObject() {
 		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.VALUE.getKey());

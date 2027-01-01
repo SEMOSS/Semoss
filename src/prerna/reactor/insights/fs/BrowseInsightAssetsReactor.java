@@ -38,8 +38,11 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.FileSystemUtil;
-import prerna.util.Utility;
 
+/**
+ * Lists the files and folders directly in a folder of the insight, or in the
+ * insight folder itself when no path is given.
+ */
 public class BrowseInsightAssetsReactor extends AbstractReactor {
 
 	public BrowseInsightAssetsReactor() {
@@ -53,24 +56,9 @@ public class BrowseInsightAssetsReactor extends AbstractReactor {
 		User user = this.insight.getUser();
 
 		String relativeFilePath = this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
-		if (relativeFilePath != null) {
-			relativeFilePath = Utility.normalizePath(relativeFilePath.trim());
-			if (!relativeFilePath.isEmpty()) {
-				relativeFilePath = relativeFilePath.replace('\\', '/');
-				if (!relativeFilePath.startsWith("/")) {
-					relativeFilePath = "/" + relativeFilePath;
-				}
-			}
-		}
 
-		String filePath = this.insight.getInsightFolder();
-		int pathSubstringIndex = filePath.length();
-		if (relativeFilePath != null && !relativeFilePath.isEmpty()) {
-			filePath += relativeFilePath;
-		}
-
-		List<Map<String, Object>> retObj = FileSystemUtil.browseFileSystem(user, filePath, relativeFilePath,
-				pathSubstringIndex);
+		String assetFolder = this.insight.getInsightFolder();
+		List<Map<String, Object>> retObj = FileSystemUtil.browseFileSystem(user, assetFolder, relativeFilePath);
 
 		return new NounMetadata(retObj, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 	}

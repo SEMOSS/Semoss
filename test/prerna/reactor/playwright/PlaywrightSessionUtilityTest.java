@@ -49,9 +49,14 @@ import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
+import com.microsoft.playwright.Route;
 
 import prerna.SemossUnitTest;
 
+/**
+ * Tests the recorded steps that {@link PlaywrightSessionUtility} replays, in a
+ * real browser. The tests are skipped where no browser can be started.
+ */
 class PlaywrightSessionUtilityTest extends SemossUnitTest {
 
 	/** Why the browser of these tests cannot be started, or null when it can. */
@@ -165,16 +170,31 @@ class PlaywrightSessionUtilityTest extends SemossUnitTest {
 
 	@Test
 	void applyStepNavigatesToUrl() {
+		// the page is served from the file, since a step only opens web addresses
+		String url = "http://localhost/test.html";
+		page.route(url, route -> route.fulfill(new Route.FulfillOptions().setPath(htmlFile)));
 		Selector selector = new Selector("css", "body", null);
-		PlaywrightStep step = createStep(1, PlaywrightStepType.NAVIGATE,
-				"file://" + htmlFile.toAbsolutePath().toString(), selector, null, null, null,
-				false, false, null, null, null, null);
+		PlaywrightStep step = createStep(1, PlaywrightStepType.NAVIGATE, url, selector, null, null, null, false, false,
+				null, null, null, null);
 
 		Map<String, Object> result = PlaywrightSessionUtility.applyStep(session, step, "tab-1");
 
 		assertNotNull(result);
 		assertTrue(page.url().contains("test.html"));
 		assertEquals("Test Page", result.get("tabTitle"));
+	}
+
+	@Test
+	void applyStepDoesNotOpenAFileOfTheServer() {
+		Selector selector = new Selector("css", "body", null);
+		PlaywrightStep step = createStep(1, PlaywrightStepType.NAVIGATE,
+				"file://" + htmlFile.toAbsolutePath().toString(), selector, null, null, null, false, false, null, null,
+				null, null);
+
+		Map<String, Object> result = PlaywrightSessionUtility.applyStep(session, step, "tab-1");
+
+		assertEquals("failed", result.get("status"));
+		assertFalse(page.url().contains("test.html"));
 	}
 
 	@Test

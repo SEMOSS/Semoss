@@ -28,12 +28,12 @@
 package prerna.engine.impl.model;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.OutputStreamWriter;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -74,6 +74,7 @@ import prerna.engine.impl.model.usage.ModelUsageRequest;
 import prerna.om.Insight;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 /**
  * <p>
@@ -146,9 +147,10 @@ import prerna.util.Utility;
  * </p>
  *
  * <p>
- * A pin is removed when its engine fails and a fallback serves the request.
- * Pins are stored in a bounded in-memory map per router instance. They reset
- * when the engine reloads and are not shared across nodes.
+ * When the pinned engine fails, its pin is removed and the room is pinned to
+ * the fallback that serves the request. Pins are stored in a bounded in-memory
+ * map per router instance. They reset when the engine reloads and are not
+ * shared across nodes.
  * </p>
  *
  * <h3>Failover</h3>
@@ -166,7 +168,8 @@ import prerna.util.Utility;
  * and embeddings candidate is checked with
  * {@link SecurityEngineUtils#userCanViewEngine(User, String)}. Candidates the
  * caller cannot access are skipped. The classifier engine is exempt because it
- * is internal routing infrastructure and its output is not returned directly.
+ * is internal routing infrastructure: it picks the route and does not answer
+ * the request.
  * </p>
  *
  * <h3>Inference logging</h3>
@@ -194,8 +197,11 @@ import prerna.util.Utility;
  * <h3>Response metadata</h3>
  *
  * <p>
- * The selected target is returned under {@code router_engine_id},
- * {@code routed_engine_id}, and {@code routed_route_name}.
+ * The router is returned under {@code router_engine_id}, and the target that
+ * served the request under {@code routed_engine_id},
+ * {@code routed_engine_name}, and {@code routed_route_name}.
+ * {@code routing_trace} holds how the target was chosen: the classifier call,
+ * if any, and every attempt with its outcome.
  * </p>
  *
  * <h3>Runtime updates</h3>
@@ -243,6 +249,7 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 	// -------------------------------------------------------------------------
 	// Internal route descriptor
 	// -------------------------------------------------------------------------
+	/** One route of the applied config, with its keywords ready to match. */
 	private static class Route {
 		final String name;
 		final String engineId;
@@ -253,6 +260,15 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 		/** Whole-word matcher over all keywords; null when the route has none. */
 		final Pattern keywordPattern;
 
+		/**
+		 * Creates a route and builds the matcher for its keywords.
+		 *
+		 * @param name        the route's name, unique in the config
+		 * @param engineId    the engine the route sends requests to
+		 * @param keywords    the keywords that select the route, possibly empty
+		 * @param weight      the route's share in weighted mode; 0 leaves it out
+		 * @param description what the route is for, or null when it has none
+		 */
 		Route(String name, String engineId, List<String> keywords, int weight, String description) {
 			this.name = name;
 			this.engineId = engineId;
@@ -318,6 +334,13 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 		return computeMinTargetContextWindow();
 	}
 
+	/**
+	 * Returns the smallest context window among the engines that could serve an
+	 * ask, or 0 when none reports one. An engine that cannot be loaded is logged
+	 * and skipped.
+	 *
+	 * @return the smallest context window, or 0
+	 */
 	private int computeMinTargetContextWindow() {
 		int min = 0;
 		for (String targetEngineId : servingEngineIds()) {
@@ -365,13 +388,11 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 	 * router.json&gt;.
 	 */
 	public File resolveConfigFile() {
-		String configFileName = this.smssProp.getProperty(ROUTER_CONFIG);
-		if (configFileName == null || configFileName.trim().isEmpty()) {
-			configFileName = DEFAULT_CONFIG_FILE;
-		}
+		String configFileName = ValueUtils.defaultIfBlank(this.smssProp.getProperty(ROUTER_CONFIG),
+				DEFAULT_CONFIG_FILE);
 		String assetsFolder = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.MODEL, this.engineId,
 				this.engineName);
-		return new File((assetsFolder + "/" + configFileName.trim()).replace("\\", "/"));
+		return Utility.fileInFolder(assetsFolder, configFileName);
 	}
 
 	/** Raw contents of the config file, for the settings UI. */
@@ -379,7 +400,9 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 	public String readConfigJson() throws IOException {
 		File configFile = resolveConfigFile();
 		if (!configFile.exists()) {
-			throw new IOException("ModelRouterEngine: routing config not found at " + configFile.getAbsolutePath());
+			classLogger.error("ModelRouterEngine '{}': routing config not found at {}", this.engineId, configFile);
+			throw new IOException("ModelRouterEngine: routing config " + configFile.getName()
+					+ " not found in the engine assets folder");
 		}
 		return new String(Files.readAllBytes(configFile.toPath()), StandardCharsets.UTF_8);
 	}
@@ -395,8 +418,9 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 			bootstrapConfigFileIfNeeded(configFile);
 		}
 		if (!configFile.exists()) {
-			throw new IOException("ModelRouterEngine: routing config not found at " + configFile.getAbsolutePath()
-					+ ". Place a " + DEFAULT_CONFIG_FILE + " in the engine assets folder" + " (or set " + ROUTER_CONFIG
+			classLogger.error("ModelRouterEngine '{}': routing config not found at {}", this.engineId, configFile);
+			throw new IOException("ModelRouterEngine: routing config " + configFile.getName() + " not found. Place a "
+					+ DEFAULT_CONFIG_FILE + " in the engine assets folder" + " (or set " + ROUTER_CONFIG
 					+ " in the SMSS to use a different file name).");
 		}
 		String json = new String(Files.readAllBytes(configFile.toPath()), StandardCharsets.UTF_8);
@@ -410,18 +434,16 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 	 * uploaded. Never overwrites an existing file.
 	 */
 	private void bootstrapConfigFileIfNeeded(File configFile) throws IOException {
-		String bootstrapJson = this.smssProp.getProperty(ROUTER_CONFIG_JSON);
-		if (bootstrapJson == null || bootstrapJson.trim().isEmpty()) {
+		String bootstrapJson = ValueUtils.trimToNull(this.smssProp.getProperty(ROUTER_CONFIG_JSON));
+		if (bootstrapJson == null) {
 			return;
 		}
 		File parentFolder = configFile.getParentFile();
 		if (parentFolder != null && !parentFolder.exists() && !parentFolder.mkdirs()) {
-			throw new IOException(
-					"ModelRouterEngine: could not create assets folder " + parentFolder.getAbsolutePath());
+			classLogger.error("ModelRouterEngine '{}': could not create assets folder {}", this.engineId, parentFolder);
+			throw new IOException("ModelRouterEngine: could not create the assets folder for " + configFile.getName());
 		}
-		try (Writer writer = new OutputStreamWriter(new FileOutputStream(configFile), StandardCharsets.UTF_8)) {
-			writer.write(bootstrapJson.trim());
-		}
+		writeConfigFile(configFile, bootstrapJson);
 		classLogger.info("ModelRouterEngine '{}' seeded {} from the {} smss property", this.engineId,
 				configFile.getName(), ROUTER_CONFIG_JSON);
 	}
@@ -434,12 +456,37 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 	public synchronized void updateConfig(String json) throws IOException {
 		File configFile = resolveConfigFile();
 		RouterConfig cfg = parseAndValidateConfig(json, configFile.getName(), this.engineId);
-		try (Writer writer = new OutputStreamWriter(new FileOutputStream(configFile), StandardCharsets.UTF_8)) {
-			writer.write(json);
-		}
+		writeConfigFile(configFile, json);
 		applyConfig(cfg);
 		classLogger.info("ModelRouterEngine '{}' config updated: {} route(s), mode={}, sticky={}", this.engineId,
 				this.routes.size(), this.routingMode, this.sticky);
+	}
+
+	/**
+	 * Writes the config file. The text goes to a temporary file in the same folder,
+	 * which is then moved over the config file, so the config file always holds a
+	 * whole config.
+	 *
+	 * @param configFile the config file, in a folder that exists
+	 * @param json       the text to write
+	 * @throws IOException when the file cannot be written
+	 */
+	private void writeConfigFile(File configFile, String json) throws IOException {
+		Path target = configFile.toPath();
+		Path temporary = target.resolveSibling(configFile.getName() + "." + UUID.randomUUID() + ".tmp");
+		try {
+			Files.writeString(temporary, json, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
+			Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+		} catch (IOException e) {
+			classLogger.error("ModelRouterEngine '{}': could not write {}", this.engineId, configFile, e);
+			try {
+				Files.deleteIfExists(temporary);
+			} catch (IOException deleteFailure) {
+				classLogger.warn("ModelRouterEngine '{}': could not delete {}", this.engineId, temporary,
+						deleteFailure);
+			}
+			throw new IOException("ModelRouterEngine: could not write " + configFile.getName(), e);
+		}
 	}
 
 	/**
@@ -478,27 +525,28 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 		boolean anyKeywords = false;
 		for (int i = 0; i < cfg.routes.size(); i++) {
 			RouteConfig rc = cfg.routes.get(i);
-			if (rc.engine_id == null || rc.engine_id.trim().isEmpty()) {
+			String targetEngineId = rc == null ? null : ValueUtils.trimToNull(rc.engine_id);
+			if (targetEngineId == null) {
 				throw new IllegalArgumentException(
 						"ModelRouterEngine: route " + i + " in " + configName + " is missing engine_id");
 			}
 			String name = resolvedRouteName(rc, i);
-			if (!seenNames.add(name.toLowerCase())) {
+			if (!seenNames.add(ValueUtils.lowerCaseTrimToEmpty(name))) {
 				throw new IllegalArgumentException(
 						"ModelRouterEngine: duplicate route name '" + name + "' in " + configName);
 			}
-			rejectSelfReference(rc.engine_id.trim(), "route '" + name + "'", configName, routerEngineId);
+			rejectSelfReference(targetEngineId, "route '" + name + "'", configName, routerEngineId);
 			totalWeight += Math.max(0, rc.weight);
 			anyKeywords = anyKeywords || (rc.keywords != null && !rc.keywords.isEmpty());
 
-			if (isClassificationMode(mode) && trimOrNull(rc.description) == null) {
+			if (isClassificationMode(mode) && ValueUtils.isBlank(rc.description)) {
 				throw new IllegalArgumentException(
 						"ModelRouterEngine: classification mode requires a description on every route - route '" + name
 								+ "' in " + configName + " is missing one");
 			}
 		}
 
-		if (isClassificationMode(mode) && trimOrNull(cfg.classifier_engine) == null) {
+		if (isClassificationMode(mode) && ValueUtils.isBlank(cfg.classifier_engine)) {
 			throw new IllegalArgumentException(
 					"ModelRouterEngine: classification mode requires classifier_engine in " + configName);
 		}
@@ -516,12 +564,14 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 					configName);
 		}
 
-		rejectSelfReference(trimOrNull(cfg.default_route), "default_route", configName, routerEngineId);
-		rejectSelfReference(trimOrNull(cfg.classifier_engine), "classifier_engine", configName, routerEngineId);
-		rejectSelfReference(trimOrNull(cfg.embeddings_engine), "embeddings_engine", configName, routerEngineId);
+		rejectSelfReference(ValueUtils.trimToNull(cfg.default_route), "default_route", configName, routerEngineId);
+		rejectSelfReference(ValueUtils.trimToNull(cfg.classifier_engine), "classifier_engine", configName,
+				routerEngineId);
+		rejectSelfReference(ValueUtils.trimToNull(cfg.embeddings_engine), "embeddings_engine", configName,
+				routerEngineId);
 		if (cfg.fallbacks != null) {
 			for (String fallback : cfg.fallbacks) {
-				rejectSelfReference(trimOrNull(fallback), "fallbacks", configName, routerEngineId);
+				rejectSelfReference(ValueUtils.trimToNull(fallback), "fallbacks", configName, routerEngineId);
 			}
 		}
 
@@ -536,19 +586,21 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 			List<String> keywords = new ArrayList<>();
 			if (rc.keywords != null) {
 				for (String kw : rc.keywords) {
-					if (kw != null && !kw.trim().isEmpty()) {
-						keywords.add(kw.trim().toLowerCase());
+					String keyword = ValueUtils.lowerCaseTrimToEmpty(kw);
+					if (!keyword.isEmpty()) {
+						keywords.add(keyword);
 					}
 				}
 			}
-			newRoutes.add(new Route(resolvedRouteName(rc, i), rc.engine_id.trim(),
-					Collections.unmodifiableList(keywords), Math.max(0, rc.weight), trimOrNull(rc.description)));
+			newRoutes.add(new Route(resolvedRouteName(rc, i), ValueUtils.trimToNull(rc.engine_id),
+					Collections.unmodifiableList(keywords), Math.max(0, rc.weight),
+					ValueUtils.trimToNull(rc.description)));
 		}
 
 		List<String> newFallbacks = new ArrayList<>();
 		if (cfg.fallbacks != null) {
 			for (String fallback : cfg.fallbacks) {
-				String trimmed = trimOrNull(fallback);
+				String trimmed = ValueUtils.trimToNull(fallback);
 				if (trimmed != null) {
 					newFallbacks.add(trimmed);
 				}
@@ -564,36 +616,45 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 		this.fallbackEngineIds = Collections.unmodifiableList(newFallbacks);
 		this.routingMode = resolvedMode(cfg);
 		this.sticky = Boolean.TRUE.equals(cfg.sticky);
-		this.defaultRouteEngineId = trimOrNull(cfg.default_route);
-		this.classifierEngineId = trimOrNull(cfg.classifier_engine);
-		this.embeddingsEngineId = trimOrNull(cfg.embeddings_engine);
+		this.defaultRouteEngineId = ValueUtils.trimToNull(cfg.default_route);
+		this.classifierEngineId = ValueUtils.trimToNull(cfg.classifier_engine);
+		this.embeddingsEngineId = ValueUtils.trimToNull(cfg.embeddings_engine);
 		this.totalWeight = newTotalWeight;
 
 		this.rrCounter.set(0);
 		this.roomRoutePins.clear();
 	}
 
+	/** Whether the mode asks a classifier engine to pick the route. */
 	private static boolean isClassificationMode(String mode) {
 		return MODE_LLM.equals(mode) || MODE_TYPESAFE.equals(mode);
 	}
 
+	/** The config's mode in lower case, keyword when it names none. */
 	private static String resolvedMode(RouterConfig cfg) {
-		return (cfg.mode != null && !cfg.mode.trim().isEmpty()) ? cfg.mode.trim().toLowerCase() : MODE_KEYWORD;
+		return ValueUtils.lowerCaseTrimToEmpty(ValueUtils.defaultIfBlank(cfg.mode, MODE_KEYWORD));
 	}
 
+	/** The route's name, or ROUTE_ and its position when it has none. */
 	private static String resolvedRouteName(RouteConfig rc, int index) {
-		return (rc.name != null && !rc.name.trim().isEmpty()) ? rc.name.trim() : ("ROUTE_" + index);
+		return ValueUtils.defaultIfBlank(rc.name, "ROUTE_" + index).trim();
 	}
 
+	/**
+	 * Refuses a config value that names the router itself, since the router would
+	 * call itself without end. A null id is accepted.
+	 *
+	 * @param engineId       the engine the config value names, or null
+	 * @param field          the name of the config value, for the message
+	 * @param configName     the file or source name, for the message
+	 * @param routerEngineId the router's own engine id
+	 * @throws IllegalArgumentException when the value names the router
+	 */
 	private static void rejectSelfReference(String engineId, String field, String configName, String routerEngineId) {
 		if (engineId != null && engineId.equals(routerEngineId)) {
 			throw new IllegalArgumentException("ModelRouterEngine: " + field + " in " + configName
 					+ " points back at this router (" + routerEngineId + ") - this would recurse forever");
 		}
-	}
-
-	private static String trimOrNull(String s) {
-		return (s != null && !s.trim().isEmpty()) ? s.trim() : null;
 	}
 
 	/**
@@ -626,6 +687,10 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 		List<RouteConfig> routes;
 	}
 
+	/**
+	 * Gson DTO for one entry of {@code routes} in the router JSON file. Field names
+	 * must match JSON keys.
+	 */
 	public static class RouteConfig {
 		String name;
 		String engine_id;
@@ -663,9 +728,9 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 	}
 
 	/**
-	 * The router delegates - its own metadata row does not restrict content.
-	 * Enforcement runs in askCall against each routed target's configured input
-	 * modalities.
+	 * Accepts every message, since the router delegates and its own metadata row
+	 * does not restrict content. Each routed target checks the messages against its
+	 * own configured input modalities when it is asked.
 	 */
 	@Override
 	public void validateInputModalities(List<AbstractMessage> outboundMessages) {
@@ -701,7 +766,8 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 			String routingText = routingMessage == null ? "" : promptText(routingMessage);
 			primaryEngineId = selectRoute(routingText, routingMessage, insight, room, trace);
 			if (classLogger.isDebugEnabled()) {
-				classLogger.debug("ModelRouterEngine '{}' routing text: {}", this.engineId, truncate(routingText, 200));
+				classLogger.debug("ModelRouterEngine '{}' routing text: {}", this.engineId,
+						Utility.cleanLogString(truncate(routingText, 200)));
 			}
 		}
 
@@ -739,10 +805,6 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 			classLogger.info("ModelRouterEngine '{}' routing room {} to engineId={}", this.engineId, roomId,
 					candidateId);
 			try {
-				if (targetEngine instanceof AbstractModelEngine targetModel) {
-					targetModel.validateInputModalities(room.getMessages(), inputMessage);
-				}
-
 				Map<String, Object> params = hyperParameters != null ? new HashMap<>(hyperParameters) : new HashMap<>();
 				AskModelEngineResponse response = targetEngine.askRoom(inputMessage, room, params);
 
@@ -827,6 +889,9 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 		return null;
 	}
 
+	/**
+	 * Whether the user wrote the message: it has prompt text and no tool result.
+	 */
 	private static boolean isUserInput(InputMessage message) {
 		return !message.hasToolResultPart() && !promptText(message).isEmpty();
 	}
@@ -836,12 +901,24 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 	 */
 	private static String promptText(InputMessage message) {
 		String text = message.getInputUIPrompt();
-		if (text == null || text.trim().isEmpty()) {
+		if (ValueUtils.isBlank(text)) {
 			text = message.getFullInputPrompt();
 		}
-		return text == null ? "" : text.trim();
+		return ValueUtils.trimToEmpty(text);
 	}
 
+	/**
+	 * Picks the engine for a request in the way the routing mode says, and records
+	 * in the trace how it was picked.
+	 *
+	 * @param routingText    the user's text to route on, empty when there is none
+	 * @param routingMessage the message the text is from, or null
+	 * @param insight        the insight of the request
+	 * @param room           the room of the request
+	 * @param trace          the routing trace, which is added to
+	 * @return the id of the picked engine
+	 * @throws IllegalStateException when the router has no routes and no default
+	 */
 	private String selectRoute(String routingText, InputMessage routingMessage, Insight insight, Room room,
 			Map<String, Object> trace) {
 		if (MODE_WEIGHTED.equals(this.routingMode)) {
@@ -935,7 +1012,7 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 				trace.put("classifier_kind", "llm");
 				routeName = classifyRouteWithChatModel(classifierEngine, routingText, room, trace);
 			}
-			routeName = routeName != null ? routeName.trim() : "";
+			routeName = ValueUtils.trimToEmpty(routeName);
 
 			for (Route route : this.routes) {
 				if (route.name.equalsIgnoreCase(routeName)) {
@@ -943,14 +1020,14 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 					trace.put("classifier_status", "success");
 					trace.put("classifier_choice", route.name);
 					trace.put("selected_route_name", route.name);
-					classLogger.info("ModelRouterEngine: classifier selected route '{}'", routeName);
+					classLogger.info("ModelRouterEngine: classifier selected route '{}'", route.name);
 					return route.engineId;
 				}
 			}
 			trace.put("classifier_status", "invalid_choice");
 			trace.put("classifier_error", "Classifier returned a name outside the configured routes");
 			classLogger.warn("ModelRouterEngine: classifier returned unknown route '{}', falling back to keyword",
-					routeName);
+					Utility.cleanLogString(routeName));
 		} catch (Exception e) {
 			trace.put("classifier_status", "error");
 			trace.put("classifier_error", e.getClass().getSimpleName());
@@ -1004,7 +1081,7 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 		if (response == null || response.getResponse() == null
 				|| !(response.getResponse().get("answers") instanceof Map<?, ?> answers)
 				|| !(answers.get("route") instanceof Map<?, ?> answer) || !"choice".equals(answer.get("type"))
-				|| !(answer.get("choice") instanceof String choice) || choice.isBlank()) {
+				|| !(answer.get("choice") instanceof String choice) || ValueUtils.isBlank(choice)) {
 			throw new IllegalArgumentException("ModelRouterEngine: decision classifier did not return a route choice");
 		}
 		return choice;
@@ -1029,7 +1106,7 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 				continue;
 			}
 			String data = media.getBase64Data();
-			if (data != null && !data.isBlank()) {
+			if (!ValueUtils.isBlank(data)) {
 				images.put("<image_" + (images.size() + 1) + ">", data);
 			}
 		}
@@ -1037,7 +1114,15 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 	}
 
 	/**
-	 * Retains the existing prompt and chat transport for ordinary LLM classifiers.
+	 * Asks a chat model which route fits the user's text. The prompt lists every
+	 * route with its description and asks for the name of one of them; prompt and
+	 * answer are added to the trace.
+	 *
+	 * @param classifierEngine the chat model to ask
+	 * @param routingText      the user's text to route on
+	 * @param room             the room of the request
+	 * @param trace            the routing trace, which is added to
+	 * @return the model's answer, which the caller matches with the route names
 	 */
 	private String classifyRouteWithChatModel(IModelEngine classifierEngine, String routingText, Room room,
 			Map<String, Object> trace) {
@@ -1095,6 +1180,7 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 		return candidates;
 	}
 
+	/** Adds the engine id to the list unless it is null or already in it. */
 	private static void addCandidate(List<String> candidates, String engineId) {
 		if (engineId != null && !candidates.contains(engineId)) {
 			candidates.add(engineId);
@@ -1119,6 +1205,17 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 		}
 	}
 
+	/**
+	 * Adds the routing keys and the trace to the response's metadata. When the
+	 * target is a router too, its trace goes into this one under {@code downstream}
+	 * and the engine it names as the one that answered is kept. A failure is logged
+	 * and the response goes out without the keys.
+	 *
+	 * @param response       the response of the target
+	 * @param targetEngineId the id of the engine that was asked
+	 * @param targetEngine   the engine that was asked
+	 * @param trace          the routing trace, which gets the engine that served
+	 */
 	private void attachRouteMetadata(AskModelEngineResponse<?> response, String targetEngineId,
 			IModelEngine targetEngine, Map<String, Object> trace) {
 		try {
@@ -1151,6 +1248,7 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 		}
 	}
 
+	/** The name of the first route to the engine, or null when no route has it. */
 	private String routeNameForEngine(String engineId) {
 		for (Route r : this.routes) {
 			if (r.engineId.equals(engineId)) {
@@ -1160,6 +1258,13 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 		return null;
 	}
 
+	/**
+	 * Returns the engine used when no route matches: the default route, or the
+	 * first route when no default is set.
+	 *
+	 * @return the engine id
+	 * @throws IllegalStateException when the router has neither
+	 */
 	private String fallbackEngineId() {
 		String defaultRoute = this.defaultRouteEngineId;
 		if (defaultRoute != null) {
@@ -1172,6 +1277,14 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 		throw new IllegalStateException("ModelRouterEngine: no routes configured and no default engine set");
 	}
 
+	/**
+	 * Returns a model engine, loading it when needed.
+	 *
+	 * @param engineId the engine id
+	 * @return the engine, never null
+	 * @throws IllegalStateException when the engine cannot be loaded or is not a
+	 *                               model engine
+	 */
 	private IModelEngine resolveEngine(String engineId) {
 		IEngine engine = Utility.getEngine(engineId);
 		if (engine == null) {
@@ -1184,6 +1297,7 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 		return (IModelEngine) engine;
 	}
 
+	/** The text cut to the given length with ... added, or as it is if shorter. */
 	private static String truncate(String s, int maxLength) {
 		if (s == null || s.length() <= maxLength) {
 			return s;

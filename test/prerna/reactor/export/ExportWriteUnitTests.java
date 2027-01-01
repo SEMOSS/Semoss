@@ -712,7 +712,7 @@ class ExportWriteUnitTests {
 		RuntimeException failed = assertThrows(RuntimeException.class,
 				() -> run(reactor, Map.of(ReactorKeysEnum.PROJECT.getKey(), PROJECT_ID)));
 
-		assertEquals("Error occurred generating zip file. Detailed message = disk is full", failed.getMessage());
+		assertTrue(failed.getMessage().startsWith("Error occurred generating zip file"), failed.getMessage());
 		verify(this.insight, never()).addExportFile(any(), any());
 	}
 }

@@ -55,6 +55,7 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.StorageTypeEnum;
 import prerna.engine.impl.SmssFile;
+import prerna.engine.impl.SmssFileSettingsGuard;
 import prerna.engine.impl.SmssUtilities;
 import prerna.masterdatabase.DeleteFromMasterDB;
 import prerna.reactor.AbstractReactor;
@@ -77,6 +78,12 @@ import prerna.util.Utility;
 import prerna.util.ZipUtils;
 import prerna.util.gson.GsonUtility;
 
+/**
+ * Adds an engine from a zip file that holds its smss file and its folder, as
+ * the engine export makes it. The engine keeps the id of its smss, which must
+ * not be in use on this server, and the user who uploads it becomes its owner.
+ * Returns the details of the engine.
+ */
 public class UploadEngineReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(UploadEngineReactor.class);
@@ -94,11 +101,10 @@ public class UploadEngineReactor extends AbstractReactor {
 		Logger logger = this.getLogger(CLASS_NAME);
 		int step = 1;
 		String zipFilePath = UploadInputUtility.getFilePath(this.store, this.insight);
-		File zipFile = zipFilePath == null ? null : new File(Utility.normalizePath(zipFilePath));
-		if (zipFile == null || !zipFile.exists() || !zipFile.isFile()) {
-			String fileName = zipFile == null ? zipFilePath : zipFile.getName();
+		File zipFile = new File(Utility.normalizePath(zipFilePath));
+		if (!zipFile.isFile()) {
 			SemossPixelException exception = new SemossPixelException(
-					NounMetadata.getErrorNounMessage("Unable to find the file to upload: " + fileName));
+					NounMetadata.getErrorNounMessage("Unable to find the file to upload: " + zipFile.getName()));
 			exception.setContinueThreadOfExecution(false);
 			throw exception;
 		}
@@ -125,14 +131,14 @@ public class UploadEngineReactor extends AbstractReactor {
 		// unzip files to temp db folder
 		boolean error = false;
 		try {
-			logger.info(step + ") Unzipping engine");
+			logger.info("{}) Unzipping engine", step);
 			filesAdded = ZipUtils.unzip(zipFilePath, randomTempUnzipFolderPath);
-			logger.info(step + ") Done");
+			logger.info("{}) Done", step);
 			step++;
 
 			// look for smss file
 			fileList = filesAdded.get("FILE");
-			logger.info(step + ") Searching for smss");
+			logger.info("{}) Searching for smss", step);
 			for (String filePath : fileList) {
 				// The first smss outside the __MACOSX/ folder that macOS archives add
 				// is taken as the engine's
@@ -147,7 +153,7 @@ public class UploadEngineReactor extends AbstractReactor {
 					break;
 				}
 			}
-			logger.info(step + ") Done");
+			logger.info("{}) Done", step);
 			step++;
 
 			// delete the files if we were unable to find the smss file
@@ -159,7 +165,7 @@ public class UploadEngineReactor extends AbstractReactor {
 			throw e;
 		} catch (Exception e) {
 			error = true;
-			classLogger.error("Error occurred while unzipping the files", e);
+			classLogger.error("Could not unzip the engine file {}", Utility.cleanLogString(zipFile.getName()), e);
 			throw new SemossPixelException("Error occurred while unzipping the files", false);
 		} finally {
 			if (error) {
@@ -167,87 +173,117 @@ public class UploadEngineReactor extends AbstractReactor {
 			}
 		}
 
-		// need to know which type of Engine we are using
-		Properties prop = Utility.loadProperties(smssFileLoc);
-		logger.info(step + ") Reading smss");
-		String engineId = prop.getProperty(Constants.ENGINE);
-		String engineName = prop.getProperty(Constants.ENGINE_ALIAS);
-		Object[] typeAndSubtypeAndCost = SecurityEngineUtils.getEngineTypeAndSubTypeAndCost(prop);
-		IEngine.CATALOG_TYPE engineType = (IEngine.CATALOG_TYPE) typeAndSubtypeAndCost[0];
-
-		String expectedEngineType = this.keyValue.get(ReactorKeysEnum.ENGINE_TYPE.getKey());
-		if (expectedEngineType != null && !(expectedEngineType = expectedEngineType.trim()).isEmpty()
-				&& (engineType == null || !expectedEngineType.equalsIgnoreCase(engineType.name()))) {
-			cleanUpFolders(randomTempUnzipF);
-			SemossPixelException exception = new SemossPixelException(
-					NounMetadata.getErrorNounMessage("The file holds a " + engineType
-							+ " engine, but this upload expects a " + expectedEngineType.toUpperCase() + " engine"));
-			exception.setContinueThreadOfExecution(false);
-			throw exception;
-		}
-
-		// check if admin only
-		if (CatalogAdminSettings.adminOnly(engineType, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
-			throwFunctionalityOnlyExposedForAdminsError();
-		}
-
-		// A public upload is refused, not made private, when making engines of this
-		// type public is kept for admins and the user is not one
-		if (global && (CatalogAdminSettings.adminOnly(engineType, Operation.SET_PUBLIC)
-				&& !SecurityAdminUtils.userIsAdmin(user))) {
-			SemossPixelException exception = new SemossPixelException(
-					NounMetadata.getErrorNounMessage("User can upload an engine but cannot make the engine global"));
-			exception.setContinueThreadOfExecution(false);
-			throw exception;
-		}
-
-		// The upload keeps the engine id from its smss, so the id cannot belong to
-		// an engine or a project already on the server
-		// check if engine id already exists in security db
-		if (SecurityEngineUtils.engineExists(engineId)) {
-			cleanUpFolders(randomTempUnzipF);
-			SemossPixelException exception = new SemossPixelException(
-					NounMetadata.getErrorNounMessage("Engine id already exists"));
-			exception.setContinueThreadOfExecution(false);
-			throw exception;
-		}
+		Properties prop;
+		String engineId;
+		String engineName;
+		IEngine.CATALOG_TYPE engineType;
+		String engineFolderPath;
+		boolean smssAccepted = false;
 		try {
-			AbstractSecurityUtils.requireNoProjectWithId(engineId);
-		} catch (IllegalArgumentException e) {
-			cleanUpFolders(randomTempUnzipF);
-			SemossPixelException exception = new SemossPixelException(NounMetadata.getErrorNounMessage(e.getMessage()));
-			exception.setContinueThreadOfExecution(false);
-			throw exception;
-		}
-
-		// do we have any other checks we want to make based on the SMSS
-		// let us do it now
-		if (engineType == IEngine.CATALOG_TYPE.STORAGE) {
-			String storageTypeStr = (String) typeAndSubtypeAndCost[1];
-			StorageTypeEnum storageType = null;
-			try {
-				storageType = StorageTypeEnum.getEnumFromName(storageTypeStr);
-			} catch (Exception e) {
-				throw new IllegalArgumentException("Invalid storage type " + storageTypeStr);
+			// need to know which type of Engine we are using
+			prop = Utility.loadProperties(smssFileLoc);
+			logger.info("{}) Reading smss", step);
+			engineId = prop.getProperty(Constants.ENGINE);
+			engineName = prop.getProperty(Constants.ENGINE_ALIAS);
+			// both become the engine folder and file names, so check them before they are
+			// used in a path
+			Utility.requireSafePathSegment(engineId, "engine id");
+			if (engineName != null) {
+				Utility.requireSafePathSegment(engineName, "engine name");
 			}
-			if (storageType == StorageTypeEnum.LOCAL_FILE_SYSTEM) {
-				// only admin can create a local file system storage engine
-				if (!SecurityAdminUtils.userIsAdmin(user)) {
-					throw new IllegalArgumentException("Only an admin can create a local file system storage engine");
+			Object[] typeAndSubtypeAndCost = SecurityEngineUtils.getEngineTypeAndSubTypeAndCost(prop);
+			engineType = (IEngine.CATALOG_TYPE) typeAndSubtypeAndCost[0];
+
+			String expectedEngineType = this.keyValue.get(ReactorKeysEnum.ENGINE_TYPE.getKey());
+			if (expectedEngineType != null && !(expectedEngineType = expectedEngineType.trim()).isEmpty()
+					&& (engineType == null || !expectedEngineType.equalsIgnoreCase(engineType.name()))) {
+				SemossPixelException exception = new SemossPixelException(NounMetadata
+						.getErrorNounMessage("The file holds a " + engineType + " engine, but this upload expects a "
+								+ expectedEngineType.toUpperCase() + " engine"));
+				exception.setContinueThreadOfExecution(false);
+				throw exception;
+			}
+
+			// check if admin only
+			if (CatalogAdminSettings.adminOnly(engineType, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
+				throwFunctionalityOnlyExposedForAdminsError();
+			}
+
+			// A public upload is refused, not made private, when making engines of this
+			// type public is kept for admins and the user is not one
+			if (global && (CatalogAdminSettings.adminOnly(engineType, Operation.SET_PUBLIC)
+					&& !SecurityAdminUtils.userIsAdmin(user))) {
+				SemossPixelException exception = new SemossPixelException(NounMetadata
+						.getErrorNounMessage("User can upload an engine but cannot make the engine global"));
+				exception.setContinueThreadOfExecution(false);
+				throw exception;
+			}
+
+			// The upload keeps the engine id from its smss, so the id cannot belong to
+			// an engine or a project already on the server
+			// check if engine id already exists in security db
+			if (SecurityEngineUtils.engineExists(engineId)) {
+				SemossPixelException exception = new SemossPixelException(
+						NounMetadata.getErrorNounMessage("Engine id already exists"));
+				exception.setContinueThreadOfExecution(false);
+				throw exception;
+			}
+			try {
+				AbstractSecurityUtils.requireNoProjectWithId(engineId);
+			} catch (IllegalArgumentException e) {
+				SemossPixelException exception = new SemossPixelException(
+						NounMetadata.getErrorNounMessage(e.getMessage()));
+				exception.setContinueThreadOfExecution(false);
+				throw exception;
+			}
+
+			// The other checks that depend on the smss
+			try {
+				SmssFileSettingsGuard.requireUserCanCreate(user, engineType, prop);
+			} catch (IllegalArgumentException e) {
+				SemossPixelException exception = new SemossPixelException(
+						NounMetadata.getErrorNounMessage(e.getMessage()));
+				exception.setContinueThreadOfExecution(false);
+				throw exception;
+			}
+			if (engineType == IEngine.CATALOG_TYPE.STORAGE) {
+				String storageTypeStr = (String) typeAndSubtypeAndCost[1];
+				StorageTypeEnum storageType = null;
+				try {
+					storageType = StorageTypeEnum.getEnumFromName(storageTypeStr);
+				} catch (Exception e) {
+					throw new IllegalArgumentException("Invalid storage type " + storageTypeStr, e);
+				}
+				if (storageType == StorageTypeEnum.LOCAL_FILE_SYSTEM) {
+					// only admin can create a local file system storage engine
+					if (!SecurityAdminUtils.userIsAdmin(user)) {
+						throw new IllegalArgumentException(
+								"Only an admin can create a local file system storage engine");
+					}
 				}
 			}
+
+			logger.info("{}) Done", step);
+			step++;
+
+			// now we have the path we want to move the unzipped folder and smss to
+			engineFolderPath = EngineUtility.getLocalEngineBaseDirectory(engineType);
+			logger.info("Determined the engine type = {}", engineType);
+			smssAccepted = true;
+		} finally {
+			// a refused upload leaves nothing in the insight folder
+			if (!smssAccepted) {
+				cleanUpFolders(randomTempUnzipF);
+			}
 		}
-
-		logger.info(step + ") Done");
-		step++;
-
-		// now we have the path we want to move the unzipped folder and smss to
-		String engineFolderPath = EngineUtility.getLocalEngineBaseDirectory(engineType);
-		logger.info("Determined the engine type = " + engineType);
 
 		File finalEngineSmss = null;
 		File finalEngineFolder = null;
 		boolean engineAddedToDIHelper = false;
+		// true once this upload owns the final engine folder and smss; until then
+		// those paths can belong to a loaded engine or another upload with the same
+		// id, so a failed upload leaves them alone
+		boolean removeFinalFilesOnError = false;
 		try {
 			// zip file has the smss and db folder on the same level
 			// need to move these files around
@@ -261,6 +297,7 @@ public class UploadEngineReactor extends AbstractReactor {
 			// need to ignore file watcher
 			if (InternalUtility.addEngineId(engineId)) {
 				engineAddedToDIHelper = true;
+				removeFinalFilesOnError = true;
 			} else {
 				SemossPixelException exception = new SemossPixelException(
 						NounMetadata.getErrorNounMessage("Engine id already exists"));
@@ -268,29 +305,40 @@ public class UploadEngineReactor extends AbstractReactor {
 				throw exception;
 			}
 			// move engine folder
-			logger.info(step + ") Moving engine folder");
+			logger.info("{}) Moving engine folder", step);
 			FileUtils.copyDirectory(tempUnzippedEngineF, finalEngineFolder);
-			logger.info(step + ") Done");
+			logger.info("{}) Done", step);
 			step++;
 
-			// move smss file
-			logger.info(step + ") Moving smss file");
-			File tempUnzippedSmssF = new File(Utility.normalizePath(randomTempUnzipF + DIR_SEPARATOR
-					+ SmssUtilities.getUniqueName(engineName, engineId) + Constants.SEMOSS_EXTENSION));
-			FileUtils.copyFile(tempUnzippedSmssF, finalEngineSmss);
-			logger.info(step + ") Done");
+			// move smss file, which is the one that every check above read
+			logger.info("{}) Moving smss file", step);
+			FileUtils.copyFile(smssFile, finalEngineSmss);
+			logger.info("{}) Done", step);
 			step++;
+		} catch (SemossPixelException e) {
+			error = true;
+			throw e;
 		} catch (Exception e) {
 			error = true;
-			classLogger.error("Error copying the files over from the temp zip location to the final engine folder", e);
-			throw new SemossPixelException(e.getMessage(), false);
+			classLogger.error("Could not copy the files of engine {} from the unzipped folder to the engine folder",
+					Utility.cleanLogString(engineId), e);
+			SemossPixelException exception = new SemossPixelException(
+					"Unable to save the files of engine " + engineId + ". Check that the zip file holds a folder named "
+							+ SmssUtilities.getUniqueName(engineName, engineId) + " next to the smss file",
+					false);
+			exception.initCause(e);
+			throw exception;
 		} finally {
 			if (error) {
 				// remove from DIHelper
 				if (engineAddedToDIHelper) {
 					UploadUtilities.removeEngineFromDIHelper(engineId);
 				}
-				cleanUpFolders(randomTempUnzipF, finalEngineSmss, finalEngineFolder);
+				if (removeFinalFilesOnError) {
+					cleanUpFolders(randomTempUnzipF, finalEngineSmss, finalEngineFolder);
+				} else {
+					cleanUpFolders(randomTempUnzipF);
+				}
 			} else {
 				// just delete the temp db folder
 				cleanUpFolders(randomTempUnzipF);
@@ -300,14 +348,14 @@ public class UploadEngineReactor extends AbstractReactor {
 		try {
 			InternalUtility.setEngineSmssPath(engineId, finalEngineSmss.getAbsolutePath());
 			if (IEngine.CATALOG_TYPE.DATABASE == engineType) {
-				logger.info(step + ") Synchronizing database structure");
+				logger.info("{}) Synchronizing database structure", step);
 				InternalUtility.synchronizeEngineMetadata(engineId);
-				logger.info(step + ") Done");
+				logger.info("{}) Done", step);
 				step++;
 			}
-			logger.info(step + ") Synchronizing the engine metadata");
+			logger.info("{}) Synchronizing the engine metadata", step);
 			SecurityEngineUtils.addEngine(engineId, global, user);
-			logger.info(step + ") Done");
+			logger.info("{}) Done", step);
 			step++;
 
 			// ensure ENGINE_DISPLAY_NAME is present in the smss file
@@ -317,7 +365,8 @@ public class UploadEngineReactor extends AbstractReactor {
 				try {
 					SmssFile.update(finalEngineSmss.toPath(), Constants.ENGINE_DISPLAY_NAME, engineName);
 				} catch (IOException e) {
-					classLogger.error("Failed to add the display name to the smss of engine {}", engineId, e);
+					classLogger.error("Failed to add the display name to the smss of engine {}",
+							Utility.cleanLogString(engineId), e);
 				}
 			}
 
@@ -340,7 +389,7 @@ public class UploadEngineReactor extends AbstractReactor {
 				File modelMetadataFile = new File(Utility.normalizePath(
 						finalEngineFolder.getAbsolutePath() + "/" + engineName + IEngine.MODEL_METADATA_FILE_SUFFIX));
 				if (modelMetadataFile.exists() && modelMetadataFile.isFile()) {
-					logger.info(step + ") Applying model metadata");
+					logger.info("{}) Applying model metadata", step);
 					try {
 						Map<String, Object> modelMetadata = (Map<String, Object>) GsonUtility
 								.readJsonFileToObject(modelMetadataFile, new TypeToken<Map<String, Object>>() {
@@ -352,13 +401,14 @@ public class UploadEngineReactor extends AbstractReactor {
 								Utility.cleanLogString(engineId), e);
 					}
 					modelMetadataFile.delete();
-					logger.info(step + ") Done");
+					logger.info("{}) Done", step);
 					step++;
 				}
 			}
 		} catch (Exception e) {
 			error = true;
-			classLogger.error("Error occurred trying to synchronize the metadata for the zip file", e);
+			classLogger.error("Could not synchronize the metadata of the uploaded engine {}",
+					Utility.cleanLogString(engineId), e);
 			throw new SemossPixelException("Error occurred trying to synchronize the metadata for the zip file", false);
 		} finally {
 			if (error) {
@@ -434,8 +484,11 @@ public class UploadEngineReactor extends AbstractReactor {
 	}
 
 	/**
-	 * 
-	 * @param fileToDelete
+	 * Deletes what a failed upload left behind. A file that cannot be deleted is
+	 * logged, and the others are still deleted.
+	 *
+	 * @param fileToDelete the files and folders, where null stands for one that was
+	 *                     never made
 	 */
 	private void cleanUpFolders(File... fileToDelete) {
 		for (File f : fileToDelete) {
@@ -443,7 +496,7 @@ public class UploadEngineReactor extends AbstractReactor {
 				try {
 					FileUtils.forceDelete(f);
 				} catch (IOException e) {
-					classLogger.error("Error on clean up attempting to delete " + f.getAbsolutePath(), e);
+					classLogger.error("Error on clean up attempting to delete {}", f.getAbsolutePath(), e);
 				}
 			}
 		}

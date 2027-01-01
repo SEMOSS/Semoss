@@ -56,6 +56,10 @@ import prerna.om.Insight;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 
+/**
+ * Tests that {@link JiraAttachmentReactor} attaches files of the insight folder
+ * only, and checks the path before Jira is called.
+ */
 class JiraAttachmentReactorUnitTests {
 
 	@TempDir
@@ -125,7 +129,9 @@ class JiraAttachmentReactorUnitTests {
 	void anythingElseIsRefusedBeforeJiraIsCalled(String filePath) {
 		SemossPixelException refused = assertThrows(SemossPixelException.class, () -> attach(filePath));
 
-		assertEquals("No file exists in the insight folder at: " + filePath, refused.getMessage());
+		assertEquals(
+				"No file exists in the insight folder at: " + filePath + ". Paths are relative to the insight folder",
+				refused.getMessage());
 		jira.verifyNoInteractions();
 	}
 

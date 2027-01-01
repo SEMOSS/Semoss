@@ -64,6 +64,12 @@ import prerna.util.InternalUtility;
 import prerna.util.Utility;
 import prerna.util.ZipUtils;
 
+/**
+ * Exports an engine as a zip file to download, with its files, its smss file,
+ * its metadata and its dependencies. An engine that holds locks on its files is
+ * closed for the export and opened again afterwards. The user has to be an
+ * owner of the engine.
+ */
 public class ExportEngineReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(ExportEngineReactor.class);
@@ -96,9 +102,8 @@ public class ExportEngineReactor extends AbstractReactor {
 
 		String engineName = engine.getEngineName();
 		String engineNameAndId = SmssUtilities.getUniqueName(engineName, engineId);
-		String outputDir = this.insight.getInsightFolder();
 		String thisEngineDir = EngineUtility.getSpecificEngineBaseFolder(engine.getCatalogType(), engineId, engineName);
-		String zipFilePath = outputDir + "/" + engineNameAndId + "_engine.zip";
+		String zipFilePath = getExportFile(engineNameAndId + "_engine.zip").getPath();
 
 		ReentrantLock lock = null;
 		if (engine.holdsFileLocks()) {
@@ -138,14 +143,14 @@ public class ExportEngineReactor extends AbstractReactor {
 				logger.info("Grabbing engine metadata to write to temporary file to zip...");
 				Map<String, Object> engineMeta = SecurityEngineUtils.getAggregateEngineMetadata(engineId, null, false);
 				ZipUtils.zipObjectToFile(zos, engineNameAndId,
-						outputDir + "/" + engineName + IEngine.METADATA_FILE_SUFFIX, engineMeta);
+						getExportFile(engineName + IEngine.METADATA_FILE_SUFFIX).getPath(), engineMeta);
 				logger.info("Done zipping engine metadata...");
 
 				logger.info("Grabbing engine dependencies to write to temporary file to zip...");
 				List<Map<String, Object>> engineDependencies = SecurityCatalogDependencyUtils
 						.getDependencyDetails(engineId);
 				ZipUtils.zipObjectToFile(zos, engineNameAndId,
-						outputDir + "/" + engineName + IEngine.DEPENDENCIES_FILE_SUFFIX, engineDependencies);
+						getExportFile(engineName + IEngine.DEPENDENCIES_FILE_SUFFIX).getPath(), engineDependencies);
 				logger.info("Done zipping engine dependencies...");
 
 				// zip up the model metadata so the MODELMETADATA values travel with the engine
@@ -156,7 +161,7 @@ public class ExportEngineReactor extends AbstractReactor {
 						logger.info("No model metadata to zip");
 					} else {
 						ZipUtils.zipObjectToFile(zos, engineNameAndId,
-								outputDir + "/" + engineName + IEngine.MODEL_METADATA_FILE_SUFFIX, modelMeta);
+								getExportFile(engineName + IEngine.MODEL_METADATA_FILE_SUFFIX).getPath(), modelMeta);
 						logger.info("Done zipping model metadata...");
 					}
 				}
@@ -166,11 +171,13 @@ public class ExportEngineReactor extends AbstractReactor {
 				logger.info("Adding smss file...");
 				ZipUtils.addToZipFile(smss, zos);
 				logger.info("Done adding smss file");
+			} catch (SemossPixelException | IllegalArgumentException e) {
+				// the message is already written for the user
+				throw e;
 			} catch (Exception e) {
 				logger.info("Error occurred zipping up engine");
 				classLogger.error("Failed to export engine {} to archive {}", engineId, zipFilePath, e);
-				throw new SemossPixelException(
-						"Error occurred generating zip file. Detailed message = " + e.getMessage(), e);
+				throw new SemossPixelException("Error occurred generating zip file for engine " + engineId, e);
 			}
 			logger.info("Finished creating zip");
 		} finally {

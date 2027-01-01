@@ -45,12 +45,16 @@ import com.microsoft.playwright.PlaywrightException;
 import com.microsoft.playwright.options.AriaRole;
 import com.microsoft.playwright.options.LoadState;
 
+import prerna.util.Utility;
+
 /**
  * Utility class for session-related Playwright operations
  */
 public class PlaywrightSessionUtility {
 
 	private static final Logger classLogger = LogManager.getLogger(PlaywrightSessionUtility.class);
+
+	private static final String BLANK_PAGE = "about:blank";
 
 	/**
 	 * Apply a step to the session and detect page changes
@@ -786,6 +790,11 @@ public class PlaywrightSessionUtility {
 	 */
 	private static void navigateStep(Page page, PlaywrightStep step, Map<String, Object> response) {
 		long start = System.currentTimeMillis();
+		// a step opens web addresses and the blank page only
+		if (!Utility.isWebAddress(step.url()) && !BLANK_PAGE.equals(step.url())) {
+			throw new IllegalArgumentException(
+					"The page to open needs a web address that starts with http:// or https://");
+		}
 		var opts = new Page.NavigateOptions().setWaitUntil(com.microsoft.playwright.options.WaitUntilState.LOAD)
 				.setTimeout(60_000);
 		page.navigate(step.url(), opts);

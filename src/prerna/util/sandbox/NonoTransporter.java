@@ -48,6 +48,8 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -64,10 +66,11 @@ import prerna.util.SymlinkHelper;
  * {@link SandboxTransporter} for {@link SandboxSettings.Mode#NONO}.
  *
  * <p>
- * Deposits granted host files and folders into the user's pre-granted {@code rw/} (editor) or
- * {@code ro/} (viewer) workspace directory so a running {@code nono}-jailed worker sees them
- * immediately without restarting. Supports live revocation (by deleting the deposited copy) and
- * symlink-safe write-back of modified or newly created files from {@code rw/} back to the host.
+ * Deposits granted host files and folders into the user's pre-granted
+ * {@code rw/} (editor) or {@code ro/} (viewer) workspace directory so a running
+ * {@code nono}-jailed worker sees them immediately without restarting. Supports
+ * live revocation (by deleting the deposited copy) and symlink-safe write-back
+ * of modified or newly created files from {@code rw/} back to the host.
  */
 public final class NonoTransporter implements SandboxTransporter {
 
@@ -76,6 +79,16 @@ public final class NonoTransporter implements SandboxTransporter {
 	private static final Set<OpenOption> WRITE_NOFOLLOW = Set.of(StandardOpenOption.CREATE,
 			StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
 
+	/**
+	 * One file or folder of the host that has a copy in the workspace.
+	 *
+	 * @param hostPath          where it is on the host
+	 * @param sandboxPath       where its copy is in the workspace
+	 * @param viewOnly          true when the copy is in {@code ro/}, for a user who
+	 *                          may only view it
+	 * @param depositedAtMillis when the copy was made, in milliseconds since the
+	 *                          epoch
+	 */
 	public record DepositRecord(Path hostPath, Path sandboxPath, boolean viewOnly, long depositedAtMillis) {
 	}
 
@@ -83,13 +96,22 @@ public final class NonoTransporter implements SandboxTransporter {
 	private final Map<String, DepositRecord> deposits = new LinkedHashMap<>();
 	private volatile java.util.function.Consumer<String> projectListener;
 
+	/**
+	 * Creates a transporter with no deposits yet.
+	 *
+	 * @param workspace the user's workspace the copies go into
+	 * @throws NullPointerException when the workspace is null
+	 */
 	public NonoTransporter(NonoWorkspace workspace) {
 		this.workspace = Objects.requireNonNull(workspace, "workspace");
 	}
 
 	/**
-	 * Sets what runs when a project is placed in this sandbox. Used by the standalone secret proxy
-	 * to pick up a project's {@code SANDBOX_SECRETS} that was loaded after the worker started.
+	 * Sets what runs when a project is placed in this sandbox. Used by the
+	 * standalone secret proxy to pick up a project's {@code SANDBOX_SECRETS} that
+	 * was loaded after the worker started.
+	 *
+	 * @param listener takes the id of the project, or null to run nothing
 	 */
 	public void setProjectListener(java.util.function.Consumer<String> listener) {
 		this.projectListener = listener;
@@ -108,10 +130,21 @@ public final class NonoTransporter implements SandboxTransporter {
 		}
 	}
 
+	/**
+	 * The user's workspace the copies go into.
+	 *
+	 * @return the workspace
+	 */
 	public NonoWorkspace workspace() {
 		return workspace;
 	}
 
+	/**
+	 * What has a copy in the workspace, in the order it was granted.
+	 *
+	 * @return a read-only copy of the records, by absolute host path with forward
+	 *         slashes
+	 */
 	public synchronized Map<String, DepositRecord> deposits() {
 		return Collections.unmodifiableMap(new LinkedHashMap<>(deposits));
 	}
@@ -121,6 +154,12 @@ public final class NonoTransporter implements SandboxTransporter {
 		return transport(absPath, false);
 	}
 
+	/**
+	 * Copies a file or folder of the host into {@code rw/}, or into {@code ro/}
+	 * when the user may only view it. A path that has a copy with the same access
+	 * already is left as it is; {@link #refreshFromHost()} brings such a copy up to
+	 * date. A change of access deletes the copy on the other side.
+	 */
 	@Override
 	public synchronized boolean transport(String absPath, boolean viewOnly) {
 		if (absPath == null || absPath.isBlank()) {
@@ -134,6 +173,9 @@ public final class NonoTransporter implements SandboxTransporter {
 		String key = source.toString().replace('\\', '/');
 		Path target = workspace.depositPath(key, viewOnly);
 		Path opposite = workspace.depositPath(key, !viewOnly);
+		if (isBehindLink(target)) {
+			return false;
+		}
 
 		DepositRecord existing = deposits.get(key);
 		if (existing != null && existing.viewOnly() == viewOnly && Files.exists(target)) {
@@ -142,8 +184,9 @@ public final class NonoTransporter implements SandboxTransporter {
 		}
 
 		try {
-			// If permission level flipped (viewer <-> editor), remove the stale opposite copy.
-			if (Files.exists(opposite)) {
+			// When the access changed between viewer and editor, the copy for the other
+			// access goes away
+			if (Files.exists(opposite) && !isBehindLink(opposite)) {
 				FileUtils.deleteQuietly(opposite.toFile());
 			}
 			if (Files.isDirectory(source)) {
@@ -162,7 +205,8 @@ public final class NonoTransporter implements SandboxTransporter {
 	}
 
 	/**
-	 * Withdraws a grant by deleting its deposited copy from {@code rw/} and {@code ro/}.
+	 * Withdraws a grant by deleting its deposited copy from {@code rw/} and
+	 * {@code ro/}.
 	 */
 	@Override
 	public synchronized boolean revoke(String absPath) {
@@ -173,7 +217,7 @@ public final class NonoTransporter implements SandboxTransporter {
 		boolean removed = deposits.remove(key) != null;
 		for (boolean ro : new boolean[] { false, true }) {
 			Path dest = workspace.depositPath(key, ro);
-			if (Files.exists(dest, LinkOption.NOFOLLOW_LINKS)) {
+			if (Files.exists(dest, LinkOption.NOFOLLOW_LINKS) && !isBehindLink(dest)) {
 				FileUtils.deleteQuietly(dest.toFile());
 				removed = true;
 			}
@@ -182,11 +226,17 @@ public final class NonoTransporter implements SandboxTransporter {
 	}
 
 	/**
-	 * Copies modified or newly created regular files from a read-write deposited directory back to
-	 * its host origin. Symbolic links inside the sandbox are skipped so a sandboxed worker cannot
-	 * redirect write-back to an arbitrary host file.
+	 * Copies modified or newly created regular files from a read-write deposited
+	 * directory back to its host origin. Symbolic links inside the sandbox are
+	 * skipped, so write-back stays inside the folder that was granted. A file of a
+	 * folder that cannot be copied is logged, and the others are still written
+	 * back.
 	 *
+	 * @param absPath host path that was granted; null, blank, view only or never
+	 *                granted writes nothing
 	 * @return number of files written back to the host
+	 * @throws IOException when the granted path is a single file that cannot be
+	 *                     read or written, or the listing of a folder breaks off
 	 */
 	public synchronized int syncBack(String absPath) throws IOException {
 		if (absPath == null || absPath.isBlank()) {
@@ -204,6 +254,8 @@ public final class NonoTransporter implements SandboxTransporter {
 	 * Syncs every read-write deposit back to its host origin.
 	 *
 	 * @return total number of files written back
+	 * @throws IOException when {@link #syncBack(String)} fails for a deposit, which
+	 *                     leaves the deposits after it as they are
 	 */
 	public synchronized int syncBackAll() throws IOException {
 		int total = 0;
@@ -215,16 +267,31 @@ public final class NonoTransporter implements SandboxTransporter {
 		return total;
 	}
 
+	/**
+	 * Copies what the worker changed back to the host. A file goes back when it is
+	 * newer than the one of the host or the host has none, and a file the host
+	 * changed later goes the other way. Links are never followed. A file of a
+	 * folder that cannot be copied is logged, and the walk goes on with the next
+	 * one.
+	 *
+	 * @param rec the file or folder, with its place in the sandbox and on the host
+	 * @return how many files were copied to the host
+	 * @throws IOException when the deposit is a single file that cannot be read or
+	 *                     written, or the listing of a folder breaks off
+	 */
 	private int syncRecordBack(DepositRecord rec) throws IOException {
 		Path sandboxPath = rec.sandboxPath();
 		Path hostPath = rec.hostPath();
-		if (!Files.exists(sandboxPath, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(sandboxPath)) {
+		if (!Files.exists(sandboxPath, LinkOption.NOFOLLOW_LINKS) || isBehindLink(sandboxPath)) {
 			return 0;
 		}
+		// every copy starts at the root the worker cannot replace, so each folder on
+		// the way is opened without following a link
+		Path root = rootOf(sandboxPath);
 		if (Files.isRegularFile(sandboxPath, LinkOption.NOFOLLOW_LINKS)) {
 			if (shouldWriteBack(sandboxPath, hostPath, rec.depositedAtMillis())) {
 				Files.createDirectories(hostPath.getParent());
-				copyFromSandboxNoFollow(sandboxPath.getParent(), sandboxPath.getFileName(), hostPath);
+				copyFromSandboxNoFollow(root, root.relativize(sandboxPath), hostPath);
 				return 1;
 			}
 			return 0;
@@ -240,7 +307,7 @@ public final class NonoTransporter implements SandboxTransporter {
 			}
 
 			@Override
-			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
 				if (attrs.isSymbolicLink() || !attrs.isRegularFile()) {
 					return FileVisitResult.CONTINUE;
 				}
@@ -249,21 +316,43 @@ public final class NonoTransporter implements SandboxTransporter {
 				if (!dest.startsWith(hostPath)) {
 					return FileVisitResult.CONTINUE;
 				}
-				if (shouldWriteBack(file, dest, rec.depositedAtMillis())) {
-					Files.createDirectories(dest.getParent());
-					copyFromSandboxNoFollow(sandboxPath, rel, dest);
-					count[0]++;
-				} else if (isHostNewer(file, dest)) {
-					// Host file was updated more recently (e.g. WriteFile/EditFile/PublishProject);
-					// keep the sandbox copy in sync instead of clobbering the host.
-					copyToSandboxNoFollow(dest, sandboxPath, rel);
+				try {
+					if (shouldWriteBack(file, dest, rec.depositedAtMillis())) {
+						Files.createDirectories(dest.getParent());
+						copyFromSandboxNoFollow(root, root.relativize(file), dest);
+						count[0]++;
+					} else if (isHostNewer(file, dest)) {
+						// Host file was updated more recently (e.g. WriteFile/EditFile/PublishProject);
+						// keep the sandbox copy in sync instead of clobbering the host.
+						copyToSandboxNoFollow(dest, root, root.relativize(file));
+					}
+				} catch (IOException e) {
+					classLogger.warn("Could not sync {} of the nono sandbox with {}", file, dest, e);
 				}
+				return FileVisitResult.CONTINUE;
+			}
+
+			@Override
+			public FileVisitResult visitFileFailed(Path file, IOException e) {
+				classLogger.warn("Could not read {} of the nono sandbox", file, e);
 				return FileVisitResult.CONTINUE;
 			}
 		});
 		return count[0];
 	}
 
+	/**
+	 * Checks whether the file of the sandbox is copied over the one of the host,
+	 * which is when the host has none or an older one. With equal times it is
+	 * copied when its size differs and it was written after the deposit was made. A
+	 * link on the host is never written through.
+	 *
+	 * @param sandboxFile       the file in the sandbox
+	 * @param hostFile          the file on the host
+	 * @param depositedAtMillis when the deposit the file belongs to was made
+	 * @return whether to copy it
+	 * @throws IOException when the times cannot be read
+	 */
 	private static boolean shouldWriteBack(Path sandboxFile, Path hostFile, long depositedAtMillis) throws IOException {
 		if (!Files.exists(hostFile, LinkOption.NOFOLLOW_LINKS)) {
 			return true;
@@ -280,10 +369,15 @@ public final class NonoTransporter implements SandboxTransporter {
 			// Never overwrite a newer host edit with a stale sandbox copy.
 			return false;
 		}
-		// Equal mtime: only write back if the sandbox file was modified at/after deposit and differs in size.
+		// Equal mtime: only write back if the sandbox file was modified at/after
+		// deposit and differs in size
 		return sMtime >= depositedAtMillis && Files.size(sandboxFile) != Files.size(hostFile);
 	}
 
+	/**
+	 * Checks whether the host has a regular file with a later time than the one in
+	 * the sandbox. A link on the host does not count.
+	 */
 	private static boolean isHostNewer(Path sandboxFile, Path hostFile) throws IOException {
 		if (!Files.exists(hostFile, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(hostFile)
 				|| !Files.isRegularFile(hostFile)) {
@@ -292,6 +386,10 @@ public final class NonoTransporter implements SandboxTransporter {
 		return Files.getLastModifiedTime(hostFile).toMillis() > Files.getLastModifiedTime(sandboxFile).toMillis();
 	}
 
+	/**
+	 * Copies what changed on the host into every deposit. A file that cannot be
+	 * refreshed is logged, and the others still go on.
+	 */
 	@Override
 	public synchronized void refreshFromHost() {
 		for (DepositRecord rec : deposits.values()) {
@@ -303,16 +401,30 @@ public final class NonoTransporter implements SandboxTransporter {
 		}
 	}
 
-	private static void refreshRecordFromHost(DepositRecord rec) throws IOException {
+	/**
+	 * Copies what changed on the host since the last copy into the sandbox. Links
+	 * are never followed. A user who can only view the project does not get the
+	 * folders that {@link SymlinkHelper#isLeftOutOfCopy(Path)} names. A file or
+	 * folder that cannot be copied is logged, and the walk goes on with the next
+	 * one.
+	 *
+	 * @param rec the file or folder, with its place in the sandbox and on the host
+	 * @throws IOException when the deposit is a single file that cannot be read or
+	 *                     written, or the listing of a folder breaks off
+	 */
+	private void refreshRecordFromHost(DepositRecord rec) throws IOException {
 		Path hostPath = rec.hostPath();
 		Path sandboxPath = rec.sandboxPath();
-		if (!Files.exists(hostPath, LinkOption.NOFOLLOW_LINKS)) {
+		if (!Files.exists(hostPath, LinkOption.NOFOLLOW_LINKS) || isBehindLink(sandboxPath)) {
 			return;
 		}
+		// every copy starts at the root the worker cannot replace, so each folder on
+		// the way is opened without following a link
+		Path root = rootOf(sandboxPath);
+		// a record is one file, or a folder with everything in it
 		if (Files.isRegularFile(hostPath, LinkOption.NOFOLLOW_LINKS)) {
 			if (!Files.exists(sandboxPath, LinkOption.NOFOLLOW_LINKS) || isHostNewer(sandboxPath, hostPath)) {
-				Files.createDirectories(sandboxPath.getParent());
-				copyToSandboxNoFollow(hostPath, sandboxPath.getParent(), sandboxPath.getFileName());
+				copyToSandboxNoFollow(hostPath, root, root.relativize(sandboxPath));
 			}
 			return;
 		}
@@ -321,22 +433,34 @@ public final class NonoTransporter implements SandboxTransporter {
 		}
 		Files.walkFileTree(hostPath, new SimpleFileVisitor<Path>() {
 			@Override
-			public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+			public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
 				if (attrs.isSymbolicLink() || "__pycache__".equals(dir.getFileName().toString())) {
 					return FileVisitResult.SKIP_SUBTREE;
 				}
 				Path rel = hostPath.relativize(dir);
+				// folders that a view only user does not get stay out with everything in them
 				if (rec.viewOnly() && !rel.toString().isEmpty() && SymlinkHelper.isLeftOutOfCopy(rel)) {
 					return FileVisitResult.SKIP_SUBTREE;
 				}
-				if (!rel.toString().isEmpty() && !hasSymlinkComponent(sandboxPath, rel)) {
-					Files.createDirectories(sandboxPath.resolve(rel));
+				if (rel.toString().isEmpty()) {
+					return FileVisitResult.CONTINUE;
 				}
-				return FileVisitResult.CONTINUE;
+				Path copy = sandboxPath.resolve(rel);
+				if (isBehindLink(copy)) {
+					return FileVisitResult.SKIP_SUBTREE;
+				}
+				try {
+					// an empty folder is made too
+					Files.createDirectories(copy);
+					return FileVisitResult.CONTINUE;
+				} catch (IOException e) {
+					classLogger.warn("Could not create the folder {} in the nono sandbox", copy, e);
+					return FileVisitResult.SKIP_SUBTREE;
+				}
 			}
 
 			@Override
-			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
 				if (attrs.isSymbolicLink() || !attrs.isRegularFile()) {
 					return FileVisitResult.CONTINUE;
 				}
@@ -345,18 +469,37 @@ public final class NonoTransporter implements SandboxTransporter {
 				if (!dest.startsWith(sandboxPath)) {
 					return FileVisitResult.CONTINUE;
 				}
-				if (!Files.exists(dest, LinkOption.NOFOLLOW_LINKS) || isHostNewer(dest, file)) {
-					copyToSandboxNoFollow(file, sandboxPath, rel);
+				try {
+					// a file the worker changed later keeps its content
+					if (!Files.exists(dest, LinkOption.NOFOLLOW_LINKS) || isHostNewer(dest, file)) {
+						copyToSandboxNoFollow(file, root, root.relativize(dest));
+					}
+				} catch (IOException e) {
+					classLogger.warn("Could not refresh {} in the nono sandbox from {}", dest, file, e);
 				}
+				return FileVisitResult.CONTINUE;
+			}
+
+			@Override
+			public FileVisitResult visitFileFailed(Path file, IOException e) {
+				classLogger.warn("Could not read {} to copy it into the nono sandbox", file, e);
 				return FileVisitResult.CONTINUE;
 			}
 		});
 	}
 
 	/**
-	 * Copies a regular file from inside the worker-writable {@code sandboxRoot} to {@code hostDest}
-	 * without following symlinks at any path component. Uses {@link SecureDirectoryStream}
-	 * ({@code openat} + {@code O_NOFOLLOW}) on POSIX filesystems to eliminate symlink TOCTOU races.
+	 * Copies a regular file from inside the worker-writable {@code sandboxRoot} to
+	 * {@code hostDest} without following symlinks at any path component. Uses
+	 * {@link SecureDirectoryStream} ({@code openat} + {@code O_NOFOLLOW}) on POSIX
+	 * filesystems, so each folder is opened and checked in one step. The copy gets
+	 * the time of the original.
+	 *
+	 * @param sandboxRoot the folder of the workspace the file is below
+	 * @param rel         the place of the file below that folder
+	 * @param hostDest    the file to write on the host, whose folder exists
+	 * @throws IOException when a folder on the way or the file itself is a symlink,
+	 *                     {@code hostDest} is one, or the copy fails
 	 */
 	static void copyFromSandboxNoFollow(Path sandboxRoot, Path rel, Path hostDest) throws IOException {
 		if (Files.isSymbolicLink(hostDest)) {
@@ -375,6 +518,16 @@ public final class NonoTransporter implements SandboxTransporter {
 				StandardCopyOption.COPY_ATTRIBUTES);
 	}
 
+	/**
+	 * Copies a file of the sandbox to the host and gives it the same time. Every
+	 * folder on the way is opened from the one above it without following a link.
+	 *
+	 * @param rootSds  the open root of the sandbox folder, which the caller closes
+	 * @param rel      the place of the file below the root
+	 * @param hostDest the file to write on the host
+	 * @throws IOException when the file cannot be copied, is not a regular file, or
+	 *                     a folder on the way is a link
+	 */
 	private static void copyFromSecureStream(SecureDirectoryStream<Path> rootSds, Path rel, Path hostDest)
 			throws IOException {
 		SecureDirectoryStream<Path> current = rootSds;
@@ -412,9 +565,17 @@ public final class NonoTransporter implements SandboxTransporter {
 	}
 
 	/**
-	 * Copies a regular file from {@code hostSrc} into {@code sandboxRoot.resolve(rel)} without
-	 * following symlinks at any path component inside {@code sandboxRoot}, preventing a worker from
-	 * redirecting host-to-sandbox refreshes onto arbitrary host directories.
+	 * Copies a regular file from {@code hostSrc} into
+	 * {@code sandboxRoot.resolve(rel)} without following symlinks at any path
+	 * component inside {@code sandboxRoot}, so the copy always lands in the
+	 * workspace. Missing folders are created, a file or symlink in place of the
+	 * copy is replaced, and the copy gets the time and the permissions of the
+	 * original. Does nothing when {@code hostSrc} is a symlink or no regular file.
+	 *
+	 * @param hostSrc     the file on the host
+	 * @param sandboxRoot the folder of the workspace to copy below
+	 * @param rel         the place of the copy below that folder
+	 * @throws IOException when a folder on the way is a symlink or the copy fails
 	 */
 	static void copyToSandboxNoFollow(Path hostSrc, Path sandboxRoot, Path rel) throws IOException {
 		if (Files.isSymbolicLink(hostSrc) || !Files.isRegularFile(hostSrc, LinkOption.NOFOLLOW_LINKS)) {
@@ -427,14 +588,28 @@ public final class NonoTransporter implements SandboxTransporter {
 				return;
 			}
 		}
-		if (hasSymlinkComponent(sandboxRoot, rel)) {
-			throw new IOException("Refusing to write through symlink in sandbox path: " + sandboxRoot.resolve(rel));
-		}
 		Path dest = sandboxRoot.resolve(rel);
+		// the copy replaces a symlink in its own place, so only the folders are checked
+		if (hasSymlinkComponent(sandboxRoot, sandboxRoot.relativize(dest.getParent()))) {
+			throw new IOException("Refusing to write through symlink in sandbox path: " + dest);
+		}
 		Files.createDirectories(dest.getParent());
 		Files.copy(hostSrc, dest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
 	}
 
+	/**
+	 * Copies a file of the host into the sandbox and gives it the same time. Every
+	 * folder on the way is opened from the one above it without following a link,
+	 * so the copy stays in the workspace also while the worker runs.
+	 *
+	 * @param hostSrc     the file on the host
+	 * @param hostMtime   the time to give the copy
+	 * @param rootSds     the open root of the sandbox folder
+	 * @param sandboxRoot the path of that root
+	 * @param rel         the place of the copy below the root
+	 * @throws IOException when the file cannot be copied, or a folder on the way is
+	 *                     a link
+	 */
 	private static void copyToSecureStream(Path hostSrc, FileTime hostMtime, SecureDirectoryStream<Path> rootSds,
 			Path sandboxRoot, Path rel) throws IOException {
 		SecureDirectoryStream<Path> current = rootSds;
@@ -459,19 +634,9 @@ public final class NonoTransporter implements SandboxTransporter {
 				closeCurrent = true;
 			}
 			Path leaf = rel.getName(count - 1);
-			// If a worker replaced the leaf with a symlink, delete the symlink rather than following it.
-			try {
-				BasicFileAttributes existing = current
-						.getFileAttributeView(leaf, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
-						.readAttributes();
-				if (existing.isSymbolicLink()) {
-					current.deleteFile(leaf);
-				}
-			} catch (NoSuchFileException ignored) {
-				// new file
-			}
+			Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(hostSrc, LinkOption.NOFOLLOW_LINKS);
 			try (SeekableByteChannel inCh = Files.newByteChannel(hostSrc, READ_NOFOLLOW);
-					SeekableByteChannel outCh = current.newByteChannel(leaf, WRITE_NOFOLLOW)) {
+					SeekableByteChannel outCh = openNewFile(current, leaf, permissions)) {
 				ByteBuffer buf = ByteBuffer.allocate(8192);
 				while (inCh.read(buf) != -1) {
 					buf.flip();
@@ -490,6 +655,58 @@ public final class NonoTransporter implements SandboxTransporter {
 		}
 	}
 
+	/**
+	 * Creates a file in a folder of the sandbox and opens it for writing. A file or
+	 * link of that name is deleted first, so a link is never followed and a
+	 * read-only file can be replaced.
+	 *
+	 * @param folder      the open folder, which the caller closes
+	 * @param name        the name of the file in that folder
+	 * @param permissions the permissions the file gets, so that a script stays
+	 *                    executable
+	 * @return the channel to write to, which the caller closes
+	 * @throws IOException when the file cannot be created, or a folder has its name
+	 */
+	private static SeekableByteChannel openNewFile(SecureDirectoryStream<Path> folder, Path name,
+			Set<PosixFilePermission> permissions) throws IOException {
+		try {
+			BasicFileAttributes existing = folder
+					.getFileAttributeView(name, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
+					.readAttributes();
+			if (!existing.isDirectory()) {
+				folder.deleteFile(name);
+			}
+		} catch (NoSuchFileException ignored) {
+			// new file
+		}
+		return folder.newByteChannel(name, WRITE_NOFOLLOW, PosixFilePermissions.asFileAttribute(permissions));
+	}
+
+	/**
+	 * The folder of the workspace a deposited copy is in, which the worker cannot
+	 * replace.
+	 */
+	private Path rootOf(Path sandboxPath) {
+		return sandboxPath.startsWith(workspace.roRoot()) ? workspace.roRoot() : workspace.rwRoot();
+	}
+
+	/**
+	 * Checks whether a deposited copy, or a folder on the way to it, is a symbolic
+	 * link, which is logged. Such a copy is left alone in both directions.
+	 */
+	private boolean isBehindLink(Path sandboxPath) {
+		Path root = rootOf(sandboxPath);
+		if (!hasSymlinkComponent(root, root.relativize(sandboxPath))) {
+			return false;
+		}
+		classLogger.warn("Left out {} of the nono sandbox, since the worker put a link on the way to it", sandboxPath);
+		return true;
+	}
+
+	/**
+	 * Checks whether any folder on the way from the root to a path below it, or the
+	 * path itself, is a symbolic link. The root is not checked.
+	 */
 	private static boolean hasSymlinkComponent(Path root, Path rel) {
 		Path cur = root;
 		for (Path part : rel) {
@@ -501,7 +718,20 @@ public final class NonoTransporter implements SandboxTransporter {
 		return false;
 	}
 
-	private static void copyTree(Path source, Path target, boolean viewOnly) throws IOException {
+	/**
+	 * Copies a folder with everything in it and keeps the times of the files.
+	 * Symbolic links in the source are left out, and a file the target has already
+	 * is replaced. A folder whose place in the target is taken by a symbolic link
+	 * is left out, so the copy always lands in the workspace.
+	 *
+	 * @param source   the folder on the host
+	 * @param target   where the copy goes, created when missing
+	 * @param viewOnly true to leave out the folders
+	 *                 {@link SymlinkHelper#isLeftOutOfCopy(Path)} names
+	 * @throws IOException when a file cannot be read or written
+	 */
+	private void copyTree(Path source, Path target, boolean viewOnly) throws IOException {
+		Path root = rootOf(target);
 		Files.createDirectories(target);
 		Files.walkFileTree(source, new SimpleFileVisitor<Path>() {
 			@Override
@@ -513,7 +743,11 @@ public final class NonoTransporter implements SandboxTransporter {
 				if (viewOnly && !rel.toString().isEmpty() && SymlinkHelper.isLeftOutOfCopy(rel)) {
 					return FileVisitResult.SKIP_SUBTREE;
 				}
-				Files.createDirectories(target.resolve(rel));
+				Path copy = target.resolve(rel);
+				if (isBehindLink(copy)) {
+					return FileVisitResult.SKIP_SUBTREE;
+				}
+				Files.createDirectories(copy);
 				return FileVisitResult.CONTINUE;
 			}
 
@@ -522,10 +756,8 @@ public final class NonoTransporter implements SandboxTransporter {
 				if (attrs.isSymbolicLink() || !attrs.isRegularFile()) {
 					return FileVisitResult.CONTINUE;
 				}
-				Path rel = source.relativize(file);
-				Path dest = target.resolve(rel);
-				Files.createDirectories(dest.getParent());
-				Files.copy(file, dest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+				Path dest = target.resolve(source.relativize(file));
+				copyToSandboxNoFollow(file, root, root.relativize(dest));
 				return FileVisitResult.CONTINUE;
 			}
 		});
@@ -536,6 +768,33 @@ public final class NonoTransporter implements SandboxTransporter {
 		return syncBack(absPath);
 	}
 
+	@Override
+	public synchronized boolean fetchFile(String absPath) throws IOException {
+		if (absPath == null || absPath.isBlank()) {
+			return false;
+		}
+		Path host = Paths.get(absPath).toAbsolutePath().normalize();
+		Path copy = Paths.get(resolveSandboxPath(host.toString()));
+		if (copy.equals(host) || !Files.isRegularFile(copy, LinkOption.NOFOLLOW_LINKS) || isBehindLink(copy)) {
+			return false;
+		}
+		if (Files.isRegularFile(host)
+				&& Files.getLastModifiedTime(host).compareTo(Files.getLastModifiedTime(copy)) >= 0) {
+			return false;
+		}
+		Files.createDirectories(host.getParent());
+		Path root = rootOf(copy);
+		copyFromSandboxNoFollow(root, root.relativize(copy), host);
+		return true;
+	}
+
+	/**
+	 * Maps a host path to its copy in the workspace. A path without a copy yet,
+	 * such as an output file, is placed below the closest folder that has one.
+	 *
+	 * @return the path in the workspace, or the host path itself when neither it
+	 *         nor a folder above it has a copy
+	 */
 	@Override
 	public synchronized String resolveSandboxPath(String hostAbsPath) {
 		if (hostAbsPath == null || hostAbsPath.isBlank()) {
@@ -566,6 +825,7 @@ public final class NonoTransporter implements SandboxTransporter {
 		return hostAbsPath;
 	}
 
+	/** Forgets the deposits. The copies stay in the workspace folder. */
 	@Override
 	public synchronized boolean close() {
 		deposits.clear();

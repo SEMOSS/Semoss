@@ -28,6 +28,8 @@
 package prerna.reactor.export.snowflake;
 
 import java.io.File;
+import java.nio.file.Path;
+import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.List;
@@ -51,9 +53,20 @@ import prerna.util.QueryExecutionUtility;
 import prerna.util.Utility;
 import prerna.util.sql.RdbmsTypeEnum;
 
+/**
+ * Uploads a file from the insight, the user's assets or a project to a stage of
+ * a Snowflake database, with Snowflake's PUT command. The name can hold a
+ * wildcard to upload several files of one folder. Returns the rows Snowflake
+ * answers with, one for each file. The user has to be able to edit the
+ * database.
+ */
 public class SnowflakePutReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(SnowflakePutReactor.class);
+
+	/** The values that Snowflake takes for SOURCE_COMPRESSION. */
+	private static final List<String> SOURCE_COMPRESSIONS = List.of("AUTO_DETECT", "GZIP", "BZ2", "BROTLI", "ZSTD",
+			"DEFLATE", "RAW_DEFLATE", "NONE");
 
 	public SnowflakePutReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.DATABASE.getKey(), ReactorKeysEnum.FILE_PATH.getKey(),
@@ -71,17 +84,28 @@ public class SnowflakePutReactor extends AbstractReactor {
 					"Database " + databaseId + " does not exist or user does not have access to database");
 		}
 
-		// specify the folder from the base
-		String fileRelativePath = Utility.normalizePath(keyValue.get(keysToGet[1]));
+		String fileRelativePath = keyValue.get(keysToGet[1]);
 		String space = this.keyValue.get(this.keysToGet[2]);
-		// if security enables, you need proper permissions
-		// this takes in the insight and does a user check that the user has access to
-		// perform the operations
+		// this also checks that the user may edit what is in the space
 		String baseFolder = AssetUtility.getRootFolderPath(this.insight, space, true);
-		String filePath = (baseFolder + "/" + fileRelativePath).replace('\\', '/');
-		File putFile = new File(filePath);
-		if (putFile.exists() && !putFile.isFile()) {
+		File putFile = Utility.fileInFolder(baseFolder, fileRelativePath);
+		String filePath = putFile.getPath().replace('\\', '/');
+		boolean wildcard = putFile.getName().contains("*") || putFile.getName().contains("?");
+		boolean nothingToUpload = putFile.exists() ? !putFile.isFile() : !wildcard;
+		if (nothingToUpload) {
 			throw new IllegalArgumentException("Cannot find file '" + fileRelativePath + "'");
+		}
+		// the name can hold a wildcard, and the driver then uploads every match in the
+		// folder, so none of what is there can be a link that leads out of the space
+		if (wildcard) {
+			File[] matches = putFile.getParentFile().listFiles();
+			for (File match : matches == null ? new File[0] : matches) {
+				if (Utility.isLinkOutOfFolder(Path.of(baseFolder), match.toPath())) {
+					throw new IllegalArgumentException(
+							"Cannot upload with a wildcard from a folder that holds a link to another place: "
+									+ match.getName());
+				}
+			}
 		}
 		// the snowflake driver reads the path from the PUT statement and ends it at the
 		// first single quote, even an escaped one
@@ -123,19 +147,13 @@ public class SnowflakePutReactor extends AbstractReactor {
 				+ compress.toString().toUpperCase() + " OVERWRITE = " + overwrite.toString().toUpperCase();
 		if (sourceCompression != null && !(sourceCompression = sourceCompression.trim()).isEmpty()) {
 			sourceCompression = sourceCompression.toUpperCase();
-			boolean validCompression = sourceCompression.equals("AUTO_DETECT") || sourceCompression.equals("GZIP")
-					|| sourceCompression.equals("BZ2") || sourceCompression.equals("BROTLI")
-					|| sourceCompression.equals("ZSTD") || sourceCompression.equals("DEFLATE")
-					|| sourceCompression.equals("RAW_DEFLATE") || sourceCompression.equals("NONE");
-			if (!validCompression) {
-				throw new IllegalArgumentException(
-						"sourceCompression must be one of: AUTO_DETECT, GZIP, BZ2, BROTLI, ZSTD, DEFLATE, RAW_DEFLATE, NONE. Current value = '"
-								+ sourceCompression + "'");
+			if (!SOURCE_COMPRESSIONS.contains(sourceCompression)) {
+				throw new IllegalArgumentException("sourceCompression must be one of: "
+						+ String.join(", ", SOURCE_COMPRESSIONS) + ". Current value = '" + sourceCompression + "'");
 			}
 			sql += " SOURCE_COMPRESSION = " + sourceCompression;
 		}
 		if (parallelStr != null && !(parallelStr = parallelStr.trim()).isEmpty()) {
-			// make sure its an integer
 			int parallel;
 			try {
 				parallel = Integer.parseInt(parallelStr);
@@ -155,10 +173,12 @@ public class SnowflakePutReactor extends AbstractReactor {
 		if (snowflakeRdbms.getDbType() != RdbmsTypeEnum.SNOWFLAKE) {
 			throw new IllegalArgumentException("Database is not a Snowflake database");
 		}
+		Connection con = null;
 		Statement stmt = null;
 		ResultSet rs = null;
 		try {
-			stmt = snowflakeRdbms.getConnection().createStatement();
+			con = snowflakeRdbms.getConnection();
+			stmt = con.createStatement();
 			stmt.execute(sql);
 			rs = stmt.getResultSet();
 
@@ -166,35 +186,38 @@ public class SnowflakePutReactor extends AbstractReactor {
 			List<Map<String, Object>> results = QueryExecutionUtility.flushWrapperToMap(iterator);
 			return new NounMetadata(results, PixelDataType.CUSTOM_DATA_STRUCTURE);
 		} catch (Exception e) {
-			classLogger.error("Could not run the Snowflake PUT of {}", fileUri, e);
-			throw new IllegalArgumentException("A SQL exception was thrown. Detailed error = " + e.getMessage());
+			classLogger.error("Could not run the Snowflake PUT of {}", Utility.cleanLogString(fileUri), e);
+			throw new IllegalArgumentException("Snowflake could not upload '" + fileRelativePath
+					+ "'. Check that the stage exists and that the database user can write to it", e);
 		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(snowflakeRdbms, stmt, rs);
+			ConnectionUtils.closeAllConnectionsIfPooling(snowflakeRdbms, con, stmt, rs);
 		}
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Utility method to PUT a file into the appropirate stage. Snowflake docs found here: https://docs.snowflake.com/en/sql-reference/sql/put")
+				"Uploads a file to a stage of a Snowflake database with the PUT command. Needs one of userStage, tableStage or namedStage. Snowflake docs found here: https://docs.snowflake.com/en/sql-reference/sql/put")
 				.key(ReactorKeysEnum.DATABASE, "The database id for the snowflake db")
 				.key(ReactorKeysEnum.FILE_PATH,
-						"This is a required value containing the relative file path of a single file to be uploaded to snowflake")
+						"This is a required value containing the relative file path of the file to be uploaded to snowflake. The file name can hold the wildcards * and ? to upload several files of one folder")
 				.key(ReactorKeysEnum.SPACE,
 						"This is an optional field to determine the space in which the relative file path exists (user project space, current insight space, project id space).")
 				.key("userStage", "The path prefix for the user stage. Do not include the '@~' qualifier")
 				.key("tableStage", "The table name and path prefix. Do not enter the '@%' qualifier")
 				.key("namedStage",
-						"The named stage and path prefix. This will not create a stage if it does not exist. Do not enter the '@' qualifier ")
+						"The named stage and path prefix. This will not create a stage if it does not exist. Do not enter the '@' qualifier")
 				.key("autoCompress",
-						"Boolean to determine if snowflake should compress data during upload. Default is true")
-				.key("sourceCompression",
-						"Specifies the method of compression used on already-compressed files that are being stagged. Supported values include: AUTO_DETECT | GZIP | BZ2 | BROTLI | ZSTD | DEFLATE | RAW_DEFLATE | NONE. "
-								+ "Default value is AUTO_DETECT")
-				.key("parallel", "Specifies the number of threads to use for uploading files. Default is 4")
-				.key("overwrite",
+						key -> key.type(Boolean.class)
+								.description("Whether snowflake should compress data during upload. Default is true"))
+				.key("sourceCompression", key -> key.allowedValues(SOURCE_COMPRESSIONS).description(
+						"Specifies the method of compression used on already-compressed files that are being staged. Default value is AUTO_DETECT"))
+				.key("parallel",
+						key -> key.type(Integer.class).description(
+								"Specifies the number of threads to use for uploading files. Default is 4"))
+				.key("overwrite", key -> key.type(Boolean.class).description(
 						"Specifies whether Snowflake overwrites an existing file with the same name during upload. Default is false. "
-								+ "Note that the snowflake API does not throw an error with ths is set to false and a file already exists with the name in the stage");
+								+ "Note that the snowflake API does not throw an error when this is set to false and a file already exists with the name in the stage"));
 	}
 
 }

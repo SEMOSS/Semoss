@@ -29,8 +29,6 @@ package prerna.reactor.algorithms.xray;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.Hashtable;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -45,8 +43,15 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
 
+/**
+ * Reads the column names of a sheet of an Excel file and predicts the type of
+ * each column. Returns the sheet as one flat table in the shape of a database
+ * schema: a database name made from the file name, the columns with their
+ * types, and an empty list of relationships for each column.
+ */
 public class GetXLSchemaReactor extends AbstractReactor {
 	public GetXLSchemaReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FILE_PATH.getKey(), ReactorKeysEnum.SHEET_NAME.getKey() };
@@ -56,40 +61,43 @@ public class GetXLSchemaReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		// get inputs
 		organizeKeys();
-		String filePath = this.keyValue.get(this.keysToGet[0]);
-		if(!ExcelParsing.isExcelFile(filePath)) {
-			NounMetadata error = new NounMetadata("Invalid file. Must be .xlsx, .xlsm or .xls", PixelDataType.CONST_STRING, PixelOperationType.ERROR);
+		String filePath = UploadInputUtility.getFilePath(this.store, this.insight);
+		if (!ExcelParsing.isExcelFile(filePath)) {
+			NounMetadata error = new NounMetadata("Invalid file. Must be .xlsx, .xlsm or .xls",
+					PixelDataType.CONST_STRING, PixelOperationType.ERROR);
 			SemossPixelException e = new SemossPixelException(error);
 			e.setContinueThreadOfExecution(false);
 			throw e;
 		}
-		if(filePath == null) {
-			throw new IllegalArgumentException("Need to define the " + ReactorKeysEnum.FILE_PATH.getKey());
-		}
-		String sheetName = this.keyValue.get(this.keysToGet[1]);;
-		if(sheetName == null) {
+		String sheetName = this.keyValue.get(this.keysToGet[1]);
+		if (sheetName == null) {
 			throw new IllegalArgumentException("Need to define the " + ReactorKeysEnum.SHEET_NAME.getKey());
 		}
-		
-		HashMap<String, Object> ret = new HashMap<String, Object>();
-		XLFileHelper helper = new XLFileHelper();
-		helper.parse(filePath);
+
+		Map<String, Object> ret = new HashMap<>();
 		ret.put("databaseName", FilenameUtils.getName(filePath).replace(".", "_"));
 
-		// store the suggested data types
-		Map<String, Map<String, String>> dataTypes = new Hashtable<String, Map<String, String>>();
-		Map<String, String> sheetDataMap = new LinkedHashMap<String, String>();
-		String[] columnHeaders = helper.getHeaders(sheetName);
-		String[] predicatedDataTypes = FileHelperUtil.generateDataTypeArrayFromPrediction(helper.predictTypes(sheetName));
-		HashMap<String, List<String>> relationshipMap = new HashMap<String, List<String>>();
+		String[] columnHeaders;
+		String[] predicatedDataTypes;
+		XLFileHelper helper = new XLFileHelper();
+		try {
+			helper.parse(filePath);
+			columnHeaders = helper.getHeaders(sheetName);
+			if (columnHeaders == null) {
+				throw new IllegalArgumentException("The file has no sheet named " + sheetName + " with column names");
+			}
+			predicatedDataTypes = FileHelperUtil.generateDataTypeArrayFromPrediction(helper.predictTypes(sheetName));
+		} finally {
+			helper.clear();
+		}
+		Map<String, List<String>> relationshipMap = new HashMap<>();
 		for (String concept : columnHeaders) {
-			relationshipMap.put(concept, new ArrayList<String>());
+			relationshipMap.put(concept, new ArrayList<>());
 		}
 		ret.put("relationships", relationshipMap);
-		dataTypes.put(sheetName, sheetDataMap);
-		HashMap<String, HashMap> tableDetails = new HashMap<String, HashMap>();
+		Map<String, Map<String, String>> tableDetails = new HashMap<>();
 		for (int i = 0; i < columnHeaders.length; i++) {
-			HashMap<String, String> colDetails = new HashMap<String, String>();
+			Map<String, String> colDetails = new HashMap<>();
 			colDetails.put("name", columnHeaders[i]);
 			String dataType = Utility.getCleanDataType(predicatedDataTypes[i]);
 			colDetails.put("type", dataType);

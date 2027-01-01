@@ -30,8 +30,10 @@ package prerna.reactor.export;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.URL;
+import java.net.URLConnection;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -64,6 +66,7 @@ import org.jsoup.nodes.Element;
 import org.jsoup.nodes.TextNode;
 import org.jsoup.select.Elements;
 
+import com.google.gson.reflect.TypeToken;
 import com.openhtmltopdf.outputdevice.helper.ExternalResourceControlPriority;
 
 import prerna.auth.User;
@@ -90,6 +93,9 @@ public class ToDocxReactor extends AbstractReactor {
 	private static final Logger classLogger = LogManager.getLogger(ToDocxReactor.class);
 
 	private static final String CLASS_NAME = ToDocxReactor.class.getName();
+
+	/** How long to wait for the server of an external image. */
+	private static final int IMAGE_TIMEOUT_MILLIS = 30_000;
 
 	public ToDocxReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.HTML.getKey(), ReactorKeysEnum.MARKDOWN.getKey(),
@@ -141,8 +147,8 @@ public class ToDocxReactor extends AbstractReactor {
 			try {
 				htmlToParse = FileUtils.readFileToString(htmlFile, "UTF-8");
 			} catch (IOException e) {
-				classLogger.error("Error reading html", e);
-				throw new IllegalArgumentException("Error reading html. See logs for details");
+				classLogger.error("Failed to read the html file {}", Utility.cleanLogString(htmlFileLocation), e);
+				throw new IllegalArgumentException("Error reading html. See logs for details", e);
 			}
 		} else {
 			htmlToParse = htmlToParse.replace("\\\"", "\"");
@@ -154,7 +160,7 @@ public class ToDocxReactor extends AbstractReactor {
 				htmlToParse = MustacheUtility.compile(htmlToParse, variables);
 			} catch (Exception e) {
 				classLogger.error("Invalid mustache template or variables", e);
-				throw new IllegalArgumentException("Invalid mustache template or variables. See logs for details");
+				throw new IllegalArgumentException("Invalid mustache template or variables. See logs for details", e);
 			}
 		}
 
@@ -164,9 +170,9 @@ public class ToDocxReactor extends AbstractReactor {
 			try {
 				waitTime = Integer.parseInt(waitTimeStr);
 			} catch (NumberFormatException e) {
-				classLogger.error("Invalid wait time option '{}'", waitTimeStr, e);
+				classLogger.error("Invalid wait time option '{}'", Utility.cleanLogString(waitTimeStr), e);
 				throw new IllegalArgumentException(
-						"Invalid wait time option = '" + waitTimeStr + "'. See logs for details.");
+						"Invalid wait time option = '" + waitTimeStr + "'. See logs for details.", e);
 			}
 		}
 
@@ -183,69 +189,75 @@ public class ToDocxReactor extends AbstractReactor {
 		insightFile.setFilePath(outputFileLocation);
 
 		List<String> tempPaths = new ArrayList<>();
-		org.jsoup.nodes.Document doc = Jsoup.parse(htmlToParse);
+		try {
+			org.jsoup.nodes.Document doc = Jsoup.parse(htmlToParse);
 
-		Elements semossElements = doc.select("semoss");
-		if (!semossElements.isEmpty()) {
-			String feUrl = this.keyValue.get(ReactorKeysEnum.URL.getKey());
-			if (feUrl == null || feUrl.isEmpty()) {
-				throw new IllegalArgumentException("Must pass in the URL for the UI");
-			}
-			semossElements.forEach(element -> requireScreenshotAddress(element.attr("url")));
-			String sessionId = ThreadStore.getSessionId();
-			int imageNum = 1;
-			for (Element element : semossElements) {
-				String url = element.attr("url");
-				String imagePath = insightFolder + DIR_SEPARATOR + "image" + imageNum + ".png";
-				while (new File(imagePath).exists()) {
-					imageNum++;
-					imagePath = insightFolder + DIR_SEPARATOR + "image" + imageNum + ".png";
+			Elements semossElements = doc.select("semoss");
+			if (!semossElements.isEmpty()) {
+				String feUrl = this.keyValue.get(ReactorKeysEnum.URL.getKey());
+				if (feUrl == null || feUrl.isEmpty()) {
+					throw new IllegalArgumentException("Must pass in the URL for the UI");
 				}
-				logger.info("Generating image for DOCX...");
-				ChromeDriverUtility.captureImage(feUrl, url, imagePath, sessionId, waitTime);
-				tempPaths.add(imagePath);
-				logger.info("Done generating image for DOCX...");
+				semossElements.forEach(element -> requireScreenshotAddress(element.attr("url")));
+				String sessionId = ThreadStore.getSessionId();
+				int imageNum = 1;
+				for (Element element : semossElements) {
+					String url = element.attr("url");
+					String imagePath = Utility.fileInFolder(insightFolder, "image" + imageNum + ".png").getPath();
+					while (new File(imagePath).exists()) {
+						imageNum++;
+						imagePath = Utility.fileInFolder(insightFolder, "image" + imageNum + ".png").getPath();
+					}
+					logger.info("Generating image for DOCX...");
+					tempPaths.add(imagePath);
+					ChromeDriverUtility.captureImage(feUrl, url, imagePath, sessionId, waitTime);
+					logger.info("Done generating image for DOCX...");
 
-				element.tagName("img");
-				element.removeAttr("url");
-				String fileUri = new File(imagePath).toURI().toString();
-				element.attr("src", fileUri);
-				imageNum++;
+					element.tagName("img");
+					element.removeAttr("url");
+					String fileUri = new File(imagePath).toURI().toString();
+					element.attr("src", fileUri);
+					imageNum++;
+				}
 			}
-		}
 
-		Elements imgElements = doc.select("img[src]");
-		for (Element img : imgElements) {
-			String src = img.attr("src");
-			if (src != null && (src.startsWith("http://") || src.startsWith("https://"))) {
-				try {
-					logger.info("Downloading external image: {}", src);
-					String localPath = downloadAndConvertImage(src, insightFolder);
-					if (localPath != null) {
-						String fileUri = new File(localPath).toURI().toString();
-						img.attr("src", fileUri);
-						tempPaths.add(localPath);
-					} else {
-						logger.warn("Failed to download image, removing from document: {}", src);
+			Elements imgElements = doc.select("img[src]");
+			for (Element img : imgElements) {
+				String src = img.attr("src");
+				if (src != null && (src.startsWith("http://") || src.startsWith("https://"))) {
+					try {
+						logger.info("Downloading external image: {}", Utility.cleanLogString(src));
+						String localPath = downloadAndConvertImage(src, insightFolder);
+						if (localPath != null) {
+							String fileUri = new File(localPath).toURI().toString();
+							img.attr("src", fileUri);
+							tempPaths.add(localPath);
+						} else {
+							logger.warn("Failed to download image, removing from document: {}",
+									Utility.cleanLogString(src));
+							img.remove();
+						}
+					} catch (Exception e) {
+						classLogger.error("Failed to add the external image {}, so it is left out of the document",
+								Utility.cleanLogString(src), e);
 						img.remove();
 					}
-				} catch (Exception e) {
-					classLogger.error("Failed to add the external image {}, so it is left out of the document", src, e);
-					img.remove();
 				}
 			}
-		}
 
-		try {
-			logger.info("Converting HTML to DOCX using Docx4j...");
-			String finalHtml = doc.html();
-			convertHtmlToDocxWithDocx4j(finalHtml, outputFileLocation, insightFolder);
+			try {
+				logger.info("Converting HTML to DOCX using Docx4j...");
+				String finalHtml = doc.html();
+				convertHtmlToDocxWithDocx4j(finalHtml, outputFileLocation, insightFolder);
 
-			logger.info("Done converting HTML to DOCX...");
+				logger.info("Done converting HTML to DOCX...");
 
-		} catch (Exception ex) {
-			classLogger.error("Failed to convert the HTML to the document {}", outputFileLocation, ex);
-			throw new IllegalArgumentException("Error processing HTML to DOCX with Docx4j. See logs for details", ex);
+			} catch (Exception ex) {
+				classLogger.error("Failed to convert the HTML to the document {}",
+						Utility.cleanLogString(outputFileLocation), ex);
+				throw new IllegalArgumentException("Error processing HTML to DOCX with Docx4j. See logs for details",
+						ex);
+			}
 		} finally {
 			// the images are in the document by now, or the export failed
 			for (String path : tempPaths) {
@@ -383,10 +395,16 @@ public class ToDocxReactor extends AbstractReactor {
 		BufferedImage image;
 		try {
 			URL url = URI.create(imageUrl).toURL();
-			image = ImageIO.read(url);
+			URLConnection connection = url.openConnection();
+			connection.setConnectTimeout(IMAGE_TIMEOUT_MILLIS);
+			connection.setReadTimeout(IMAGE_TIMEOUT_MILLIS);
+			try (InputStream in = connection.getInputStream()) {
+				image = ImageIO.read(in);
+			}
 
 			if (image == null) {
-				classLogger.warn("Could not read image from URL (possibly unsupported format): {}", imageUrl);
+				classLogger.warn("Could not read image from URL (possibly unsupported format): {}",
+						Utility.cleanLogString(imageUrl));
 				return null;
 			}
 
@@ -401,11 +419,12 @@ public class ToDocxReactor extends AbstractReactor {
 				return null;
 			}
 
-			classLogger.info("Downloaded image {} and converted it to {}", imageUrl, tempFilePath);
+			classLogger.info("Downloaded image {} and converted it to {}", Utility.cleanLogString(imageUrl),
+					tempFilePath);
 			return tempFilePath;
 
 		} catch (Exception e) {
-			classLogger.warn("Failed to download and convert the image {}", imageUrl, e);
+			classLogger.warn("Failed to download and convert the image {}", Utility.cleanLogString(imageUrl), e);
 			return null;
 		}
 	}
@@ -418,16 +437,16 @@ public class ToDocxReactor extends AbstractReactor {
 	 *         or null if not provided
 	 * @throws IllegalArgumentException if the variable map JSON is invalid
 	 */
-	@SuppressWarnings("unchecked")
 	private Map<String, Object> mustacheVariables() {
 		Map<String, Object> variables = null;
 		String varMapStr = this.keyValue.get(ReactorKeysEnum.MUSTACHE_VARMAP.getKey());
 		if (varMapStr != null && !varMapStr.trim().isEmpty()) {
 			try {
-				variables = GSON.fromJson(varMapStr, Map.class);
+				variables = GSON.fromJson(varMapStr, new TypeToken<Map<String, Object>>() {
+				}.getType());
 			} catch (Exception e) {
 				classLogger.error("Invalid mustache variable map", e);
-				throw new IllegalArgumentException("Invalid mustache variable map. See logs for details");
+				throw new IllegalArgumentException("Invalid mustache variable map. See logs for details", e);
 			}
 		}
 		return variables;

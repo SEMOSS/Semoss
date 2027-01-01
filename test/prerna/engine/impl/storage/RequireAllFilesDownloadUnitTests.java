@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -51,6 +52,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.IntStream;
 
@@ -181,8 +183,9 @@ class RequireAllFilesDownloadUnitTests {
 	void theLocalFileSystemThrowsForAFileItCannotCopy() throws Exception {
 		AbstractStorageEngine engine = localFileSystemEngine();
 		Path stored = Files.createDirectories(this.folder.resolve("storage").resolve(STORED_FOLDER));
-		// a link whose file is gone is listed and cannot be read
-		Files.createSymbolicLink(stored.resolve("failed.txt"), stored.resolve("no-such-file.txt"));
+		Path failed = Files.writeString(stored.resolve("failed.txt"), CONTENT);
+		Files.setPosixFilePermissions(failed, Set.of());
+		assumeFalse(Files.isReadable(failed), "the user who runs the tests can read every file");
 
 		assertThrows(IOException.class,
 				() -> engine.syncStorageToLocalRequireAllFiles(STORED_FOLDER, localFolder("synced")));

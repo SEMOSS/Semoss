@@ -47,15 +47,18 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
+import prerna.util.CmdExecUtil;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.git.GitAssetUtils;
 
+/**
+ * Lists the files and folders directly inside a folder of a space, which is the
+ * current insight, the user's own assets or a project. Hidden folders, whose
+ * name starts with a dot, are left out. Listing the top of a project also makes
+ * it the context of the insight.
+ */
 public class BrowseAssetReactor extends AbstractReactor {
-
-	// pulls the latest for this project / asset
-	// the asset is basically the folder where it sits
-	// this can be used enroute in a pipeline
 
 	private static Logger classLogger = LogManager.getLogger(BrowseAssetReactor.class);
 
@@ -74,11 +77,10 @@ public class BrowseAssetReactor extends AbstractReactor {
 		// specific folder to browse
 		String locFolder = assetFolder;
 		if (keyValue.containsKey(keysToGet[0])) {
-			locFolder = assetFolder + "/" + Utility.normalizePath(keyValue.get(keysToGet[0]));
-			locFolder = locFolder.replace("\\", "/");
+			locFolder = Utility.fileInFolder(assetFolder, keyValue.get(keysToGet[0])).getPath().replace("\\", "/");
 		}
 
-		// set the context here
+		// the top of a project becomes the context of the insight
 		if (!keyValue.containsKey(keysToGet[0]) && space != null) {
 			try {
 				this.insight.setContext(space);
@@ -88,7 +90,7 @@ public class BrowseAssetReactor extends AbstractReactor {
 					this.insight.getUser().getSandbox().grantFolder(assetFolder);
 				}
 			} catch (IllegalArgumentException e) {
-				// ignore
+				// the folder is still listed when it cannot become the context
 			}
 		}
 
@@ -155,13 +157,23 @@ public class BrowseAssetReactor extends AbstractReactor {
 		return new NounMetadata(output, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 	}
 
+	/**
+	 * Clones a repository that is listed for a folder but not there yet. The
+	 * address comes from the list the folder keeps in {@code
+	 * version/repoList.txt}, and nothing happens when the repository is not in it.
+	 *
+	 * @param repoName   the name of the repository in the list
+	 * @param workingDir the folder that keeps the list
+	 */
 	private void cloneRepo(String repoName, String workingDir) {
 		String repo = workingDir + "/version/repoList.txt";
 		File repoFile = new File(repo);
 		if (repoFile.exists() && repoFile.isFile()) {
 			Properties prop = Utility.loadProperties(repo);
 			String url = prop.getProperty(repoName);
-			insight.getCmdUtil().executeCommand("git clone " + url);
+			if (url != null) {
+				insight.getCmdUtil().executeCommand("git clone -- " + CmdExecUtil.quoteArgument(url));
+			}
 		}
 	}
 

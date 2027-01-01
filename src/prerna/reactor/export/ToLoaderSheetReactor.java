@@ -106,10 +106,9 @@ public class ToLoaderSheetReactor extends AbstractReactor {
 
 		Date date = new Date();
 		String modifiedDate = new SimpleDateFormat("yyyy_MM_dd_HH_mm_ss").format(date);
-		String fileLoc = this.insight.getInsightFolder() + DIR_SEPARATOR
-				+ SmssUtilities.getUniqueName(engine.getEngineName(), engine.getEngineId()) + "_" + modifiedDate
-				+ "_Loader_Sheet_Export.xlsx";
-		File f = new File(Utility.normalizePath(fileLoc));
+		File f = getExportFile(SmssUtilities.getUniqueName(engine.getEngineName(), engine.getEngineId()) + "_"
+				+ modifiedDate + "_Loader_Sheet_Export.xlsx");
+		String fileLoc = f.getPath();
 		if (f.exists()) {
 			f.delete();
 		}

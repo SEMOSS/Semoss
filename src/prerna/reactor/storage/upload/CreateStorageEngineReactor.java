@@ -48,6 +48,7 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IStorageEngine;
 import prerna.engine.api.StorageTypeEnum;
+import prerna.engine.impl.SmssFileSettingsGuard;
 import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
@@ -60,11 +61,16 @@ import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
 
+/**
+ * Creates a storage engine from a name and the details of its storage, such as
+ * the bucket and the keys. The user who creates it becomes its owner.
+ */
 public class CreateStorageEngineReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CreateStorageEngineReactor.class);
 
-	private static final String CATALOG_NAME_KEYS = ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.STORAGE.getKey();
+	private static final String CATALOG_NAME_KEYS = ReactorKeysEnum.CATALOG_NAME.getKey() + ","
+			+ ReactorKeysEnum.STORAGE.getKey();
 
 	public CreateStorageEngineReactor() {
 		this.keysToGet = new String[] { CATALOG_NAME_KEYS, ReactorKeysEnum.STORAGE_DETAILS.getKey(),
@@ -97,7 +103,6 @@ public class CreateStorageEngineReactor extends AbstractReactor {
 					"Invalid Name: It must start with a letter and can only contain letters, numbers, and spaces.");
 		}
 
-		// String storageName = getStorageName();
 		Map<String, Object> storageDetails = getStorageDetails();
 		boolean global = Boolean.parseBoolean(this.keyValue.get(ReactorKeysEnum.GLOBAL.getKey()) + "");
 		NounMetadata warning = null;
@@ -147,6 +152,10 @@ public class CreateStorageEngineReactor extends AbstractReactor {
 			// store in DIHelper so that when we move temp smss to smss it doesn't try to
 			// reload again
 			UploadUtilities.addEngineToDIHelperToIgnoreEngineWatchers(storageId, tempSmss.getAbsolutePath());
+			// the details can name a file of the server,
+			// such as the key of a service account
+			SmssFileSettingsGuard.requireUserCanCreate(user, IEngine.CATALOG_TYPE.STORAGE,
+					Utility.loadProperties(tempSmss.getAbsolutePath()));
 			storage.open(tempSmss.getAbsolutePath());
 
 			smssFile = new File(tempSmss.getAbsolutePath().replace(".temp", ".smss"));
@@ -155,8 +164,6 @@ public class CreateStorageEngineReactor extends AbstractReactor {
 			storage.setSmssFilePath(smssFile.getAbsolutePath());
 			UploadUtilities.addEngineToDIHelper(storageId, storageName, storage, smssFile);
 			SecurityEngineUtils.addEngine(storageId, global, user);
-
-//			EngineUtility.createPipelineJsonInSpecificEngineFolder(IEngine.CATALOG_TYPE.STORAGE, storageId, storageName);
 
 			SecurityEngineUtils.addEngineOwner(user, storageId);
 
@@ -182,8 +189,10 @@ public class CreateStorageEngineReactor extends AbstractReactor {
 	}
 
 	/**
-	 * 
-	 * @return
+	 * Reads the name of the new engine from its key, or else from the first text
+	 * that is passed without a key.
+	 *
+	 * @return the name, without spaces around it
 	 */
 	private String getStorageName() {
 		List<String> strValues = getListStringForAliasedKey(CATALOG_NAME_KEYS);
@@ -200,8 +209,10 @@ public class CreateStorageEngineReactor extends AbstractReactor {
 	}
 
 	/**
-	 * 
-	 * @return
+	 * Reads the details of the storage from their key, or else from the first map
+	 * that is passed without a key.
+	 *
+	 * @return the settings of the new engine by their name
 	 */
 	private Map<String, Object> getStorageDetails() {
 		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.STORAGE_DETAILS.getKey());

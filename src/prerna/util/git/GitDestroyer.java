@@ -56,16 +56,17 @@ public class GitDestroyer {
 	 * When {@code deleteFile} is {@code true} the files are deleted from disk and
 	 * the index; when {@code false} they are only un-tracked (removed from the
 	 * index via {@code rm --cached}) and the working-tree copies are left in place.
-	 * Each path is normalized before being staged: anything under a {@code version}
-	 * folder is made relative to that folder, and backslashes are converted to
+	 * Each path is made relative to the repository before being staged, with
 	 * forward slashes. A {@code null} or empty {@code files} list is a no-op.
 	 *
 	 * @param localRepository the local Git working directory to operate on
 	 * @param deleteFile      {@code true} to delete the files from disk as well as
 	 *                        un-tracking them; {@code false} to only remove them
 	 *                        from Git tracking and keep them on disk
-	 * @param files           the file paths to remove (absolute or
-	 *                        version-relative); {@code null} or empty is a no-op
+	 * @param files           the files to remove, each a full path below the
+	 *                        repository, or a path relative to the repository that
+	 *                        may start with the {@code version} folder;
+	 *                        {@code null} or empty is a no-op
 	 * @throws IllegalArgumentException if the repository cannot be opened or the
 	 *                                  remove operation fails
 	 */
@@ -77,24 +78,18 @@ public class GitDestroyer {
 			// if we want to delete the file, setCached needs to be set to false
 			RmCommand rm = thisGit.rm().setCached(!deleteFile);
 			for (String daFile : files) {
-				if (daFile.contains("/version")) {
-					daFile = daFile.substring(daFile.indexOf("/version") + 9);
-				} else if (daFile.contains("\\version")) {
-					daFile = daFile.substring(daFile.indexOf("\\version") + 9);
-				}
-				daFile = daFile.replace("\\", "/");
-				rm.addFilepattern(daFile);
+				rm.addFilepattern(GitRepoUtils.pathInRepository(localRepository, daFile));
 			}
 
 			try {
 				rm.call();
 			} catch (GitAPIException e) {
 				classLogger.error("Failed to remove specified files from git repository at {}", localRepository, e);
-				throw new IllegalArgumentException("Unable to remove files to Git directory at " + localRepository);
+				throw new IllegalArgumentException("Unable to remove files from the Git repository", e);
 			}
 		} catch (IOException e) {
 			classLogger.error("Failed to open git repository at {}", localRepository, e);
-			throw new IllegalArgumentException("Unable to connect to Git directory at " + localRepository);
+			throw new IllegalArgumentException("Unable to connect to the Git repository", e);
 		}
 	}
 

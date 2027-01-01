@@ -33,7 +33,6 @@ import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.AssetUtility;
 import prerna.util.Utility;
 import prerna.util.git.GitFetchUtils;
 
@@ -59,37 +58,31 @@ public class GitCloneReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		organizeKeys();
 		String repoURL = keyValue.get(keysToGet[0]);
-		if (!repoURL.startsWith("http")) {
+		if (!Utility.isWebAddress(repoURL)) {
 			SemossPixelException exception = new SemossPixelException(
 					NounMetadata.getErrorNounMessage("Not a valid URL - " + repoURL));
 			exception.setContinueThreadOfExecution(false);
 			throw exception;
 		}
-		// get base asset folder path
-		String filePath = Utility.normalizePath(this.keyValue.get(this.keysToGet[1]));
+		String filePath = this.keyValue.get(this.keysToGet[1]);
 		String space = this.keyValue.get(this.keysToGet[2]);
-		// if security is enabled, you need proper permissions
-		// this takes in the insight and does a user check that the user has access to perform the operations
-		String assetFolder = AssetUtility.getRootFolderPath(this.insight, space, true);
-		// add relative path in asset folder if specified
-		if (filePath != null && !filePath.isEmpty()) {
-			assetFolder += filePath;
-		}
-		
-		// clone repo
-		String repoName = Utility.getInstanceName(repoURL);
-		String repoPath = assetFolder + DIR_SEPARATOR + repoName;
+		// also checks that the user may edit the space
+		File parentFolder = getSpaceFile(filePath, space, true);
+
+		// clone repo into a folder named after the last part of its address
+		String repoName = Utility.requireSafePathSegment(Utility.getInstanceName(repoURL), "repository name");
+		String repoPath = Utility.fileInFolder(parentFolder.getPath(), repoName).getPath();
 		GitFetchUtils.cloneApp(repoURL, repoPath);
-		
-		//check if clone was successful
+
+		// check if clone was successful
 		File clonePath = new File(repoPath);
-		if(!clonePath.exists()) {
+		if (!clonePath.exists()) {
 			SemossPixelException exception = new SemossPixelException(
 					NounMetadata.getErrorNounMessage("Unable to clone " + repoURL));
 			exception.setContinueThreadOfExecution(false);
 			throw exception;
 		}
-		
+
 		return NounMetadata.getSuccessNounMessage("Successfully cloned " + repoURL);
 	}
 

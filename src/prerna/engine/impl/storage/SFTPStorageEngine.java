@@ -38,7 +38,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Stream;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -59,15 +58,23 @@ import net.schmizz.sshj.sftp.FileMode;
 import net.schmizz.sshj.sftp.FileMode.Type;
 import net.schmizz.sshj.sftp.RemoteResourceInfo;
 import net.schmizz.sshj.sftp.SFTPClient;
+import net.schmizz.sshj.sftp.SFTPFileTransfer;
 import net.schmizz.sshj.transport.kex.ECDHNistP;
 import net.schmizz.sshj.transport.verification.PromiscuousVerifier;
 import net.schmizz.sshj.xfer.FileSystemFile;
 import net.schmizz.sshj.xfer.LocalDestFile;
-import net.schmizz.sshj.xfer.LocalSourceFile;
 import prerna.engine.api.StorageTypeEnum;
 import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.util.Constants;
+import prerna.util.Utility;
 
+/**
+ * Keeps files on an SFTP server, signed in with a user name and password. By
+ * default one connection is opened with the engine, shared by every call and
+ * opened again when it is lost; with {@code NEW_CONNECTION} set to true each
+ * call opens its own and closes it when it is done. SFTP has no object versions
+ * and no user metadata, so a version id is refused and metadata is not stored.
+ */
 public class SFTPStorageEngine extends AbstractStorageEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(SFTPStorageEngine.class);
@@ -137,20 +144,12 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 		if (this.smssProp.getProperty(NEW_CONNECTION) != null) {
 			String newConnectionStr = this.smssProp.getProperty(NEW_CONNECTION);
 			if (!(newConnectionStr = newConnectionStr.trim()).isEmpty()) {
-				try {
-					this.newConnection = Boolean.parseBoolean(newConnectionStr);
-				} catch (Exception e) {
-					classLogger.error("Failed to parse {}='{}'. Using default newConnection={}.", NEW_CONNECTION,
-							newConnectionStr, this.newConnection, e);
-				}
+				this.newConnection = Boolean.parseBoolean(newConnectionStr);
 			}
 		}
 
 		if (!this.newConnection) {
-			classLogger.info("Attempting to establishing connection to {} on port {}", this.host, this.port);
-			this.sshClient = getSSHClient();
-			this.sftpClient = this.sshClient.newSFTPClient();
-			classLogger.info("Successfully establishing connection to {} on port {}", this.host, this.port);
+			getSharedClient();
 		}
 	}
 
@@ -160,6 +159,10 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 	 * restrict negotiation to the algorithms docker/SSHJ-FIPS.md enables, since
 	 * every SSHJ profile also offers algorithms outside that policy. See
 	 * docker/SSHJ-FIPS.md for the complete inventory and policy exclusions.
+	 *
+	 * @return the algorithms to negotiate a connection with
+	 * @throws IllegalStateException if FIPS is requested but BCFIPS is not the
+	 *                               first provider in approved-only mode
 	 */
 	static DefaultConfig createSshConfig() {
 		boolean fipsRequested = Boolean.getBoolean("org.bouncycastle.fips.approved_only")
@@ -193,6 +196,13 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 		return config;
 	}
 
+	/**
+	 * Opens a connection to the server and signs in. The caller closes it. When the
+	 * sign in fails, the connection is closed here.
+	 *
+	 * @return the connected client
+	 * @throws Exception if the server cannot be reached or refuses the sign in
+	 */
 	private SSHClient getSSHClient() throws Exception {
 		SSHClient sshClient = new SSHClient(createSshConfig());
 		try {
@@ -201,11 +211,39 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 			classLogger.warn("Continuing without the known hosts file: {}", e.getMessage());
 		}
 		sshClient.addHostKeyVerifier(new PromiscuousVerifier());
-		sshClient.connect(this.host, Integer.parseInt(this.port.trim()));
-		sshClient.setTimeout(this.sshConnectionTimeout);
+		// connecting applies the timeouts and starts the keep alive, so they are set
+		// first. Zero means no timeout, and a negative one is not accepted
+		int timeout = Math.max(this.sshConnectionTimeout, 0);
+		sshClient.setConnectTimeout(timeout);
+		sshClient.setTimeout(timeout);
 		sshClient.getConnection().getKeepAlive().setKeepAliveInterval(this.keepAlive);
-		sshClient.authPassword(this.username, this.password);
+		try {
+			sshClient.connect(this.host, Integer.parseInt(this.port.trim()));
+			sshClient.authPassword(this.username, this.password);
+		} catch (Exception e) {
+			close(null, sshClient);
+			throw e;
+		}
 		return sshClient;
+	}
+
+	/**
+	 * The SFTP client that the calls share. A connection that was lost, such as by
+	 * a restart of the server, is opened again.
+	 *
+	 * @return the connected client, which the caller leaves open
+	 * @throws Exception if the server cannot be reached or refuses the sign in
+	 */
+	private synchronized SFTPClient getSharedClient() throws Exception {
+		if (this.sftpClient == null || !this.sshClient.isConnected()) {
+			close(null, this.sshClient);
+			this.sftpClient = null;
+			classLogger.info("Connecting to SFTP server {} on port {}", this.host, this.port);
+			this.sshClient = getSSHClient();
+			this.sftpClient = this.sshClient.newSFTPClient();
+			classLogger.info("Connected to SFTP server {} on port {}", this.host, this.port);
+		}
+		return this.sftpClient;
 	}
 
 	@Override
@@ -214,9 +252,11 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 	}
 
 	/**
-	 * 
-	 * @param sftpClient
-	 * @param sshClient
+	 * Closes an SFTP client and the connection it runs on. A close that fails is
+	 * logged and not thrown.
+	 *
+	 * @param sftpClient the SFTP client, or null when there is none to close
+	 * @param sshClient  the connection, or null when there is none to close
 	 */
 	private void close(SFTPClient sftpClient, SSHClient sshClient) {
 		if (sftpClient != null) {
@@ -253,7 +293,7 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 
 	@Override
 	public List<Map<String, Object>> listDetails(String path) throws Exception {
-		// making these match the rclone names
+		// each entry has the same keys as an entry of the rclone engines, such as
 		// [
 		// {Path=Uber Eats July 17.pdf, Name=Uber Eats July 17.pdf, Size=51049.0,
 		// MimeType=application/pdf, ModTime=2023-07-17T20:54:33.767000000Z,
@@ -279,12 +319,12 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 		}
 		try {
 			if (this.newConnection) {
-				classLogger.info("Attempting to establishing connection to {} on port {}", this.host, this.port);
+				classLogger.info("Connecting to SFTP server {} on port {}", this.host, this.port);
 				sshClient = getSSHClient();
 				sftpClient = sshClient.newSFTPClient();
-				classLogger.info("Successfully establishing connection to {} on port {}", this.host, this.port);
+				classLogger.info("Connected to SFTP server {} on port {}", this.host, this.port);
 			} else {
-				sftpClient = this.sftpClient;
+				sftpClient = getSharedClient();
 			}
 
 			List<RemoteResourceInfo> info = sftpClient.ls(path);
@@ -332,22 +372,19 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 		SFTPClient sftpClient = null;
 		try {
 			if (this.newConnection) {
-				classLogger.info("Attempting to establishing connection to {} on port {}", this.host, this.port);
+				classLogger.info("Connecting to SFTP server {} on port {}", this.host, this.port);
 				sshClient = getSSHClient();
 				sftpClient = sshClient.newSFTPClient();
-				classLogger.info("Successfully establishing connection to {} on port {}", this.host, this.port);
+				classLogger.info("Connected to SFTP server {} on port {}", this.host, this.port);
 			} else {
-				sftpClient = this.sftpClient;
+				sftpClient = getSharedClient();
 			}
 
 			// one walk of what is already there, so the comparison below is local
 			Map<String, StoredObjectStat> stored = new HashMap<>();
 			collectStoredFiles(sftpClient, remoteFolder, "", stored);
 
-			List<Path> localFiles;
-			try (Stream<Path> stream = Files.walk(localFolder)) {
-				localFiles = stream.filter(Files::isRegularFile).toList();
-			}
+			List<Path> localFiles = listFilesToUpload(localFolder);
 
 			List<String> uploadedFiles = new ArrayList<>();
 			List<String> skippedFiles = new ArrayList<>();
@@ -395,12 +432,12 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 		SFTPClient sftpClient = null;
 		try {
 			if (this.newConnection) {
-				classLogger.info("Attempting to establishing connection to {} on port {}", this.host, this.port);
+				classLogger.info("Connecting to SFTP server {} on port {}", this.host, this.port);
 				sshClient = getSSHClient();
 				sftpClient = sshClient.newSFTPClient();
-				classLogger.info("Successfully establishing connection to {} on port {}", this.host, this.port);
+				classLogger.info("Connected to SFTP server {} on port {}", this.host, this.port);
 			} else {
-				sftpClient = this.sftpClient;
+				sftpClient = getSharedClient();
 			}
 
 			if (sftpClient.statExistence(remoteFolder) == null) {
@@ -472,7 +509,9 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 	 * @param remoteDirectory the directory to read, absolute
 	 * @param localDirectory  where its contents land
 	 * @return how many files were written
-	 * @throws IOException if a read or write fails
+	 * @throws IOException              if a read or write fails
+	 * @throws IllegalArgumentException if the server answers with a name that is
+	 *                                  not one inside the local folder
 	 */
 	private int downloadDirectoryContents(SFTPClient sftpClient, String remoteDirectory, Path localDirectory)
 			throws IOException {
@@ -484,10 +523,11 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 			if (".".equals(name) || "..".equals(name)) {
 				continue;
 			}
+			Path target = Utility.resolveWithin(localDirectory, name);
 			if (remoteInfo.getAttributes().getType() == Type.DIRECTORY) {
-				downloaded += downloadDirectoryContents(sftpClient, remoteInfo.getPath(), localDirectory.resolve(name));
+				downloaded += downloadDirectoryContents(sftpClient, remoteInfo.getPath(), target);
 			} else {
-				sftpClient.get(remoteInfo.getPath(), new FileSystemFile(localDirectory.resolve(name).toString()));
+				sftpClient.get(remoteInfo.getPath(), new FileSystemFile(target.toString()));
 				downloaded++;
 			}
 		}
@@ -501,12 +541,12 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 		SFTPClient sftpClient = null;
 		try {
 			if (this.newConnection) {
-				classLogger.info("Attempting to establishing connection to {} on port {}", this.host, this.port);
+				classLogger.info("Connecting to SFTP server {} on port {}", this.host, this.port);
 				sshClient = getSSHClient();
 				sftpClient = sshClient.newSFTPClient();
-				classLogger.info("Successfully establishing connection to {} on port {}", this.host, this.port);
+				classLogger.info("Connected to SFTP server {} on port {}", this.host, this.port);
 			} else {
-				sftpClient = this.sftpClient;
+				sftpClient = getSharedClient();
 			}
 			if (localFilePath == null || localFilePath.isEmpty()) {
 				throw new NullPointerException("Must define the local location of the file to push");
@@ -522,8 +562,17 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 				storageFolderPath = "/" + storageFolderPath;
 			}
 
-			LocalSourceFile lsf = new FileSystemFile(localFilePath);
-			sftpClient.put(lsf, storageFolderPath);
+			// without its folder on the server, a file
+			// would be stored under the name of the folder
+			sftpClient.mkdirs(storageFolderPath);
+
+			// a transfer of its own, since the filter is for the folder of this call only.
+			// It leaves out a symbolic link that leads out of the folder
+			Path localPath = Paths.get(localFilePath);
+			SFTPFileTransfer transfer = new SFTPFileTransfer(sftpClient.getSFTPEngine());
+			transfer.setUploadFilter(
+					file -> !Utility.isLinkOutOfFolder(localPath, ((FileSystemFile) file).getFile().toPath()));
+			transfer.upload(new FileSystemFile(localFilePath), storageFolderPath);
 		} finally {
 			if (this.newConnection) {
 				close(sftpClient, sshClient);
@@ -542,12 +591,12 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 		SFTPClient sftpClient = null;
 		try {
 			if (this.newConnection) {
-				classLogger.info("Attempting to establishing connection to {} on port {}", this.host, this.port);
+				classLogger.info("Connecting to SFTP server {} on port {}", this.host, this.port);
 				sshClient = getSSHClient();
 				sftpClient = sshClient.newSFTPClient();
-				classLogger.info("Successfully establishing connection to {} on port {}", this.host, this.port);
+				classLogger.info("Connected to SFTP server {} on port {}", this.host, this.port);
 			} else {
-				sftpClient = this.sftpClient;
+				sftpClient = getSharedClient();
 			}
 			if (storageFilePath == null || storageFilePath.isEmpty()) {
 				throw new NullPointerException("Must define the storage location of the file to download");
@@ -578,12 +627,12 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 		SFTPClient sftpClient = null;
 		try {
 			if (this.newConnection) {
-				classLogger.info("Attempting to establishing connection to {} on port {}", this.host, this.port);
+				classLogger.info("Connecting to SFTP server {} on port {}", this.host, this.port);
 				sshClient = getSSHClient();
 				sftpClient = sshClient.newSFTPClient();
-				classLogger.info("Successfully establishing connection to {} on port {}", this.host, this.port);
+				classLogger.info("Connected to SFTP server {} on port {}", this.host, this.port);
 			} else {
-				sftpClient = this.sftpClient;
+				sftpClient = getSharedClient();
 			}
 			if (storagePath == null || storagePath.isEmpty()) {
 				throw new NullPointerException("Must define the storage location of the file to delete");
@@ -603,7 +652,7 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 				if (leaveFolderStructure) {
 					recursivelyDeleteFiles(sftpClient, storagePath);
 				} else {
-					sftpClient.rmdir(storagePath);
+					sftpClient.rmdirs(storagePath);
 				}
 			} else {
 				sftpClient.rm(storagePath);
@@ -621,12 +670,12 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 		SFTPClient sftpClient = null;
 		try {
 			if (this.newConnection) {
-				classLogger.info("Attempting to establishing connection to {} on port {}", this.host, this.port);
+				classLogger.info("Connecting to SFTP server {} on port {}", this.host, this.port);
 				sshClient = getSSHClient();
 				sftpClient = sshClient.newSFTPClient();
-				classLogger.info("Successfully establishing connection to {} on port {}", this.host, this.port);
+				classLogger.info("Connected to SFTP server {} on port {}", this.host, this.port);
 			} else {
-				sftpClient = this.sftpClient;
+				sftpClient = getSharedClient();
 			}
 			if (storageFolderPath == null || storageFolderPath.isEmpty()) {
 				throw new NullPointerException("Must define the storage location of the folder to delete");
@@ -646,7 +695,7 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 				throw new IllegalArgumentException("Storage path " + storageFolderPath + " is not a directory");
 			}
 
-			sftpClient.rmdir(storageFolderPath);
+			sftpClient.rmdirs(storageFolderPath);
 		} finally {
 			if (this.newConnection) {
 				close(sftpClient, sshClient);
@@ -655,10 +704,12 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 	}
 
 	/**
-	 * 
-	 * @param sftpClient
-	 * @param storageDirectory
-	 * @throws IOException
+	 * Deletes the files of a directory and of every directory below it, and leaves
+	 * the directories in place.
+	 *
+	 * @param sftpClient       the open client
+	 * @param storageDirectory the directory to empty, absolute
+	 * @throws IOException if a listing or a delete fails
 	 */
 	private void recursivelyDeleteFiles(SFTPClient sftpClient, String storageDirectory) throws IOException {
 		List<RemoteResourceInfo> ls = sftpClient.ls(storageDirectory);

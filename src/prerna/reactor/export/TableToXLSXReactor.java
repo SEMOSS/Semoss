@@ -279,9 +279,8 @@ public class TableToXLSXReactor extends AbstractReactor {
 					String fileLocation = (String) exportMap.get("FILE_LOCATION");
 					try {
 						if (fileLocation == null) {
-							// if file location null generate a random path and set location
-							String insightFolder = this.insight.getInsightFolder();
-							fileLocation = insightFolder + DIR_SEPARATOR + fileName + ".xlsx";
+							// without a file location, use a file named after the export
+							fileLocation = getExportFile(fileName + ".xlsx").getPath();
 						}
 						FileUtils.copyFile(new File(exportTemplate), new File(fileLocation));
 						wb = openTemplate(fileLocation);

@@ -47,14 +47,20 @@ import prerna.util.Utility;
 /**
  * Pull files from a storage path to a local path.
  *
- * Pixel usage: PullFromStorage(storage=["<id>"], storagePath=["<path>"],
- * filePath=["<local>"], version=["<versionId>"]);
+ * Pixel usage: PullFromStorage(storage=["&lt;id&gt;"],
+ * storagePath=["&lt;path&gt;"], filePath=["&lt;local&gt;"],
+ * version=["&lt;versionId&gt;"]);
  *
- * Parameters: storage (String, required) - The storage engine instance or id
- * storagePath (String, required) - The storage path(s) to download from
- * filePath (String, required) - The local path to download files to space
- * (String, optional) - The project space context version (String, optional) -
- * The version ID to download a specific object version
+ * <ul>
+ * <li>storage (String, required) - The storage engine instance or id</li>
+ * <li>storagePath (String, required) - The storage path to download from</li>
+ * <li>filePath (String, required) - The local folder to download files to, made
+ * when it is missing</li>
+ * <li>space (String, optional) - The space the local path is in, where a
+ * project needs edit permission</li>
+ * <li>version (String, optional) - The version ID to download a specific object
+ * version</li>
+ * </ul>
  *
  * Returns: BOOLEAN - true on success.
  */
@@ -73,7 +79,8 @@ public class PullFromStorageReactor extends AbstractReactor {
 		organizeKeys();
 		IStorageEngine storage = getStorage();
 		String storagePath = this.keyValue.get(ReactorKeysEnum.STORAGE_PATH.getKey());
-		String fileLocation = Utility.normalizePath(UploadInputUtility.getFilePath(this.store, this.insight));
+		String fileLocation = Utility.normalizePath(
+				UploadInputUtility.getFilePath(this.store, this.insight, UploadInputUtility.FILE_PATH, true));
 		if (!(new File(fileLocation).isDirectory())) {
 			new File(fileLocation).mkdirs();
 		}
@@ -89,12 +96,22 @@ public class PullFromStorageReactor extends AbstractReactor {
 			return new NounMetadata(true, PixelDataType.BOOLEAN);
 		} catch (Exception e) {
 			classLogger.error("Failed to download storagePath={} version={} to local path={} from storage engine={}",
-					storagePath, (versionId == null || versionId.isEmpty()) ? "<latest>" : versionId, fileLocation,
-					storage.getEngineId(), e);
+					Utility.cleanLogString(storagePath),
+					(versionId == null || versionId.isEmpty()) ? "<latest>" : Utility.cleanLogString(versionId),
+					Utility.cleanLogString(fileLocation), storage.getEngineId(), e);
 			throw new IllegalArgumentException("Error occurred downloading storage file to local", e);
 		}
 	}
 
+	/**
+	 * Finds the storage engine in the inputs, given as an id, as an engine, or
+	 * piped in from another reactor.
+	 *
+	 * @return the storage engine
+	 * @throws IllegalArgumentException when the user may not view the storage of an
+	 *                                  id
+	 * @throws NullPointerException     when no storage was given
+	 */
 	private IStorageEngine getStorage() {
 		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.STORAGE.getKey());
 		if (grs != null && !grs.isEmpty()) {
@@ -124,7 +141,7 @@ public class PullFromStorageReactor extends AbstractReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description("Pull files from a storage path to a local path")
 				.key(ReactorKeysEnum.STORAGE, "The storage engine instance or id")
-				.key(ReactorKeysEnum.STORAGE_PATH, "The storage path(s) to download from")
+				.key(ReactorKeysEnum.STORAGE_PATH, "The storage path to download from")
 				.key(ReactorKeysEnum.FILE_PATH, "The local path to download files to").key(ReactorKeysEnum.VERSION,
 						"Optional version ID to download a specific object version (specific to the cloud storage provider)");
 	}

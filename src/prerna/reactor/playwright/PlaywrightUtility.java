@@ -28,7 +28,6 @@
 package prerna.reactor.playwright;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.Writer;
@@ -41,6 +40,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -48,14 +48,24 @@ import java.util.regex.Pattern;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
+import prerna.cluster.util.ClusterUtil;
+import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
 import prerna.engine.impl.model.message.InputMessage;
 import prerna.engine.impl.model.message.ResponseMessage;
 import prerna.om.Insight;
+import prerna.project.api.IProject;
 import prerna.util.AssetUtility;
+import prerna.util.EngineUtility;
+import prerna.util.Utility;
 
+/**
+ * Helpers the Playwright reactors share: finding, reading and writing the
+ * recordings of a project, asking a model about a screenshot, and comparing an
+ * element of a page with the selector of a step.
+ */
 public class PlaywrightUtility {
 
 	public static final Gson GSON = new GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create();
@@ -112,30 +122,52 @@ public class PlaywrightUtility {
 	/**
 	 * Load steps from a JSON file
 	 * 
-	 * @param nameOrPath File name or full path
+	 * @param projectId the project the recording is in
+	 * @param name      the recording, as
+	 *                  {@link #resolveRecordingPath(String, String)} reads it
 	 * @return StepsEnvelope containing the loaded steps
 	 */
-	public static StepsEnvelope loadStepsFromFile(String projectId, String nameOrPath) {
-		Path file = resolveRecordingPath(projectId, nameOrPath);
+	public static StepsEnvelope loadStepsFromFile(String projectId, String name) {
+		Path file = resolveRecordingPath(projectId, name);
 		try {
 			return readStepsEnvelope(file.toFile());
 		} catch (Exception e) {
-			throw new RuntimeException("Failed to read: " + file, e);
+			throw new RuntimeException("Failed to read the recording " + file.getFileName(), e);
 		}
 	}
 
 	/**
-	 * Resolve a recording file path from name or full path
-	 * 
-	 * @param nameOrPath File name or full path
-	 * @return Resolved Path
+	 * Find a recording in the recordings folder of a project. The caller names it
+	 * by its file name, with or without {@code .json}, as {@link SaveAllReactor}
+	 * returns it.
+	 *
+	 * @param projectId the project the recording is in
+	 * @param name      the recording the caller sent, which may not exist yet
+	 * @return the file of the recording
+	 * @throws IllegalArgumentException when it leads out of the recordings folder
+	 *                                  of the project
 	 */
-	public static Path resolveRecordingPath(String projectId, String nameOrPath) {
-		if (nameOrPath.contains(java.nio.file.FileSystems.getDefault().getSeparator())) {
-			return Paths.get(nameOrPath);
-		} else {
-			String fileName = nameOrPath.endsWith(".json") ? nameOrPath : nameOrPath + ".json";
-			return initRecordingsDir(projectId).resolve(fileName);
+	public static Path resolveRecordingPath(String projectId, String name) {
+		String fileName = name.trim();
+		if (!fileName.toLowerCase(Locale.ROOT).endsWith(".json")) {
+			fileName += ".json";
+		}
+		return Utility.fileInFolder(initRecordingsDir(projectId).toString(), fileName).toPath();
+	}
+
+	/**
+	 * Uploads the recordings of a project to cloud storage, so the other nodes of a
+	 * cluster have them too. Call it after a recording was written. Does nothing
+	 * outside a cluster.
+	 *
+	 * @param projectId the project of the recordings
+	 */
+	static void pushRecordings(String projectId) {
+		if (ClusterUtil.IS_CLUSTER) {
+			IProject project = Utility.getProject(projectId);
+			String assetFolder = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
+					project.getProjectId(), project.getProjectName());
+			ClusterUtil.pushProjectFolder(project, assetFolder, RECORDINGS_FOLDER_NAME);
 		}
 	}
 
@@ -180,7 +212,8 @@ public class PlaywrightUtility {
 
 	/**
 	 * Calls a vision-enabled model with a cropped image and an instruction, within
-	 * a specified room.
+	 * a specified room. The room keeps a copy of the image; the file in the insight
+	 * folder is deleted once it is copied.
 	 *
 	 * @param insightFolder The insight folder path.
 	 * @param imageName     The name to save the image as.
@@ -195,15 +228,18 @@ public class PlaywrightUtility {
 	 */
 	public static String callModel(String insightFolder, String imageName, ScreenshotResponse croppedImage,
 			IModelEngine modelEngine, String instruction, Insight insight, String roomId) throws IOException {
-		String tempImagePath = Paths.get(insightFolder).resolve(imageName).toString();
-
+		Path tempImage = Paths.get(insightFolder).resolve(imageName);
 		byte[] imageBytes = Base64.getDecoder().decode(croppedImage.base64Png());
-		try (FileOutputStream fos = new FileOutputStream(tempImagePath)) {
-			fos.write(imageBytes);
-		}
 
-		Room room = RoomUtils.createRoomIfNotExists(roomId, insight, modelEngine, null);
-		List<String> copiedImages = RoomUtils.copyFilesToRoomFolder(Arrays.asList(imageName), room, insight);
+		Room room;
+		List<String> copiedImages;
+		try {
+			Files.write(tempImage, imageBytes);
+			room = RoomUtils.createRoomIfNotExists(roomId, insight, modelEngine, null);
+			copiedImages = RoomUtils.copyFilesToRoomFolder(Arrays.asList(imageName), room, insight);
+		} finally {
+			Files.deleteIfExists(tempImage);
+		}
 
 		InputMessage inputMessage = InputMessage.builder(room).withText(instruction)
 				.withMediaInput(copiedImages.getFirst(), room).build();

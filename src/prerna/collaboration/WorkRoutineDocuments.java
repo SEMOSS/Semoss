@@ -291,8 +291,7 @@ public final class WorkRoutineDocuments {
 		commit(user, message, null);
 	}
 
-	// added is a path under the repository whose new files are recorded; null records what was removed. Staged
-	// here, since GitRepoUtils.addSpecificFiles cuts a path at the word "version", which a file name can hold
+	// added is a path under the repository whose new files are recorded; null records what was removed
 	private static void commit(User user, String message, String added) {
 		IProject project = assetProject(user);
 		String gitFolder = AssetUtility.getUserAssetVersionFolder(project.getProjectName(), project.getProjectId());

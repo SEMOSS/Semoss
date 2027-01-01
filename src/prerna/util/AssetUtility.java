@@ -44,6 +44,11 @@ import prerna.om.Insight;
 import prerna.project.api.IProject;
 import prerna.util.git.GitRepoUtils;
 
+/**
+ * Finds the folders on disk that hold the files of a project, of a user's own
+ * assets or of an insight. The methods for a project and for a user's assets
+ * make a folder that does not exist yet.
+ */
 public class AssetUtility {
 
 	// TODO: see which parts should be merged with EngineUtility
@@ -52,97 +57,109 @@ public class AssetUtility {
 
 	private static final String DIR_SEPARATOR = "/";
 
+	/** The space that stands for the user's own assets */
 	public static final String USER_SPACE_KEY = "USER";
+	/** The space that stands for the folder of the insight */
 	public static final String INSIGHT_SPACE_KEY = "INSIGHT";
 
 	/**
-	 * Grab the root folder to work with asset files
-	 * 
-	 * PROJECT-ID: project/project_folder/app_root USER: user/user_folder/app_root
-	 * INSIGHT: project/project_folder/app_root/version/insightID if saved, else its
-	 * the temporary insight folder
-	 * 
-	 * @param in
-	 * @param space
-	 * @return
+	 * Tells whether a space is a project, which is named by its id, rather than the
+	 * insight or the assets of the user.
+	 *
+	 * @param space the space a caller names, or null or empty for the insight
+	 * @return whether it is a project
+	 */
+	public static boolean isProject(String space) {
+		return space != null && !space.isEmpty() && !INSIGHT_SPACE_KEY.equalsIgnoreCase(space)
+				&& !USER_SPACE_KEY.equalsIgnoreCase(space);
+	}
+
+	/**
+	 * Finds the folder a space stands for, after checking that the user may use it:
+	 * <ul>
+	 * <li>a project id is the app root of that project. Reading it needs view
+	 * permission on the project and changing it needs edit permission;</li>
+	 * <li>{@code USER} is the app root of the user's own assets;</li>
+	 * <li>{@code INSIGHT}, or no space, is the folder of the insight. Changing a
+	 * saved insight needs edit permission on it.</li>
+	 * </ul>
+	 *
+	 * @param in           the insight the caller works in
+	 * @param space        the space the caller names, or null or empty for the
+	 *                     insight
+	 * @param editRequired whether the caller changes something in the space
+	 * @return the folder, with forward slashes
+	 * @throws IllegalArgumentException when the user may not use the space
 	 */
 	public static String getRootFolderPath(Insight in, String space, boolean editRequired) {
-		String assetFolder = in.getInsightFolder();
-		// find out what space the user wants to use to get the base asset path
-		if (space != null && !space.isEmpty()) {
-			if (USER_SPACE_KEY.equalsIgnoreCase(space)) {
-				User user = in.getUser();
-				AuthProvider provider = user.getPrimaryLogin();
-				String projectId = user.getAssetProjectId(provider);
-				String projectName = "Asset";
-				assetFolder = getUserAssetAppRootFolder(projectName, projectId);
-			} else if (INSIGHT_SPACE_KEY.equalsIgnoreCase(space)) {
-				// default
-				// but need to perform check
-				if (editRequired && in.isSavedInsight()
-						&& !SecurityInsightUtils.userCanEditInsight(in.getUser(), in.getProjectId(), in.getRdbmsId())) {
-					throw new IllegalArgumentException("User does not have permission for this insight");
-				}
-			} else {
-				// user has passed an id
-				String projectId = space;
-				// check if the user has permission for the app
-				if (editRequired) {
-					if (!SecurityProjectUtils.userCanEditProject(in.getUser(), projectId)) {
-						throw new IllegalArgumentException("User does not have permission for this project");
-					}
-				} else {
-					// only read access
-					if (!SecurityProjectUtils.userCanViewProject(in.getUser(), projectId)) {
-						throw new IllegalArgumentException("User does not have permission for this project");
-					}
-				}
-				IProject project = Utility.getProject(projectId);
-				String projectName = project.getProjectName();
-				// assetFolder = getAppAssetFolder(appName, appId);
-				assetFolder = getProjectAppRootFolder(projectName, projectId);
+		// asking for the folder of the insight also makes it and gives it to the user's
+		// sandbox, so it is asked for whatever the space is
+		String rootFolder = in.getInsightFolder();
+		if (isProject(space)) {
+			boolean hasPermission = editRequired ? SecurityProjectUtils.userCanEditProject(in.getUser(), space)
+					: SecurityProjectUtils.userCanViewProject(in.getUser(), space);
+			if (!hasPermission) {
+				throw new IllegalArgumentException("User does not have permission for this project");
 			}
-		} else if (in.isSavedInsight() && editRequired) {
-			// we are about to send back the insight folder
-			// since that is the default
-			// FE very rarely sends the INSIGHT_SPACE_KEY
-			// and edit is required
-			// make sure user has access
-			if (!SecurityInsightUtils.userCanEditInsight(in.getUser(), in.getProjectId(), in.getRdbmsId())) {
-				throw new IllegalArgumentException("User does not have permission for this insight");
-			}
+			rootFolder = getProjectAppRootFolder(getProjectName(space), space);
+		} else if (USER_SPACE_KEY.equalsIgnoreCase(space)) {
+			User user = in.getUser();
+			AuthProvider provider = user.getPrimaryLogin();
+			rootFolder = getUserAssetAppRootFolder("Asset", user.getAssetProjectId(provider));
+		} else if (editRequired && in.isSavedInsight()
+				&& !SecurityInsightUtils.userCanEditInsight(in.getUser(), in.getProjectId(), in.getRdbmsId())) {
+			throw new IllegalArgumentException("User does not have permission for this insight");
 		}
-		assetFolder = Utility.normalizePath(assetFolder.replace('\\', '/'));
-		return assetFolder.replace("\\", "/");
+		return Utility.normalizePath(rootFolder.replace('\\', '/')).replace("\\", "/");
 	}
 
 	/**
-	 * 
-	 * @param projectId
-	 * @return
+	 * Looks up the name of a project, which its folder is called after.
+	 *
+	 * @param projectId the id of the project
+	 * @return the name
+	 * @throws IllegalArgumentException when the project does not exist or cannot be
+	 *                                  loaded
+	 */
+	private static String getProjectName(String projectId) {
+		IProject project = Utility.getProject(projectId);
+		if (project == null) {
+			throw new IllegalArgumentException("Project " + projectId + " does not exist or cannot be loaded");
+		}
+		return project.getProjectName();
+	}
+
+	/**
+	 * Finds the assets folder of a project by its id alone.
+	 *
+	 * @param projectId the id of the project, which has to exist
+	 * @return the folder, with forward slashes
+	 * @see #getProjectAssetsFolder(String, String)
 	 */
 	public static String getProjectAssetsFolder(String projectId) {
-		IProject project = Utility.getProject(projectId);
-		String projectName = project.getProjectName();
-		return AssetUtility.getProjectAssetsFolder(projectName, projectId);
+		return AssetUtility.getProjectAssetsFolder(getProjectName(projectId), projectId);
 	}
 
-	@Deprecated
 	/**
-	 * Update to AssetUtility.getProjectAssetsFolder(String projectId) method
-	 * 
-	 * @param projectId
-	 * @return
+	 * Finds the assets folder of a project, the same as
+	 * {@link #getProjectAssetsFolder(String)}.
+	 *
+	 * @param projectId the id of the project, which has to exist
+	 * @return the folder, with forward slashes
+	 * @deprecated use {@link #getProjectAssetsFolder(String)}
 	 */
+	@Deprecated
 	public static String getProjectAssetFolder(String projectId) {
 		return getProjectAssetsFolder(projectId);
 	}
 
 	/**
-	 * 
-	 * @param projectName
-	 * @param projectId
-	 * @return
+	 * Finds the assets folder of a project, {@code app_root/version/assets}, and
+	 * makes it when it does not exist.
+	 *
+	 * @param projectName the name of the project
+	 * @param projectId   the id of the project
+	 * @return the folder, with forward slashes
 	 */
 	public static String getProjectAssetsFolder(String projectName, String projectId) {
 		String projectVersionBaseFolder = getProjectVersionFolder(projectName, projectId);
@@ -157,21 +174,23 @@ public class AssetUtility {
 	}
 
 	/**
-	 * 
-	 * @param projectId
-	 * @return
+	 * Finds the portals folder of a project by its id alone.
+	 *
+	 * @param projectId the id of the project, which has to exist
+	 * @return the folder, with forward slashes
+	 * @see #getProjectPortalsFolder(String, String)
 	 */
 	public static String getProjectPortalsFolder(String projectId) {
-		IProject project = Utility.getProject(projectId);
-		String projectName = project.getProjectName();
-		return AssetUtility.getProjectPortalsFolder(projectName, projectId);
+		return AssetUtility.getProjectPortalsFolder(getProjectName(projectId), projectId);
 	}
 
 	/**
-	 * 
-	 * @param projectName
-	 * @param projectId
-	 * @return
+	 * Finds the folder with the published pages of a project,
+	 * {@code app_root/version/assets/portals}, and makes it when it does not exist.
+	 *
+	 * @param projectName the name of the project
+	 * @param projectId   the id of the project
+	 * @return the folder, with forward slashes
 	 */
 	public static String getProjectPortalsFolder(String projectName, String projectId) {
 		String assetFolder = getProjectAssetsFolder(projectName, projectId);
@@ -186,10 +205,13 @@ public class AssetUtility {
 	}
 
 	/**
-	 * 
-	 * @param projectName
-	 * @param projectId
-	 * @return
+	 * Finds the version folder of a project, {@code app_root/version}, which is the
+	 * git repository of the project. The folder and the repository are made when
+	 * they do not exist.
+	 *
+	 * @param projectName the name of the project
+	 * @param projectId   the id of the project
+	 * @return the folder, with forward slashes
 	 */
 	public static String getProjectVersionFolder(String projectName, String projectId) {
 		String projectBaseFolder = getProjectAppRootFolder(projectName, projectId);
@@ -207,28 +229,51 @@ public class AssetUtility {
 	}
 
 	/**
-	 * 
-	 * @param in
-	 * @param space
-	 * @return
+	 * Finds the git repository that holds the files of a space. It is the version
+	 * folder of a project or of the user's own assets, and a saved insight is a
+	 * folder in the repository of its project.
+	 *
+	 * @param rootFolder the folder of the space, from
+	 *                   {@link #getRootFolderPath(Insight, String, boolean)}
+	 * @param space      the space the caller names; null, an empty text or
+	 *                   {@code INSIGHT} stands for the insight, which has to be
+	 *                   saved
+	 * @return the folder, with forward slashes
+	 */
+	public static String getRepositoryFolder(String rootFolder, String space) {
+		if (isProject(space) || USER_SPACE_KEY.equalsIgnoreCase(space)) {
+			return rootFolder + "/" + Constants.VERSION_FOLDER;
+		}
+		return rootFolder.substring(0, rootFolder.lastIndexOf('/'));
+	}
+
+	/**
+	 * Gives the path from the app root of the project to the folder of a saved
+	 * insight, which the asset reactors put in front of a file path for git. For
+	 * any other space the path is empty.
+	 *
+	 * @param in    the insight the caller works in
+	 * @param space the space the caller names; null, an empty text or
+	 *              {@code INSIGHT} stands for the insight
+	 * @return {@code /version/<insight id>} for the insight, or an empty text
 	 */
 	public static String getAssetRelativePath(Insight in, String space) {
 		String relativePath = "";
-		if (space == null || space.equals(INSIGHT_SPACE_KEY)) {
+		if (!isProject(space) && !USER_SPACE_KEY.equalsIgnoreCase(space)) {
 			relativePath = "/" + Constants.VERSION_FOLDER + "/" + in.getRdbmsId();
 		} else {
-			// user space or asset app
-			// asset app - no relative space ?
+			// the folder of a user or project space is used as it is
 			relativePath = "";
-			// relativePath = Constants.ASSETS_FOLDER;
 		}
 		return relativePath.replace("\\", "/");
 	}
 
 	/**
-	 * 
-	 * @param assetFolder
-	 * @return
+	 * Tells whether a folder is the top of a git repository, which is when it has a
+	 * {@code .git} entry.
+	 *
+	 * @param assetFolder the folder to look in
+	 * @return whether it is a repository
 	 */
 	public static boolean isGit(String assetFolder) {
 		File file = new File(Utility.normalizePath(assetFolder) + DIR_SEPARATOR + ".git");
@@ -236,21 +281,24 @@ public class AssetUtility {
 	}
 
 	/**
-	 * 
-	 * @param projectId
-	 * @return
+	 * Finds the app root folder of a project by its id alone.
+	 *
+	 * @param projectId the id of the project, which has to exist
+	 * @return the folder, with forward slashes
+	 * @see #getProjectAppRootFolder(String, String)
 	 */
 	public static String getProjectAppRootFolder(String projectId) {
-		IProject project = Utility.getProject(projectId);
-		String projectName = project.getProjectName();
-		return AssetUtility.getProjectAppRootFolder(projectName, projectId);
+		return AssetUtility.getProjectAppRootFolder(getProjectName(projectId), projectId);
 	}
 
 	/**
-	 * 
-	 * @param projectName
-	 * @param projectId
-	 * @return
+	 * Finds the app root folder of a project, {@code project/<name>__<id>/app_root}
+	 * below the base folder. When the folder does not exist it is made, and a
+	 * version folder that lies beside it is moved into it.
+	 *
+	 * @param projectName the name of the project
+	 * @param projectId   the id of the project
+	 * @return the folder, with forward slashes
 	 */
 	public static String getProjectAppRootFolder(String projectName, String projectId) {
 		String baseFolder = DIHelper.getInstance().getProperty(Constants.BASE_FOLDER);
@@ -263,19 +311,25 @@ public class AssetUtility {
 
 		File baseProjectFolderFile = new File(baseProjectFolder);
 		if (!baseProjectFolderFile.exists()) {
-			baseProjectFolderFile.mkdir();
-			// if you are creating this.. there is a possibility we need to fix this project
+			// the folder of the project itself can be missing too, when the project is not
+			// on this server yet
+			if (!baseProjectFolderFile.mkdirs()) {
+				classLogger.warn("Unable to create the project app root folder {}", baseProjectFolder);
+			}
+			// a project without an app root can have its version folder beside it
 			rehomeProjectForAppRoot(projectName, projectId, baseProjectFolder);
 		}
-		// try to see if there is a version folder and if so move it into app_root
 		return baseProjectFolder.replace("\\", "/");
 	}
 
 	/**
-	 * 
-	 * @param projectName
-	 * @param projectId
-	 * @param newRoot
+	 * Moves the version folder that lies directly in the folder of a project into
+	 * its app root. Does nothing when there is no such folder, and only logs a move
+	 * that fails.
+	 *
+	 * @param projectName the name of the project
+	 * @param projectId   the id of the project
+	 * @param newRoot     the app root folder of the project
 	 */
 	private static void rehomeProjectForAppRoot(String projectName, String projectId, String newRoot) {
 		String baseFolder = Utility.getBaseFolder();
@@ -307,13 +361,15 @@ public class AssetUtility {
 	 */
 
 	/**
-	 * 
-	 * @param projectName
-	 * @param projectId
-	 * @return
+	 * Finds the version folder of a user's own assets, {@code app_root/version},
+	 * which is a git repository. The folder and the repository are made when they
+	 * do not exist.
+	 *
+	 * @param projectName the name of the asset project of the user
+	 * @param projectId   the id of the asset project of the user
+	 * @return the folder, with forward slashes
 	 */
 	public static String getUserAssetVersionFolder(String projectName, String projectId) {
-		// get the base folder
 		String baseFodler = getUserAssetAppRootFolder(projectName, projectId);
 		String gitFolder = baseFodler + "/version";
 
@@ -329,10 +385,12 @@ public class AssetUtility {
 	}
 
 	/**
-	 * 
-	 * @param projectName
-	 * @param projectId
-	 * @return
+	 * Finds the assets folder of a user's own assets,
+	 * {@code app_root/version/assets}, and makes it when it does not exist.
+	 *
+	 * @param projectName the name of the asset project of the user
+	 * @param projectId   the id of the asset project of the user
+	 * @return the folder, with forward slashes
 	 */
 	public static String getUserAssetFolder(String projectName, String projectId) {
 		String projectVersionBaseFolder = getUserAssetVersionFolder(projectName, projectId);
@@ -347,10 +405,14 @@ public class AssetUtility {
 	}
 
 	/**
-	 * 
-	 * @param projectName
-	 * @param projectId
-	 * @return
+	 * Finds the app root folder of a user's own assets,
+	 * {@code user/<name>__<id>/app_root} below the base folder. When the folder
+	 * does not exist it is made, and a version folder that lies beside it is moved
+	 * into it.
+	 *
+	 * @param projectName the name of the asset project of the user
+	 * @param projectId   the id of the asset project of the user
+	 * @return the folder, with forward slashes
 	 */
 	public static String getUserAssetAppRootFolder(String projectName, String projectId) {
 		String baseFolder = DIHelper.getInstance().getProperty(Constants.BASE_FOLDER);
@@ -369,18 +431,20 @@ public class AssetUtility {
 			if (!baseAppFolderFile.mkdirs()) {
 				classLogger.warn("Unable to create the user asset app root folder {}", baseProjectFolder);
 			}
-			// if you are creating this.. there is a possibility we need to fix this engine
+			// a user folder without an app root can have its version folder beside it
 			rehomeUserForAppRoot(projectName, projectId, baseProjectFolder);
 		}
-		// try to see if there is a version folder and if so move it into app_root
 		return baseProjectFolder.replace("\\", "/");
 	}
 
 	/**
-	 * 
-	 * @param projectName
-	 * @param projectId
-	 * @param newRoot
+	 * Moves the version folder that lies directly in the asset folder of a user
+	 * into its app root. Does nothing when there is no such folder, and only logs a
+	 * move that fails.
+	 *
+	 * @param projectName the name of the asset project of the user
+	 * @param projectId   the id of the asset project of the user
+	 * @param newRoot     the app root folder of the user's assets
 	 */
 	private static void rehomeUserForAppRoot(String projectName, String projectId, String newRoot) {
 		String baseFolder = Utility.getBaseFolder();

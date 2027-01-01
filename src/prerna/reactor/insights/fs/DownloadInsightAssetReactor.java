@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.reactor.insights.fs;
 
-import java.io.File;
 import java.util.UUID;
 
 import prerna.om.InsightFile;
@@ -40,6 +39,11 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
+/**
+ * Makes a file of the insight folder available for download and returns the key
+ * to download it with. A folder, or the whole insight folder when no path is
+ * given, is zipped first, and that zip is deleted when the insight closes.
+ */
 public class DownloadInsightAssetReactor extends AbstractReactor {
 
 	public DownloadInsightAssetReactor() {
@@ -52,23 +56,9 @@ public class DownloadInsightAssetReactor extends AbstractReactor {
 		organizeKeys();
 
 		String relativeFilePath = this.keyValue.get(this.keysToGet[0]);
-		if (relativeFilePath != null) {
-			relativeFilePath = Utility.normalizePath(relativeFilePath.trim());
-			if (!relativeFilePath.isEmpty()) {
-				relativeFilePath = relativeFilePath.replace('\\', '/');
-				if (!relativeFilePath.startsWith("/")) {
-					relativeFilePath = "/" + relativeFilePath;
-				}
-			}
-		}
 
-		String filePath = this.insight.getInsightFolder();
-		if (relativeFilePath != null && !relativeFilePath.isEmpty()) {
-			filePath += relativeFilePath;
-		}
-
-		File toDownloadF = new File(filePath);
-		String downloadFileLocation = FileSystemUtil.prepareAssetForDownload(toDownloadF, relativeFilePath,
+		String assetFolder = this.insight.getInsightFolder();
+		String downloadFileLocation = FileSystemUtil.prepareAssetForDownload(assetFolder, relativeFilePath,
 				this.insight.getInsightFolder());
 
 		// store the insight file
@@ -78,7 +68,9 @@ public class DownloadInsightAssetReactor extends AbstractReactor {
 		InsightFile insightFile = new InsightFile();
 		insightFile.setFileKey(downloadKey);
 		insightFile.setFilePath(downloadFileLocation);
-		insightFile.setDeleteOnInsightClose(false);
+		// the zip of a folder is made for this
+		// download, while a file is the insight's own
+		insightFile.setDeleteOnInsightClose(Utility.fileInFolder(assetFolder, relativeFilePath).isDirectory());
 		this.insight.addExportFile(downloadKey, insightFile);
 		NounMetadata retNoun = new NounMetadata(downloadKey, PixelDataType.CONST_STRING,
 				PixelOperationType.FILE_DOWNLOAD);

@@ -39,8 +39,8 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.AccessToken;
-import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.UserAssetUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
@@ -53,6 +53,16 @@ import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 
+/**
+ * Writes files into a space, which is the current insight, the user's own
+ * assets or a project, replacing files that already exist. The files are
+ * committed to the version history of the space and pushed to the cloud
+ * storage. A file beside the version folder of a project or of the user's
+ * assets is written and pushed, and is not part of that history. In an insight
+ * that is not saved the files are only written, and a warning says so. With
+ * strict script sources on, a list that holds an R or Python file is refused
+ * before anything is written.
+ */
 public class SaveAssetReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(SaveAssetReactor.class);
@@ -81,20 +91,22 @@ public class SaveAssetReactor extends AbstractReactor {
 
 		String space = this.keyValue.get(this.keysToGet[2]);
 		String assetFolder = AssetUtility.getRootFolderPath(this.insight, space, true);
-		String relativePath = AssetUtility.getAssetRelativePath(this.insight, space);
+		boolean userSpace = AssetUtility.USER_SPACE_KEY.equalsIgnoreCase(space);
+		boolean projectSpace = AssetUtility.isProject(space);
 		String comment = this.keyValue.get(this.keysToGet[3]);
 		if (comment == null) {
 			comment = "add: SaveAsset executed";
 		}
 
 		boolean strictScriptSource = Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.STRICT_SCRIPT_SOURCE));
-		// we will iterate here so that we dont have partial asset changes
+		// refuse the whole list before anything is written
 		for (int i = 0; i < fileNames.size(); i++) {
 			String rawFileName = fileNames.get(i).trim();
 			String fileName = Utility.normalizePath(rawFileName);
+			// refuses a path that leads out of the space before any file is written
+			Utility.fileInFolder(assetFolder, fileName);
 
-			// limit saving R/Py Files in prod - no new files can be created but they can be
-			// sourced
+			// with strict script sources on, R and Python files can be run but not saved
 			if (strictScriptSource) {
 				String extension = FilenameUtils.getExtension(fileName);
 				if ("py".equalsIgnoreCase(extension) || "R".equalsIgnoreCase(extension)) {
@@ -103,14 +115,14 @@ public class SaveAssetReactor extends AbstractReactor {
 			}
 
 			// you cannot save at root level if you are in user/project space
-			if (space != null && !space.isEmpty() && !space.equals(AssetUtility.INSIGHT_SPACE_KEY)
-					&& !fileName.contains("/")) {
+			if ((userSpace || projectSpace) && !fileName.contains("/")) {
 				return NounMetadata
 						.getErrorNounMessage("You cannot create directory / files at this level for space = " + space);
 			}
 		}
 
-		// iterate each fileName/content pair
+		// write each file
+		List<File> savedFiles = new ArrayList<>();
 		for (int i = 0; i < fileNames.size(); i++) {
 			String rawFileName = fileNames.get(i).trim();
 			String fileName = Utility.normalizePath(rawFileName);
@@ -118,27 +130,24 @@ public class SaveAssetReactor extends AbstractReactor {
 				continue;
 			}
 
-			String filePath = assetFolder + "/" + fileName;
 			String content = contents.get(i);
-			File file = new File(filePath);
+			File file = Utility.fileInFolder(assetFolder, fileName);
 			try {
 				FileUtils.writeStringToFile(file, content, Charset.forName("UTF-8"));
 			} catch (IOException e) {
-				classLogger.error("Failed to save file {}", fileName, e);
+				classLogger.error("Failed to save file {}", Utility.cleanLogString(fileName), e);
 				NounMetadata error = NounMetadata.getErrorNounMessage("Unable to save file: " + fileName);
 				SemossPixelException exception = new SemossPixelException(error);
 				exception.setContinueThreadOfExecution(false);
 				throw exception;
 			}
+			savedFiles.add(file);
 		}
-
-		// if we do not want this reactor to push to git/cloud
-		// all the below logic can be removed
 
 		NounMetadata warning = null;
 		// add to git / push to cloud
 		// we only do this if this is a saved insight or project/user space
-		if (space == null || space.trim().isEmpty() || space.equals(AssetUtility.INSIGHT_SPACE_KEY)) {
+		if (!userSpace && !projectSpace) {
 			// if we are in the insight space
 			// it must be a saved insight
 			if (!this.insight.isSavedInsight()) {
@@ -148,62 +157,50 @@ public class SaveAssetReactor extends AbstractReactor {
 		}
 
 		if (warning == null) {
+			// the repository is the version folder of the user's assets or of the project,
+			// which for a saved insight is the project that holds it
+			String userProjectId = null;
+			IProject project = null;
+			String repository;
+			if (userSpace) {
+				userProjectId = user.getAssetProjectId(user.getPrimaryLogin());
+				repository = AssetUtility.getUserAssetVersionFolder(UserAssetUtils.ASSET_APP_NAME, userProjectId);
+			} else {
+				project = Utility.getProject(projectSpace ? space : this.insight.getProjectId());
+				repository = AssetUtility.getProjectVersionFolder(project.getProjectName(), project.getProjectId());
+			}
+
 			// add file to git
 			List<String> gitRelativeFilePaths = new ArrayList<>();
-			for (int i = 0; i < fileNames.size(); i++) {
-				String rawFileName = fileNames.get(i).trim();
-				String fileName = Utility.normalizePath(rawFileName);
-				if (fileName == null || fileName.isEmpty()) {
-					continue;
-				}
-
-				// check the file to see if it is version/
-				// if not add it here
-				// make the asset folder to be the first piece of the file path
-				// need to get the first piece of fileName
-				// add it to the asset
-				// and pass that as asset folder
-				String[] fileTokens = fileName.split("/");
-				String baseDir = fileTokens[0];
-				assetFolder = assetFolder + "/" + baseDir;
-				fileName = fileName.replace(baseDir, "");
-				// we dont want to start with a "/"
-				if (relativePath.isEmpty()) {
-					if (fileName.startsWith(DIR_SEPARATOR)) {
-						gitRelativeFilePaths.add(fileName.substring(1));
-					} else {
-						gitRelativeFilePaths.add(fileName);
-					}
-				} else {
-					gitRelativeFilePaths.add(relativePath + DIR_SEPARATOR + fileName);
+			for (File file : savedFiles) {
+				String path = file.getPath().replace("\\", "/");
+				if (path.startsWith(repository + "/")) {
+					// the git helper takes the path after the version folder
+					gitRelativeFilePaths.add("/" + Constants.VERSION_FOLDER + path.substring(repository.length()));
 				}
 			}
 
-			GitRepoUtils.addSpecificFiles(assetFolder, gitRelativeFilePaths);
-			// Get the user's email
-			AccessToken accessToken = user.getAccessToken(user.getPrimaryLogin());
-			String email = accessToken.getEmail();
-			String author = accessToken.getUsername();
+			if (!gitRelativeFilePaths.isEmpty()) {
+				GitRepoUtils.addSpecificFiles(repository, gitRelativeFilePaths);
+				// Get the user's email
+				AccessToken accessToken = user.getAccessToken(user.getPrimaryLogin());
+				String email = accessToken.getEmail();
+				String author = accessToken.getResolvedUsername();
 
-			// commit it
-			GitRepoUtils.commitAddedFiles(assetFolder, comment, author, email);
+				// commit it
+				GitRepoUtils.commitAddedFiles(repository, comment, author, email);
+			}
+
 			// handle synchronization to the cloud
-			if (AssetUtility.USER_SPACE_KEY.equalsIgnoreCase(space)) {
-				AuthProvider provider = user.getPrimaryLogin();
-				String projectId = user.getAssetProjectId(provider);
-				if (projectId != null && !(projectId.isEmpty())) {
-					ClusterUtil.pushUserAsset(projectId);
+			if (userSpace) {
+				if (userProjectId != null && !userProjectId.isEmpty()) {
+					ClusterUtil.pushUserAsset(userProjectId);
 				}
 			} else {
-				// if space is null or it is in the insight, push using insight id to get engine
-				if (space == null || space.trim().isEmpty() || space.equals(AssetUtility.INSIGHT_SPACE_KEY)) {
-					IProject project = Utility.getProject(this.insight.getProjectId());
-					ClusterUtil.pushProjectFolder(project, assetFolder);
-				} else {
-					// this is a project asset. space is the projectId
-					IProject project = Utility.getProject(space);
-					ClusterUtil.pushProjectFolder(project, assetFolder);
-				}
+				// a project is pushed without what lies beside
+				// its repository, unless a file was saved there
+				boolean allInRepository = gitRelativeFilePaths.size() == savedFiles.size();
+				ClusterUtil.pushProjectFolder(project, projectSpace && allInRepository ? repository : assetFolder);
 			}
 		}
 

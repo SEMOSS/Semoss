@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.reactor.engine.fs;
 
-import java.io.File;
 import java.util.UUID;
 
 import prerna.auth.User;
@@ -44,6 +43,11 @@ import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
+/**
+ * Gives the user a file or folder from the assets folder of an engine to
+ * download. Users who can only view the engine are limited to its public
+ * folder.
+ */
 public class DownloadEngineAssetReactor extends AbstractReactor {
 
 	public DownloadEngineAssetReactor() {
@@ -67,26 +71,12 @@ public class DownloadEngineAssetReactor extends AbstractReactor {
 		IEngine engine = Utility.getEngine(engineId);
 
 		String relativeFilePath = this.keyValue.get(this.keysToGet[1]);
-		if (relativeFilePath != null) {
-			relativeFilePath = Utility.normalizePath(relativeFilePath.trim());
-			if (!relativeFilePath.isEmpty()) {
-				relativeFilePath = relativeFilePath.replace('\\', '/');
-				if (!relativeFilePath.startsWith("/")) {
-					relativeFilePath = "/" + relativeFilePath;
-				}
-			}
-		}
 		// confine view-only users to the public folder (throws if outside it)
 		relativeFilePath = FileSystemUtil.resolveReadableAssetPath(canEdit, relativeFilePath);
 
-		String filePath = EngineUtility.getSpecificEngineAssetsFolder(engine.getCatalogType(), engine.getEngineId(),
+		String assetFolder = EngineUtility.getSpecificEngineAssetsFolder(engine.getCatalogType(), engine.getEngineId(),
 				engine.getEngineName());
-		if (relativeFilePath != null && !relativeFilePath.isEmpty()) {
-			filePath += relativeFilePath;
-		}
-
-		File toDownloadF = new File(filePath);
-		String downloadFileLocation = FileSystemUtil.prepareAssetForDownload(toDownloadF, relativeFilePath,
+		String downloadFileLocation = FileSystemUtil.prepareAssetForDownload(assetFolder, relativeFilePath,
 				this.insight.getInsightFolder());
 
 		// store the insight file

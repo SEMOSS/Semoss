@@ -60,10 +60,10 @@ import prerna.util.ValueUtils;
  * what the skill ships before pulling any of it into context.
  *
  * <p>
- * This is the skill-shaped view over the existing asset reactors rather than
- * new file handling: discovery is {@link FileSystemUtil#search} (the same
- * recursive walk {@code SearchAppAssets} uses, so hidden assets are skipped the
- * same way) rooted at the skill's content folder, and each header is read with
+ * This is a skill-shaped view over the same file handling as the asset
+ * reactors: discovery is {@link FileSystemUtil#search} (the same recursive walk
+ * {@code SearchAppAssets} uses, so hidden assets are skipped the same way)
+ * rooted at the skill's content folder, and each header is read with
  * {@link FileSystemUtil#getAssetAsString} and parsed by
  * {@link Skill#parseFrontmatter}. What it adds over
  * {@code BrowseAppAssets}/{@code SearchAppAssets} is the skill contract: paths
@@ -124,22 +124,23 @@ public class ListSkillFilesReactor extends AbstractReactor {
 		String skillFolder = FileSystemUtil.resolveReadableAssetPath(canEdit,
 				SkillProjects.contentSubfolder(projectId));
 
-		File skillDir = new File(assetFolder + skillFolder);
+		File skillDir = Utility.fileInFolder(assetFolder, skillFolder);
 		if (!skillDir.isDirectory()) {
 			throw new IllegalArgumentException("Skill " + projectId + " has no '" + skillFolder
 					+ "' content folder - it may not be a skill project.");
 		}
 
-		List<Map<String, Object>> entries = FileSystemUtil.search(user, skillDir, ALL_ENTRIES,
-				skillDir.getAbsolutePath().length() + 1);
+		List<Map<String, Object>> entries = FileSystemUtil.search(user, assetFolder, skillFolder, ALL_ENTRIES);
 
 		List<Map<String, Object>> rows = new ArrayList<>();
 		for (Map<String, Object> entry : entries) {
 			if ("directory".equals(entry.get("type"))) {
 				continue;
 			}
-			String relativePath = (String) entry.get("path");
-			Skill.Frontmatter fm = readHeader(assetFolder, skillFolder + "/" + relativePath);
+			String assetPath = (String) entry.get("path");
+			// the caller names a file by its path in the skill folder
+			String relativePath = assetPath.substring(skillFolder.length() + 1);
+			Skill.Frontmatter fm = readHeader(assetFolder, assetPath);
 
 			Map<String, Object> row = new LinkedHashMap<>();
 			row.put("filePath", relativePath);
@@ -157,6 +158,11 @@ public class ListSkillFilesReactor extends AbstractReactor {
 	 * Reads the {@code name}/{@code description} declared at the top of one file.
 	 * Never throws: a file that is unreadable, oversized, or simply has no
 	 * frontmatter still belongs in the listing, it just has no header of its own.
+	 *
+	 * @param assetFolder       the assets folder of the project
+	 * @param assetRelativePath the path of the file in it, with a leading slash
+	 * @return the header, whose values are null when the file has none or cannot be
+	 *         read
 	 */
 	private static Skill.Frontmatter readHeader(String assetFolder, String assetRelativePath) {
 		try {
@@ -165,8 +171,8 @@ public class ListSkillFilesReactor extends AbstractReactor {
 			}
 			return Skill.parseFrontmatter(FileSystemUtil.getAssetAsString(assetFolder, assetRelativePath));
 		} catch (Exception e) {
-			classLogger.warn("ListSkillFilesReactor: could not read the header of '{}': {}", assetRelativePath,
-					e.getMessage());
+			classLogger.warn("ListSkillFilesReactor: could not read the header of '{}'",
+					Utility.cleanLogString(assetRelativePath), e);
 			return new Skill.Frontmatter();
 		}
 	}

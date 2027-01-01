@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.reactor.project.fs;
 
-import java.io.File;
 import java.util.UUID;
 
 import prerna.auth.User;
@@ -45,6 +44,11 @@ import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
+/**
+ * Returns the key that downloads a file of a project's assets folder, or a zip
+ * of one of its folders. A user who can only view the project can download from
+ * the public folder alone.
+ */
 public class DownloadAppAssetReactor extends AbstractReactor {
 
 	public DownloadAppAssetReactor() {
@@ -65,28 +69,17 @@ public class DownloadAppAssetReactor extends AbstractReactor {
 					"Project " + projectId + " does not exist or user does not have access to view assets.");
 		}
 		IProject project = Utility.getProject(projectId);
+		if (project == null) {
+			throw new IllegalArgumentException("Could not find or load project = " + projectId);
+		}
 
 		String relativeFilePath = this.keyValue.get(this.keysToGet[1]);
-		if (relativeFilePath != null) {
-			relativeFilePath = Utility.normalizePath(relativeFilePath.trim());
-			if (!relativeFilePath.isEmpty()) {
-				relativeFilePath = relativeFilePath.replace('\\', '/');
-				if (!relativeFilePath.startsWith("/")) {
-					relativeFilePath = "/" + relativeFilePath;
-				}
-			}
-		}
 		// confine view-only users to the public folder (throws if outside it)
 		relativeFilePath = FileSystemUtil.resolveReadableAssetPath(canEdit, relativeFilePath);
 
-		String filePath = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
+		String assetFolder = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
 				project.getEngineId(), project.getEngineName());
-		if (relativeFilePath != null && !relativeFilePath.isEmpty()) {
-			filePath += relativeFilePath;
-		}
-
-		File toDownloadF = new File(filePath);
-		String downloadFileLocation = FileSystemUtil.prepareAssetForDownload(toDownloadF, relativeFilePath,
+		String downloadFileLocation = FileSystemUtil.prepareAssetForDownload(assetFolder, relativeFilePath,
 				this.insight.getInsightFolder());
 
 		// store the insight file

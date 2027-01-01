@@ -56,6 +56,14 @@ import prerna.util.git.GitPushUtils;
 import prerna.util.git.GitRepoUtils;
 import prerna.util.git.reactors.GitBaseReactor;
 
+/**
+ * Runs a shell command in the working folder of the insight's context and
+ * returns what it prints. Chroot must be enabled and a context set. Git
+ * commands get extra steps: a commit has the user's name and email, and push,
+ * and with GitLab pull, checkout and clone, use the user's token. A repository
+ * cloned into a project is added to the project's list of repositories, and is
+ * cloned again when the user changes into its folder while that is missing.
+ */
 public class CommandReactor extends GitBaseReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CommandReactor.class);
@@ -100,9 +108,6 @@ public class CommandReactor extends GitBaseReactor {
 			return getError("No context is set - please use LoadApp(project='<project id>') to set context");
 		}
 
-		// uncomment this line to see it in action. We want to test it for .. etc.
-		// before committing into play.
-		// util = null;
 		String git = "";
 		String gitCommand = null;
 		String preCloneMessage = null;
@@ -139,7 +144,7 @@ public class CommandReactor extends GitBaseReactor {
 
 		// pre-processing for cd
 		// basically we try to see if the cd dir being done exists
-		// if so no issue ootherwise need to gitclone from the repository
+		// if so no issue, otherwise it is cloned when it is a listed repository
 		if (git != null && git.equalsIgnoreCase("cd") && gitCommand != null) {
 			File file = new File(Utility.normalizePath(cmdUtil.getWorkingDir()) + "/" + gitCommand);
 			if (!file.exists()) {
@@ -156,21 +161,19 @@ public class CommandReactor extends GitBaseReactor {
 		// pre process commit
 		// add user name and email
 		if (git != null && git.equalsIgnoreCase("git") && gitCommand.equalsIgnoreCase("commit")) {
-			// add the user name
 			// git config user.name
-			// git confir user.email
-			// and user email
+			// git config user.email
 			String[] userEmail = user.getUserCredential(AuthProvider.GITHUB);
 			if (userEmail[0] == null) {
 				// get it from the email
 				userEmail[0] = userEmail[1].substring(0, userEmail[1].indexOf("@"));
 			}
-			cmdUtil.executeCommand("git config user.name " + userEmail[0]);
-			cmdUtil.executeCommand("git config user.email " + userEmail[1]);
+			cmdUtil.executeCommand("git config user.name " + CmdExecUtil.quoteArgument(userEmail[0]));
+			cmdUtil.executeCommand("git config user.email " + CmdExecUtil.quoteArgument(userEmail[1]));
 		}
 
-		// check that it is only git pull or git clone in prod for CFG
-		// for this, trusted repo and default branch must be limited
+		// with GitLab, a trusted repository and a default branch set, only the
+		// approved git commands run
 		if (git != null && git.equalsIgnoreCase("git")
 				&& gitProvider.equalsIgnoreCase(AuthProvider.GITLAB.toString())) {
 			String trustedRepo = Utility.getDIHelperProperty(Constants.GIT_TRUSTED_REPO);
@@ -194,6 +197,9 @@ public class CommandReactor extends GitBaseReactor {
 
 		if (git != null && git.equalsIgnoreCase("git") && gitCommand.equalsIgnoreCase("checkout")
 				&& gitProvider.equalsIgnoreCase(AuthProvider.GITLAB.toString())) {
+			if (!commands.hasMoreTokens()) {
+				return NounMetadata.getErrorNounMessage("Name the branch to check out, such as git checkout main");
+			}
 			String token = getToken();
 			String branch = commands.nextToken();
 
@@ -202,6 +208,10 @@ public class CommandReactor extends GitBaseReactor {
 
 		if (git != null && git.equalsIgnoreCase("git") && gitCommand.equalsIgnoreCase("clone")
 				&& gitProvider.equalsIgnoreCase(AuthProvider.GITLAB.toString())) {
+			if (!commands.hasMoreTokens()) {
+				return NounMetadata
+						.getErrorNounMessage("Give the url of the repository to clone, such as git clone <url>");
+			}
 			String token = getToken();
 			String repo = commands.nextToken();
 
@@ -222,11 +232,10 @@ public class CommandReactor extends GitBaseReactor {
 		}
 
 		if ((command.startsWith("dir") || command.startsWith("ls"))) {
-			// try to see if this is a clone if so add it to the clone properties
+			// the repositories are those of the working folder, since the word after the
+			// command can be a flag, such as in ls -l
 			String dir = cmdUtil.getWorkingDir();
-			// if(gitCommand != null) - this will break for ls -l
-			// dir = gitCommand;
-			output = postProcessDir(command, dir, output);
+			output = postProcessDir(dir, output);
 		}
 		if (preCloneMessage != null) {
 			output = preCloneMessage + "\n" + output;
@@ -240,9 +249,13 @@ public class CommandReactor extends GitBaseReactor {
 	}
 
 	/**
-	 * @param command
-	 * @param workingDir
-	 * @return
+	 * Pushes with the user's token when the command is a {@code git push}. The
+	 * remote is origin and the branch master unless the command names them.
+	 *
+	 * @param command    the command that is about to run
+	 * @param workingDir the folder it runs in
+	 * @return the answer for the user, or null when the command is no push or the
+	 *         repository has no such remote
 	 */
 	private NounMetadata processPush(String command, String workingDir) {
 		StringTokenizer commands = new StringTokenizer(command);
@@ -271,11 +284,9 @@ public class CommandReactor extends GitBaseReactor {
 				// get the oauth token
 				String token = getToken();
 
-				// do a quick check to see if the remote is
+				// do a quick check to see if the remote is set up
 				String url = GitRepoUtils.getConfigRemoteURL(workingDir, remoteName);
-				// && url.contains("github")
-				if (url != null) // need something to say these are Oauth2'able
-				{
+				if (url != null) {
 					GitPushUtils.push(workingDir, remoteName, branch, token);
 					return new NounMetadata("Pushing Git", PixelDataType.CONST_STRING, PixelOperationType.HELP);
 				}
@@ -285,9 +296,14 @@ public class CommandReactor extends GitBaseReactor {
 	}
 
 	/**
-	 * @param command
-	 * @param workingDir
-	 * @param cloneAllowed
+	 * Finishes a {@code git clone} command. A clone into the main folder of a
+	 * project is added to the list of its repositories. A clone somewhere it is not
+	 * allowed loses its {@code .git} folder, so only the files stay. Any other
+	 * command is left alone.
+	 *
+	 * @param command      the command that ran
+	 * @param workingDir   the folder it ran in
+	 * @param cloneAllowed whether a repository can be kept in that folder
 	 */
 	private void postProcessClone(String command, String workingDir, boolean cloneAllowed) {
 		StringTokenizer commands = new StringTokenizer(command);
@@ -307,15 +323,13 @@ public class CommandReactor extends GitBaseReactor {
 				String appBaseFolder = Utility.normalizePath(workingDir);
 				if (cloneAllowed && appBaseFolder.endsWith("app_root") && new File(appBaseFolder + "/version").exists()
 						&& new File(appBaseFolder + "/" + dirName).exists()) {
-					// we are in the right location process now
-					// add this to the properties
-					// get the root
+					// the list keeps the address of each repository, to clone it again elsewhere
 					File repoFile = new File(appBaseFolder + "/version/repoList.txt");
 					if (!repoFile.exists()) {
 						try {
 							repoFile.createNewFile();
 						} catch (IOException e) {
-							classLogger.error(Constants.STACKTRACE, e);
+							classLogger.error("Failed to create the repository list {}", repoFile, e);
 						}
 					}
 					Properties prop = Utility.loadProperties(repoFile);
@@ -323,32 +337,23 @@ public class CommandReactor extends GitBaseReactor {
 						prop.put(dirName, repoURL);
 						prop.store(fos, "Updating");
 
-						// need to commit this file
-						// cd into the version
-						// git add *
-						// git commit -m "adding repos"
-
+						// the list is part of the version folder, so it is committed there
 						this.insight.getCmdUtil().executeCommand("cd version");
 						this.insight.getCmdUtil().executeCommand("git add *");
-						this.insight.getCmdUtil().executeCommand("git commit -m \"adding repos\" "); // dont know if we
-						// need to add
-						// the author
-						// here else it
-						// complains on
-						// config
+						// git refuses the commit when no author is configured for the repository
+						this.insight.getCmdUtil().executeCommand("git commit -m \"adding repos\" ");
 					} catch (IOException e) {
-						classLogger.error(Constants.STACKTRACE, e);
+						classLogger.error("Failed to add the cloned repository {} to the list {}",
+								Utility.cleanLogString(dirName), repoFile, e);
 					}
-				}
-
-				else if (!cloneAllowed) {
-					File gitFolder = new File(
-							Utility.normalizePath(workingDir) + File.separator + dirName + File.separator + ".git");
+				} else if (!cloneAllowed) {
+					File gitFolder = Utility.fileInFolder(workingDir, dirName + "/.git");
 					if (gitFolder.exists()) {
 						try {
 							FileUtils.deleteDirectory(gitFolder);
 						} catch (IOException e) {
-							classLogger.error(Constants.STACKTRACE, e);
+							classLogger.error("Failed to delete the git folder {} of a clone that is not allowed",
+									gitFolder, e);
 						}
 					}
 				}
@@ -357,9 +362,14 @@ public class CommandReactor extends GitBaseReactor {
 	}
 
 	/**
-	 * @param command
-	 * @param workingDir
-	 * @return
+	 * Checks whether a command is a {@code git clone} and can keep its repository.
+	 * The version folder of a project is a repository of its own, so a clone in
+	 * there cannot.
+	 *
+	 * @param command    the command that is about to run
+	 * @param workingDir the folder it runs in
+	 * @return whether the clone can keep its repository, or null when the command
+	 *         is no clone
 	 */
 	private Boolean preProcessClone(String command, String workingDir) {
 		StringTokenizer commands = new StringTokenizer(command);
@@ -369,7 +379,7 @@ public class CommandReactor extends GitBaseReactor {
 			if (gitCommand.equalsIgnoreCase("git") && gitOperation.equalsIgnoreCase("clone")) {
 				// are you part of a version folder ?
 				if (workingDir.startsWith(EngineUtility.getLocalEngineBaseDirectory(IEngine.CATALOG_TYPE.PROJECT))
-						&& workingDir.contains("/version")) {
+						&& Arrays.asList(workingDir.split("/")).contains("version")) {
 					return false;
 				}
 				return true;
@@ -379,25 +389,34 @@ public class CommandReactor extends GitBaseReactor {
 	}
 
 	/**
-	 * @param repoName
-	 * @param workingDir
+	 * Clones a repository that is listed for a folder but not there yet. The
+	 * address comes from the list the folder keeps in {@code version/repoList.txt},
+	 * and nothing happens when the repository is not in it.
+	 *
+	 * @param repoName   the name of the repository in the list
+	 * @param workingDir the folder that keeps the list
 	 */
 	private void cloneRepo(String repoName, String workingDir) {
 		File repoFile = new File(Utility.normalizePath(workingDir) + "/version/repoList.txt");
 		if (repoFile.exists()) {
 			Properties prop = Utility.loadProperties(repoFile);
 			String url = prop.getProperty(repoName);
-			insight.getCmdUtil().executeCommand("git clone " + url);
+			if (url != null) {
+				insight.getCmdUtil().executeCommand("git clone -- " + CmdExecUtil.quoteArgument(url));
+			}
 		}
 	}
 
 	/**
-	 * @param repoName
-	 * @param workingDir
-	 * @param output
-	 * @return
+	 * Adds the repositories listed for a folder in {@code version/repoList.txt} to
+	 * the output of a directory listing.
+	 *
+	 * @param workingDir the folder that keeps the list
+	 * @param output     the output of the command
+	 * @return the output with the repositories after it, or as it was when the
+	 *         folder keeps no list
 	 */
-	private String postProcessDir(String repoName, String workingDir, String output) {
+	private String postProcessDir(String workingDir, String output) {
 		String newOutput = output;
 		File repoFile = new File(Utility.normalizePath(workingDir) + "/version/repoList.txt");
 		if (repoFile.exists()) {

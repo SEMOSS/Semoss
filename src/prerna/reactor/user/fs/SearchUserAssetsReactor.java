@@ -27,11 +27,8 @@
  *******************************************************************************/
 package prerna.reactor.user.fs;
 
-import java.io.File;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
-import java.util.regex.PatternSyntaxException;
 
 import prerna.auth.User;
 import prerna.project.api.IProject;
@@ -43,8 +40,13 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
 import prerna.util.FileSystemUtil;
-import prerna.util.Utility;
 
+/**
+ * Finds the files and folders of the signed in user's assets whose name matches
+ * a search term, in the given folder and every folder below it. The options
+ * make the search match case, match whole words, or read the term as a regular
+ * expression.
+ */
 public class SearchUserAssetsReactor extends AbstractReactor {
 
 	public SearchUserAssetsReactor() {
@@ -64,46 +66,14 @@ public class SearchUserAssetsReactor extends AbstractReactor {
 		}
 
 		String relativeFilePath = keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
-		// Normalize relative path
-		if (relativeFilePath != null) {
-			relativeFilePath = Utility.normalizePath(relativeFilePath.trim());
-			if (!relativeFilePath.isEmpty() && !relativeFilePath.startsWith("/")) {
-				relativeFilePath = "/" + relativeFilePath;
-			}
-		}
 
-		String filePath = AssetUtility.getUserAssetFolder(project.getProjectName(), project.getProjectId());
-		int baseLen = filePath.length();
-		String searchRoot = filePath + (relativeFilePath != null ? relativeFilePath : "");
-
-		File rootDir = new File(searchRoot);
-		if (!rootDir.exists() || !rootDir.isDirectory()) {
-			throw new IllegalArgumentException("Invalid assets directory: " + searchRoot);
-		}
+		String assetFolder = AssetUtility.getUserAssetFolder(project.getProjectName(), project.getProjectId());
 
 		String rawTerm = keyValue.get(ReactorKeysEnum.SEARCH.getKey());
 		List<String> optionsList = getNounAsStringList(ReactorKeysEnum.OPTIONS.getKey());
 
-		// Build the searching Pattern
-		String expr;
-		if (optionsList.stream().anyMatch(s -> "regex".equalsIgnoreCase(s))) {
-			expr = rawTerm;
-		} else {
-			expr = Pattern.quote(rawTerm);
-			if (optionsList.stream().anyMatch(s -> "word".equalsIgnoreCase(s))) {
-				expr = "\\b" + expr + "\\b";
-			}
-		}
-		int flags = optionsList.stream().anyMatch(s -> "case".equalsIgnoreCase(s)) ? 0 : Pattern.CASE_INSENSITIVE;
-		final Pattern pattern;
-		try {
-			pattern = Pattern.compile(expr, flags);
-		} catch (PatternSyntaxException e) {
-			throw new IllegalArgumentException("Invalid search pattern: " + e.getDescription());
-		}
-
-		// Recursive search
-		List<Map<String, Object>> results = FileSystemUtil.search(user, rootDir, pattern, baseLen);
+		List<Map<String, Object>> results = FileSystemUtil.search(user, assetFolder, relativeFilePath, rawTerm,
+				optionsList);
 
 		return new NounMetadata(results, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 	}
@@ -120,7 +90,7 @@ public class SearchUserAssetsReactor extends AbstractReactor {
 						       Valid values are:
 						          "case"  - perform a case-sensitive match
 						          "word"  - match only whole words
-						          "regex" - treat the search term as a full Java regular expression
+						          "regex" - treat the search term as a regular expression (RE2 syntax)
 						       If omitted, defaults to a case-insensitive file search.
 						""");
 	}

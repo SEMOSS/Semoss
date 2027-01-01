@@ -37,7 +37,6 @@ import javax.imageio.ImageIO;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.pdfbox.Loader;
-import org.apache.pdfbox.io.RandomAccessReadBufferedFile;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.rendering.PDFRenderer;
 
@@ -49,8 +48,12 @@ import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.AssetUtility;
+import prerna.util.Utility;
 
+/**
+ * Saves each page of a PDF file as a PNG image next to the file, and returns
+ * the names of the images.
+ */
 public class PdfToImageReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(PdfToImageReactor.class);
@@ -66,28 +69,22 @@ public class PdfToImageReactor extends AbstractReactor {
 		Logger logger = getLogger(CLASS_NAME);
 		organizeKeys();
 		User user = this.insight.getUser();
-		// throw error is user doesn't have rights to export data
+		// throw error if user doesn't have rights to export data
 		if (AbstractSecurityUtils.adminSetExporter() && !SecurityQueryUtils.userIsExporter(user)) {
 			AbstractReactor.throwUserNotExporterError();
 		}
 
-		// get base asset folder
 		String filePath = this.keyValue.get(this.keysToGet[0]);
-		if (filePath != null && filePath.startsWith("/")) {
-			filePath = filePath.substring(1);
-		}
 		String space = this.keyValue.get(this.keysToGet[1]);
-		String assetFolder = AssetUtility.getRootFolderPath(this.insight, space, false).replace("\\", "/");
-
-		File pdfFilePath = null;
-		if (filePath != null) {
-			pdfFilePath = new File(assetFolder + "/" + filePath);
-		} else {
-			pdfFilePath = new File(assetFolder);
+		// the images are written next to the PDF and replace the ones that are there,
+		// so a project or a saved insight needs edit permission
+		File pdfFilePath = getSpaceFile(filePath, space, true);
+		if (!pdfFilePath.isFile()) {
+			throw new IllegalArgumentException("No PDF file exists at: " + filePath);
 		}
 
 		List<String> imagesCreated = new ArrayList<>();
-		try (PDDocument document = Loader.loadPDF(new RandomAccessReadBufferedFile(pdfFilePath))) {
+		try (PDDocument document = Loader.loadPDF(pdfFilePath)) {
 			PDFRenderer pdfRenderer = new PDFRenderer(document);
 
 			int pageCount = document.getNumberOfPages();
@@ -98,12 +95,15 @@ public class PdfToImageReactor extends AbstractReactor {
 
 				// Create output filename: <pdfPath>_page_<num>.png
 				String fileName = pdfFilePath.getName() + "_page_" + (page + 1) + ".png";
-				String outputFileName = pdfFilePath.getAbsolutePath() + "_page_" + (page + 1) + ".png";
+				File imageFile = Utility.fileInFolder(pdfFilePath.getParent(), fileName);
 				imagesCreated.add(fileName);
-				ImageIO.write(image, "png", new File(outputFileName));
+				ImageIO.write(image, "png", imageFile);
 			}
 		} catch (Exception e) {
-			classLogger.error("Could not convert {} to images", pdfFilePath, e);
+			// the reason can name the folder on the server, so it is only logged
+			classLogger.error("Could not convert {} to images", Utility.cleanLogString(pdfFilePath.getPath()), e);
+			throw new IllegalArgumentException("Could not convert " + filePath
+					+ " to images. Check that it is a valid PDF file that opens without a password");
 		}
 
 		NounMetadata retNoun = new NounMetadata(imagesCreated, PixelDataType.CONST_STRING);
@@ -115,6 +115,8 @@ public class PdfToImageReactor extends AbstractReactor {
 		return super.getReactorDefinition().description("""
 				Generate a separate image for each page in a pdf file.
 				The names of the files generated will be the pdfFileName + "_page_" + pageNumber + ".png"
+				The images are saved next to the PDF file, which needs edit permission when it is \
+				in a project or a saved insight.
 				""").key(ReactorKeysEnum.FILE_PATH, "The relative file path of the PDF file").key(ReactorKeysEnum.SPACE,
 				"This is an optional field to determine the space in which the relative file path exists (user project space, current insight space, project id space).");
 	}

@@ -32,9 +32,9 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -59,6 +59,9 @@ import com.google.common.util.concurrent.Striped;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.pipeline.AgentRunOperation;
+import prerna.util.FileSystemUtil;
+import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 /**
  * Materializes attached skills into {@value #STAGED_SKILLS_DIR} under a working
@@ -71,14 +74,14 @@ import prerna.engine.impl.pipeline.AgentRunOperation;
  * <ol>
  * <li>Resolves the skill project's identity and content folder via
  * {@link SkillProjects#resolve} (SKILL.md frontmatter under the project's
- * {@code version/assets/public/} or legacy {@code version/assets/skill/}
- * folder).</li>
+ * {@code version/assets/public/} folder, or else
+ * {@code version/assets/skill/}).</li>
  * <li>Checks the existing {@code .skill-meta} sidecar in the skill's own folder
  * under {@link #STAGED_SKILLS_DIR}. If the source folder's fingerprint (every
  * entry's path and every file's content) matches the one recorded when it was
  * last staged, the cache hits and the copy is skipped.</li>
- * <li>Otherwise: wipes any previously-staged skill folder for this slug, copies
- * the source folder over, then writes the {@code .skill-meta} sidecar.</li>
+ * <li>Otherwise: deletes the folder staged for this slug, if any, copies the
+ * source folder over, then writes the {@code .skill-meta} sidecar.</li>
  * </ol>
  *
  * <p>
@@ -86,9 +89,10 @@ import prerna.engine.impl.pipeline.AgentRunOperation;
  * continues.
  *
  * <p>
- * Skills kept in that folder by the project itself are discovered the same way.
- * When two attached skills resolve to the same slug, the first one staged wins
- * and the other is left out of the run, with the reason.
+ * Skills kept in that folder by the project itself are discovered the same way
+ * and stay as they are, so an attached skill with the same slug is left out of
+ * the run, with the reason. When two attached skills resolve to the same slug,
+ * the first one staged wins and the other is left out in the same way.
  */
 public final class SkillStager {
 
@@ -114,7 +118,8 @@ public final class SkillStager {
 	public static final String ATTACHED_BY = "attached_by";
 	/** {@link #ATTACHED_BY} of a skill the room's own options attach. */
 	public static final String ATTACHED_BY_ROOM = "room";
-	private static final String SKILL_META_FILE = ".skill-meta";
+	/** The sidecar that marks a folder as a copy the platform staged */
+	static final String SKILL_META_FILE = ".skill-meta";
 	private static final String FINGERPRINT_ALGORITHM = "SHA-256";
 	/**
 	 * One lock per staged copy, by its path. A run that starts and a change to the
@@ -130,7 +135,10 @@ public final class SkillStager {
 			+ "tab.";
 	/** Why a skill with no SKILL.md is left out */
 	static final String NO_CONTENT = "This skill has no SKILL.md to load.";
-	/** Why the second of two skills that share a folder name is left out */
+	/**
+	 * Why a skill is left out when another attached skill, or one the project keeps
+	 * itself, has its folder name
+	 */
 	static final String SAME_NAME = "Another skill in this run has the same name, and a run can load only one of them.";
 	/** Why a skill that could not be copied is left out */
 	static final String NOT_COPIED = "This skill could not be copied into the run.";
@@ -172,9 +180,14 @@ public final class SkillStager {
 
 		Path skillsRoot = Paths.get(workingDir, STAGED_SKILLS_DIR);
 		try {
+			// the folder has to be in the working directory itself, links included
+			Utility.resolveWithin(Path.of(workingDir), STAGED_SKILLS_DIR);
 			Files.createDirectories(skillsRoot);
-		} catch (IOException e) {
-			logger.warn("SkillStager: failed to create skills root '{}': {}", skillsRoot, e.getMessage());
+		} catch (IOException | IllegalArgumentException e) {
+			logger.warn("SkillStager: failed to create skills root '{}'", skillsRoot, e);
+			skillRefs.stream().filter(Objects::nonNull).map(ref -> ref.get("skill_id"))
+					.filter(skillId -> !ValueUtils.isBlank(skillId))
+					.forEach(skillId -> notLoaded.add(new SkillNotLoaded(skillId, NOT_COPIED)));
 			return notLoaded;
 		}
 
@@ -189,14 +202,15 @@ public final class SkillStager {
 			}
 			String skillId = ref.get("skill_id");
 			if (skillId == null || skillId.isEmpty()) {
-				logger.warn("SkillStager: skipping skill ref with no skill_id: {}", ref);
+				logger.warn("SkillStager: skipping skill ref with no skill_id: {}",
+						Utility.cleanLogString(ref.toString()));
 				failed++;
 				continue;
 			}
 			try {
 				if (!canOpen(user, skillId)) {
 					logger.warn("SkillStager: skill '{}' cannot be opened by the person or the agent; skipping",
-							skillId);
+							Utility.cleanLogString(skillId));
 					notLoaded.add(new SkillNotLoaded(skillId, NO_ACCESS));
 					failed++;
 					continue;
@@ -224,11 +238,14 @@ public final class SkillStager {
 				} else if (outcome == StageOutcome.CACHED) {
 					skipped++;
 				} else {
-					notLoaded.add(new SkillNotLoaded(skillId, NOT_COPIED));
-					failed++;
+					logger.warn(
+							"SkillStager: skill '{}' resolves to slug '{}' which the project keeps itself; skipping",
+							skillId, info.slug);
+					notLoaded.add(new SkillNotLoaded(skillId, SAME_NAME));
+					duplicates++;
 				}
 			} catch (Exception e) {
-				logger.warn("SkillStager: failed to stage skill '{}': {}", skillId, e.getMessage(), e);
+				logger.warn("SkillStager: failed to stage skill '{}'", Utility.cleanLogString(skillId), e);
 				notLoaded.add(new SkillNotLoaded(skillId, NOT_COPIED));
 				failed++;
 			}
@@ -257,14 +274,13 @@ public final class SkillStager {
 		STAGED,
 		/** The copy already there matches the skill, so nothing was copied. */
 		CACHED,
-		/** The skill was not staged. */
-		FAILED
+		/** The project keeps a skill of its own in that folder, which stays. */
+		NAME_TAKEN
 	}
 
 	/**
 	 * Removes the managed copies of skills that are not among these refs and that
-	 * {@code gone} says are no longer wanted, such as one deleted since the last
-	 * run.
+	 * {@code gone} says to remove, such as the one of a deleted skill.
 	 *
 	 * @param workingDir the directory the agent works in
 	 * @param skillRefs  the skills the run loads, whose copies stay
@@ -333,33 +349,34 @@ public final class SkillStager {
 				Lock copyLock = copyLock(target);
 				copyLock.lock();
 				try {
-					// A folder without a sidecar is the project's own skill, not a copy
-					Path meta = target.resolve(SKILL_META_FILE);
-					if (!Files.isRegularFile(meta) || Files.isSymbolicLink(meta)) {
+					if (!isStagedCopy(target)) {
 						continue;
 					}
 					JSONObject identity = readMetaSidecar(target);
 					if (gone.test(identity)) {
-						deleteTree(target);
+						deleteStagedCopy(target, identity.optString("skill_id", null),
+								identity.optString(ATTACHED_BY, null));
 						logger.info("SkillStager: removed detached skill '{}' from '{}'",
 								identity.optString("skill_id", null), target);
 					}
 				} catch (Exception e) {
-					logger.warn("SkillStager: could not check/remove detached skill at '{}': {}", target,
-							e.getMessage());
+					logger.warn("SkillStager: could not check/remove detached skill at '{}'", target, e);
 				} finally {
 					copyLock.unlock();
 				}
 			}
 		} catch (IOException e) {
-			logger.warn("SkillStager: could not inspect staged skills at '{}': {}", skillsRoot, e.getMessage());
+			logger.warn("SkillStager: could not inspect staged skills at '{}'", skillsRoot, e);
 		}
 	}
 
 	/**
 	 * Copies one skill into its folder under the staged skills, unless the copy
-	 * there already matches the source. A copy that does not match is wiped first,
-	 * and its {@code .skill-meta} sidecar is written after the files.
+	 * there already matches the source or the project keeps a skill of its own in
+	 * that folder. A copy that does not match is wiped first. Its
+	 * {@code .skill-meta} sidecar is written before the files without the
+	 * fingerprint, so a copy that was interrupted is staged again, and is completed
+	 * after them.
 	 *
 	 * <p>
 	 * A copy a room attached keeps that mark when a run that brings the skill
@@ -373,7 +390,8 @@ public final class SkillStager {
 	 *                   skills with one slug are never taken for each other
 	 * @param attachedBy what attached the skill to this run, such as
 	 *                   {@link #ATTACHED_BY_ROOM}, or null
-	 * @return whether the skill was copied or its copy was already current
+	 * @return whether the skill was copied, its copy was already current, or the
+	 *         project has a skill of its own there
 	 * @throws IOException when the source cannot be read or the copy cannot be
 	 *                     written
 	 */
@@ -384,6 +402,9 @@ public final class SkillStager {
 		Lock copyLock = copyLock(targetDir);
 		copyLock.lock();
 		try {
+			if (Files.exists(targetDir, LinkOption.NOFOLLOW_LINKS) && !isStagedCopy(targetDir)) {
+				return StageOutcome.NAME_TAKEN;
+			}
 			String markBefore = attachedByMark(targetDir, identity);
 			String mark = attachedBy != null ? attachedBy : markBefore;
 			if (cacheHit(targetDir, identity, sourceFingerprint)) {
@@ -396,10 +417,11 @@ public final class SkillStager {
 			}
 
 			if (Files.exists(targetDir)) {
-				deleteTree(targetDir);
+				deleteStagedCopy(targetDir, identity, mark);
 				logger.info("SkillStager: re-staging skill '{}' (slug='{}') - wiped existing dir", identity, slug);
 			}
 			Files.createDirectories(targetDir);
+			writeMetaSidecar(targetDir, identity, "", mark);
 
 			copyTree(sourceDir, targetDir);
 			writeMetaSidecar(targetDir, identity, sourceFingerprint, mark);
@@ -408,6 +430,18 @@ public final class SkillStager {
 		} finally {
 			copyLock.unlock();
 		}
+	}
+
+	/**
+	 * Whether a folder under the staged skills is a copy the platform made. A
+	 * folder without a {@code .skill-meta} sidecar is the project's own skill.
+	 *
+	 * @param targetDir the skill's folder
+	 * @return whether it is a folder with a sidecar, neither of them a link
+	 */
+	private static boolean isStagedCopy(Path targetDir) {
+		return Files.isDirectory(targetDir, LinkOption.NOFOLLOW_LINKS)
+				&& Files.isRegularFile(targetDir.resolve(SKILL_META_FILE), LinkOption.NOFOLLOW_LINKS);
 	}
 
 	/**
@@ -435,7 +469,7 @@ public final class SkillStager {
 	private static String computeFingerprint(Path sourceDir) throws IOException {
 		List<Path> entries;
 		try (Stream<Path> walk = Files.walk(sourceDir)) {
-			entries = walk.sorted().toList();
+			entries = walk.filter(entry -> !Utility.isLinkOutOfFolder(sourceDir, entry)).sorted().toList();
 		}
 		MessageDigest fingerprint = newDigest();
 		for (Path entry : entries) {
@@ -543,7 +577,8 @@ public final class SkillStager {
 	 * @param targetDir         the staged skill's folder
 	 * @param skillId           the skill
 	 * @param sourceFingerprint the {@link #computeFingerprint} of the folder it was
-	 *                          copied from
+	 *                          copied from, or empty while the files are copied or
+	 *                          deleted
 	 * @param attachedBy        what attached the skill; {@code attached_by} is left
 	 *                          out when it is null
 	 * @throws IOException when the file cannot be written
@@ -559,46 +594,50 @@ public final class SkillStager {
 
 	/**
 	 * Copies a folder and everything in it, replacing files that are already there.
+	 * A symbolic link that leads out of the folder is left out.
 	 *
 	 * @param source the folder to copy
 	 * @param target the folder the copy goes in, made when it is missing
-	 * @throws IOException      when the source folder cannot be opened
-	 * @throws RuntimeException when an entry in it cannot be read or copied
+	 * @throws IOException when an entry cannot be read or copied
 	 */
 	private static void copyTree(Path source, Path target) throws IOException {
-		try (Stream<Path> walk = Files.walk(source)) {
-			walk.forEach(src -> {
-				try {
-					Path dest = target.resolve(source.relativize(src).toString());
-					if (Files.isDirectory(src)) {
-						Files.createDirectories(dest);
-					} else {
-						Files.createDirectories(dest.getParent());
-						Files.copy(src, dest, StandardCopyOption.REPLACE_EXISTING);
-					}
-				} catch (IOException e) {
-					throw new RuntimeException(e);
-				}
-			});
-		}
+		FileSystemUtil.copyDirectory(source.toFile(), target.toFile(), source.toString(), false);
 	}
 
 	/**
-	 * Deletes a folder and everything in it, deepest entries first. An entry that
-	 * cannot be deleted is logged and the rest are still deleted.
+	 * Deletes a staged copy and everything in it, deepest entries first. An entry
+	 * that cannot be deleted is logged and the rest are still deleted. The
+	 * {@code .skill-meta} sidecar loses its fingerprint first and is deleted last,
+	 * so what is left of a copy still counts as one and is never taken for a whole
+	 * one.
 	 *
-	 * @param root the folder to delete
-	 * @throws IOException when the folder cannot be opened
+	 * @param root       the staged skill's folder
+	 * @param skillId    the skill, for the sidecar
+	 * @param attachedBy what attached the skill, for the sidecar, or null
+	 * @throws IOException when the folder cannot be opened or its sidecar written,
+	 *                     or something in it could not be deleted
 	 */
-	private static void deleteTree(Path root) throws IOException {
+	private static void deleteStagedCopy(Path root, String skillId, String attachedBy) throws IOException {
+		writeMetaSidecar(root, skillId, "", attachedBy);
+		Path sidecar = root.resolve(SKILL_META_FILE);
+		List<Path> entries;
 		try (Stream<Path> walk = Files.walk(root)) {
-			walk.sorted(Comparator.reverseOrder()).forEach(p -> {
-				try {
-					Files.deleteIfExists(p);
-				} catch (IOException e) {
-					logger.warn("SkillStager: failed to delete '{}': {}", p, e.getMessage());
-				}
-			});
+			entries = walk.filter(p -> !p.equals(root) && !p.equals(sidecar)).sorted(Comparator.reverseOrder())
+					.toList();
 		}
+		int left = 0;
+		for (Path p : entries) {
+			try {
+				Files.deleteIfExists(p);
+			} catch (IOException e) {
+				logger.warn("SkillStager: failed to delete '{}'", p, e);
+				left++;
+			}
+		}
+		if (left > 0) {
+			throw new IOException("Could not delete " + left + " files or folders of the staged skill in " + root);
+		}
+		Files.deleteIfExists(sidecar);
+		Files.deleteIfExists(root);
 	}
 }

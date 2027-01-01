@@ -29,6 +29,7 @@ package prerna.reactor.util;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.zip.ZipException;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -51,6 +52,11 @@ import prerna.util.Utility;
 import prerna.util.ZipUtils;
 import prerna.util.git.GitRepoUtils;
 
+/**
+ * Extracts a zip file into the folder the zip is in. The space is the insight,
+ * the assets of the user, or a project or engine by its id. Files extracted in
+ * a project are also committed to its git repository.
+ */
 public class UnzipFileReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(UnzipFileReactor.class);
@@ -66,25 +72,25 @@ public class UnzipFileReactor extends AbstractReactor {
 		User user = this.insight.getUser();
 
 		// specify the folder from the base
-		String fileRelativePath = Utility.normalizePath(keyValue.get(keysToGet[0]));
+		String fileRelativePath = keyValue.get(keysToGet[0]);
 		String space = this.keyValue.get(this.keysToGet[1]);
 		String zipFileLocation = null;
 
-		// if security enables, you need proper permissions
-		// this takes in the insight and does a user check that the user has access to
-		// perform the operations
+		// these stay null when the space is not a project or an engine
 		IEngine.CATALOG_TYPE engineType = null;
 		IEngine engine = null;
 
-		if (space == null || space.isEmpty()) {
-			zipFileLocation = insight.getInsightFolder();
-		} else if (AssetUtility.USER_SPACE_KEY.equals(space)) {
+		if (AssetUtility.USER_SPACE_KEY.equalsIgnoreCase(space)) {
 			zipFileLocation = AssetUtility.getRootFolderPath(this.insight, space, true);
+		} else if (!AssetUtility.isProject(space)) {
+			zipFileLocation = insight.getInsightFolder();
 		} else {
 			try {
 				engine = Utility.getEngine(space);
+			} catch (IllegalArgumentException ex) {
+				// no engine has this id, so it is looked up as a project next
 			} catch (Exception ex) {
-				// ignore
+				classLogger.error("Failed to load engine {}", Utility.cleanLogString(space), ex);
 			}
 			if (engine == null) {
 				engine = Utility.getProject(space);
@@ -99,17 +105,20 @@ public class UnzipFileReactor extends AbstractReactor {
 			engineType = engine.getCatalogType();
 			zipFileLocation = EngineUtility.getSpecificEngineAssetsFolder(engineType, space, engine.getEngineName());
 		}
-		zipFileLocation = zipFileLocation.replace("\\", "/") + "/" + fileRelativePath;
-
-		File zipFile = new File(zipFileLocation);
-		if (zipFile.exists() && !zipFile.isFile()) {
+		File zipFile = Utility.fileInFolder(zipFileLocation, fileRelativePath);
+		if (!zipFile.isFile()) {
 			throw new IllegalArgumentException("Cannot find zip file '" + fileRelativePath + "'");
 		}
 
 		try {
-			ZipUtils.unzip(zipFileLocation, zipFile.getParent());
+			ZipUtils.unzip(zipFile.getPath(), zipFile.getParent());
+		} catch (ZipException e) {
+			// says what is wrong with the zip, such as a limit it passes
+			classLogger.error("Failed to unzip {}", Utility.cleanLogString(fileRelativePath), e);
+			throw new IllegalArgumentException("Unable to unzip file '" + fileRelativePath + "'. " + e.getMessage(), e);
 		} catch (IOException e) {
-			throw new IllegalArgumentException("Unable to unzip file. Detailed error = " + e.getMessage());
+			classLogger.error("Failed to unzip {}", Utility.cleanLogString(fileRelativePath), e);
+			throw new IllegalArgumentException("Unable to unzip file '" + fileRelativePath + "'", e);
 		}
 
 		// track unzipped files in git when space is a project
@@ -135,9 +144,11 @@ public class UnzipFileReactor extends AbstractReactor {
 				if (projectId != null && !(projectId.isEmpty())) {
 					ClusterUtil.pushUserAsset(projectId);
 				}
-				// is it in the insight space of a saved insight?
-			} else if (space == null || space.trim().isEmpty() || space.equals(AssetUtility.INSIGHT_SPACE_KEY)) {
-				if (this.insight.isSavedInsight()) {
+				// is it in the insight space of a room or a saved insight?
+			} else if (!AssetUtility.isProject(space)) {
+				if (this.insight.getRoomId() != null) {
+					ClusterUtil.pushRoomAsync(this.insight.getRoomId());
+				} else if (this.insight.isSavedInsight()) {
 					IProject project = Utility.getProject(this.insight.getProjectId());
 					ClusterUtil.pushProjectFolder(project, zipFile.getParent());
 				}
@@ -155,9 +166,9 @@ public class UnzipFileReactor extends AbstractReactor {
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Unzips the updated project and routes the extracted files")
-				.key(ReactorKeysEnum.FILE_PATH,
-						"This is a required value containing the relative file path of the single zip file to be imported")
+		return super.getReactorDefinition().description("Extracts a zip file into the folder it is in").key(
+				ReactorKeysEnum.FILE_PATH,
+				"This is a required value containing the relative file path of the single zip file to be imported")
 				.key(ReactorKeysEnum.SPACE,
 						"This is an optional field to determine the space in which the relative file path exists (user project space, current insight space, engine/project id space).");
 	}

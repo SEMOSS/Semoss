@@ -29,6 +29,7 @@ package prerna.engine.impl.storage;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
@@ -73,6 +74,12 @@ import prerna.engine.api.StorageTypeEnum;
 import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.util.Utility;
 
+/**
+ * Storage engine for Azure Blob Storage. It signs in with a connection string,
+ * a SAS url, or the managed identity of the server. The first segment of a
+ * storage path is the container, except with a SAS url that names a container:
+ * that container is then the root, and paths are relative to it.
+ */
 public class AzureBlobStorageEngine extends AbstractStorageEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(AzureBlobStorageEngine.class);
@@ -85,7 +92,6 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 
 	// block size and concurrency match rclone's azureblob defaults
 	// (--azureblob-chunk-size 4Mi, --azureblob-upload-concurrency 16). rclone has
-	//
 	// no equivalent of a single upload cutoff, so that stays at the Azure sdk's own
 	// default of 256Mi - meaning blocks only come into play for genuinely large
 	// files, and the concurrency below is not multiplied across a folder of small
@@ -93,6 +99,10 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 	private static final long UPLOAD_BLOCK_SIZE_BYTES = 4L * 1024 * 1024;
 	private static final long SINGLE_UPLOAD_SIZE_BYTES = 256L * 1024 * 1024;
 	private static final int UPLOAD_BLOCK_CONCURRENCY = 16;
+
+	// followed by the path the caller gave
+	private static final String NO_BLOB_FOR_VERSION = "A version id only applies to a single blob that is in storage, "
+			+ "and there is none at: ";
 
 	private transient String connectionString = null;
 	private transient String accountName = null;
@@ -127,9 +137,9 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 	}
 
 	/**
-	 * Builds a connection string out of the older account name and primary key when
-	 * no connection string was given, so an smss written for the previous
-	 * implementation keeps working.
+	 * Builds a connection string out of the account name and the primary key when
+	 * the smss has those two and no connection string. Does nothing when a
+	 * connection string is set or one of the two is missing.
 	 *
 	 * Account name plus key is the only pair that has to be converted. Managed
 	 * identity and SAS url are read directly by createServiceClient, so they need
@@ -249,8 +259,10 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 	}
 
 	/**
-	 * @return true when the credential only reaches one container, so that
-	 *         container is the root of this engine rather than the account
+	 * Tells whether the credential reaches one container only.
+	 *
+	 * @return true when the SAS url names a container, so that container is the
+	 *         root of this engine rather than the account
 	 */
 	private boolean isContainerScoped() {
 		return this.sasContainerName != null;
@@ -453,9 +465,9 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 			versions.add(versionInfo);
 		}
 
-		// an account without versioning turned on returns the blob itself and no flag,
-		// and that single blob is the current one
-		if (versions.size() == 1) {
+		// an account without versioning turned on returns the blob itself with no flag
+		// and no version id, and that single blob is the current one
+		if (versions.size() == 1 && versions.get(0).get("versionId") == null) {
 			versions.get(0).put("isLatest", true);
 		}
 
@@ -483,21 +495,22 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 				throw new IllegalArgumentException("Invalid path: " + localPath);
 			}
 
-			Path localBasePath = Files.isDirectory(localFilePath) ? localFilePath : localFilePath.getParent();
-			// Delete extra blobs from azure storage
-			syncStorageDeletion(containerClient, blobDirectory, localBasePath);
+			boolean isFolder = Files.isDirectory(localFilePath);
+			Path localBasePath = isFolder ? localFilePath : localFilePath.getParent();
+			// only a folder says which blobs are extra, one file says nothing about the
+			// other blobs in the directory
+			if (isFolder) {
+				syncStorageDeletion(containerClient, blobDirectory, localBasePath);
+			}
 
 			// one listing up front instead of asking about each blob individually
 			Map<String, StoredObjectStat> alreadyStored = listStoredBlobs(containerClient, blobDirectory);
 
-			List<Path> localFiles;
-			try (Stream<Path> stream = Files.walk(localFilePath)) {
-				localFiles = stream.filter(Files::isRegularFile).toList();
-			}
+			List<Path> localFiles = listFilesToUpload(localFilePath);
 
 			List<Callable<TransferOutcome>> transfers = new ArrayList<>(localFiles.size());
 			for (Path file : localFiles) {
-				String blobName = buildBlobName(blobDirectory, file, localFilePath);
+				String blobName = buildBlobName(blobDirectory, file, localBasePath);
 				if (!needsUpload(file, alreadyStored.get(blobName))) {
 					classLogger.debug("Skipping file (No changes detected): {}", blobName);
 					skippedFiles.add(blobName);
@@ -523,8 +536,7 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 			}
 			found = true;
 		} catch (Exception e) {
-			classLogger.error("Sync operation failed. Rolling back failed uploads.", e);
-			rollbackUploads(containerClient, failedFiles);
+			classLogger.error("Failed to sync {} to {}", localFilePath, Utility.cleanLogString(storagePath), e);
 			throw e;
 		}
 
@@ -599,6 +611,15 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 				continue;
 			}
 
+			try {
+				// a blob name can hold any characters, so check that its file is in the local
+				// folder before anything is created for it
+				Utility.resolveWithin(localDirectory, relativePath);
+			} catch (IllegalArgumentException e) {
+				classLogger.error("Failed to sync file: {}", Utility.cleanLogString(blobName), e);
+				transfers.add(() -> new TransferOutcome(relativePath, e));
+				continue;
+			}
 			Path localFilePath = localDirectory.resolve(relativePath.replace("/", File.separator));
 			cloudFiles.add(localFilePath.toString());
 			Files.createDirectories(localFilePath.getParent());
@@ -662,7 +683,8 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 			classLogger.debug("Successfully downloaded files: {}", downloadedFiles);
 		}
 		if (!failedFiles.isEmpty()) {
-			classLogger.error("Some files failed to sync. Rolling back...");
+			classLogger.error("Some files of {} failed to sync. Rolling back the downloads of {}",
+					Utility.cleanLogString(storagePath), failedFiles);
 			rollbackDownloads(failedFiles, localDirectory);
 		}
 		classLogger.debug(found ? "Sync completed successfully for: {}" : "No files found to sync for: {}",
@@ -680,29 +702,22 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 
 		List<String> uploadedFiles = new ArrayList<>();
 		List<String> failedFiles = new ArrayList<>();
-		boolean found = false;
+		Exception firstFailure = null;
+		Path localPath = getLocalPath(localFilePath);
+		if (!Files.exists(localPath)) {
+			classLogger.error("File not found: {}", localPath);
+			throw new FileNotFoundException("File not found: " + localPath.getFileName());
+		}
 		BlobContainerClient containerClient = writableContainerClient(containerName);
-		List<Path> paths = parseLocalPaths(localFilePath);
 
 		// gather everything first so it can all go out together
 		Map<Path, String> filesToUpload = new LinkedHashMap<>();
-		for (Path filePath : paths) {
-			if (!Files.exists(filePath)) {
-				classLogger.error("File not found: {}", filePath);
-				failedFiles.add(filePath.toString());
-				continue;
+		if (Files.isDirectory(localPath)) {
+			for (Path file : listFilesToUpload(localPath)) {
+				filesToUpload.put(file, buildBlobName(blobDirectory, file, localPath));
 			}
-			if (Files.isDirectory(filePath)) {
-				try (Stream<Path> stream = Files.walk(filePath)) {
-					for (Path file : stream.filter(Files::isRegularFile).toList()) {
-						filesToUpload.put(file, buildBlobName(blobDirectory, file, filePath));
-					}
-				}
-				found = true;
-			} else {
-				filesToUpload.put(filePath, buildBlobName(blobDirectory, filePath, filePath.getParent()));
-				found = true;
-			}
+		} else {
+			filesToUpload.put(localPath, buildBlobName(blobDirectory, localPath, localPath.getParent()));
 		}
 
 		List<Callable<TransferOutcome>> transfers = new ArrayList<>(filesToUpload.size());
@@ -725,12 +740,16 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 				uploadedFiles.add(outcome.fileKey());
 			} else {
 				failedFiles.add(outcome.fileKey());
+				if (firstFailure == null) {
+					firstFailure = outcome.failure();
+				}
 			}
 		}
 		if (!failedFiles.isEmpty()) {
-			// once at the end, not inside the loop where it re-deleted the whole list
-			// on every failure
-			rollbackUploads(containerClient, failedFiles);
+			// an upload that fails stores nothing, so a blob that was there before keeps
+			// its content and there is nothing to clean up
+			throw new IOException("Could not upload " + failedFiles.size() + " of " + filesToUpload.size()
+					+ " files to " + storageFolderPath + ": " + String.join(", ", failedFiles), firstFailure);
 		}
 		// Delete empty folder from azure storage (zero-byte blob)
 		deleteEmptyBlobs(containerClient, blobDirectory);
@@ -739,8 +758,7 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 		} else {
 			classLogger.debug("Successfully uploaded files: {}", uploadedFiles);
 		}
-		classLogger.debug(found ? "Copy completed successfully for: {}" : "No files found to copy for: {}",
-				storageFolderPath);
+		classLogger.debug("Copy completed successfully for: {}", storageFolderPath);
 		return null;
 	}
 
@@ -763,10 +781,13 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 	 * @param storageFilePath the storage files or folders, comma separated
 	 * @param localFolderPath the local folder their files are copied into
 	 * @param versionId       the version of the file to fetch, or null for the
-	 *                        current one
+	 *                        current one. With a version the path has to name one
+	 *                        blob
 	 * @return what happened to each file that had to be downloaded
-	 * @throws Exception if storage cannot be listed or the local folder cannot be
-	 *                   written
+	 * @throws IllegalArgumentException if a version is given and the path does not
+	 *                                  name one blob in storage
+	 * @throws Exception                if storage cannot be listed or the local
+	 *                                  folder cannot be written
 	 */
 	private List<TransferOutcome> copyToLocalWithOutcomes(String storageFilePath, String localFolderPath,
 			String versionId) throws Exception {
@@ -797,6 +818,9 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 		// Ensure local directory exists
 		Files.createDirectories(localDirectory);
 		if (containerClient == null) {
+			if (hasVersionId) {
+				throw new IllegalArgumentException(NO_BLOB_FOR_VERSION + storageFilePath);
+			}
 			classLogger.debug("No files found to copy for: {}", storageFilePath);
 			return Collections.emptyList();
 		}
@@ -815,16 +839,26 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 				BlobClient blobClient = containerClient.getBlobClient(blobName);
 
 				String relativePath = resolveRelativeStoragePath(blobName, requestedPath);
-				if (relativePath == null) {
+				// a version belongs to the one blob the path names, not to its siblings or to
+				// what is below it
+				if (relativePath == null || (hasVersionId && !blobName.equals(requestedPath))) {
 					continue;
 				}
 
 				// the listing only carries current versions, so an older one is reached
 				// by asking this blob for that version rather than by finding it here
-				boolean useVersion = hasVersionId && blobName.equals(requestedPath);
-				BlobClient sourceClient = useVersion ? blobClient.getVersionClient(requestedVersionId) : blobClient;
-				String transferLabel = useVersion ? blobName + " version " + requestedVersionId : blobName;
+				BlobClient sourceClient = hasVersionId ? blobClient.getVersionClient(requestedVersionId) : blobClient;
+				String transferLabel = hasVersionId ? blobName + " version " + requestedVersionId : blobName;
 
+				try {
+					// a blob name can hold any characters, so check that its file is in the local
+					// folder before anything is created for it
+					Utility.resolveWithin(localDirectory, relativePath);
+				} catch (IllegalArgumentException e) {
+					classLogger.error("Failed to download: {}", Utility.cleanLogString(blobName), e);
+					transfers.add(() -> new TransferOutcome(relativePath, e));
+					continue;
+				}
 				Path localFilePath = localDirectory.resolve(relativePath.replace("/", File.separator));
 				found = true;
 
@@ -833,7 +867,7 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 				BlobItemProperties properties = blobItem.getProperties();
 				Long storedLastModified = properties == null || properties.getLastModified() == null ? null
 						: properties.getLastModified().toInstant().toEpochMilli();
-				if (!useVersion && !needsDownload(localFilePath, storedLastModified)) {
+				if (!hasVersionId && !needsDownload(localFilePath, storedLastModified)) {
 					classLogger.debug("Skipping file (No changes detected): {}", blobName);
 					continue;
 				}
@@ -856,6 +890,9 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 				});
 			}
 		}
+		if (hasVersionId && transfers.isEmpty()) {
+			throw new IllegalArgumentException(NO_BLOB_FOR_VERSION + storageFilePath);
+		}
 
 		List<TransferOutcome> outcomes = runTransfersInParallel(transfers);
 		for (TransferOutcome outcome : outcomes) {
@@ -872,7 +909,8 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 			classLogger.debug("Successfully downloaded files: {}", downloadedFiles);
 		}
 		if (!failedFiles.isEmpty()) {
-			classLogger.error("Some files failed to download. Retrying...");
+			classLogger.error("Some files of {} failed to download. Rolling back the downloads of {}",
+					Utility.cleanLogString(storageFilePath), failedFiles);
 			rollbackDownloads(failedFiles, localDirectory);
 		}
 		classLogger.debug(found ? "Copy completed successfully for: {}" : "No files found to copy for: {}",
@@ -885,10 +923,7 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 		// Extract container and blob directory
 		String[] containerAndPath = extractContainerAndPath(storagePath);
 		String containerName = containerAndPath[0];
-		String blobDirectory = Utility.normalizePath(containerAndPath[1]);
-		if (blobDirectory.startsWith("/")) {
-			blobDirectory = blobDirectory.substring(1);
-		}
+		String blobDirectory = normalizeStoragePrefixPath(containerAndPath[1]);
 
 		List<String> deletedFiles = new ArrayList<>();
 		List<String> failedFiles = new ArrayList<>();
@@ -922,13 +957,15 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 			classLogger.debug("Successfully deleted files: {}", deletedFiles);
 		}
 
-		if (!failedFiles.isEmpty()) {
-			classLogger.error("Some files failed to delete. Retrying...");
-			retryDelete(failedFiles, containerClient);
-		}
-		// Preserve folder structure if required
+		// Preserve folder structure if required. This comes before the retry, which
+		// throws when a file still cannot be deleted
 		if (leaveFolderStructure && !deletedFiles.isEmpty()) {
 			preserveFolderStructure(containerClient, deletedFiles);
+		}
+		if (!failedFiles.isEmpty()) {
+			classLogger.error("Some files of {} failed to delete. Retrying {}", Utility.cleanLogString(storagePath),
+					failedFiles);
+			retryDelete(failedFiles, containerClient);
 		}
 	}
 
@@ -978,7 +1015,8 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 			classLogger.debug("Successfully deleted files: {}", deletedFiles);
 		}
 		if (!failedFiles.isEmpty()) {
-			classLogger.error("Some files failed to delete. Retrying...");
+			classLogger.error("Some files of {} failed to delete. Retrying {}",
+					Utility.cleanLogString(storageFolderPath), failedFiles);
 			retryDelete(failedFiles, containerClient);
 		}
 		classLogger.debug(folderExists ? "Successfully deleted folder: {}" : "No files found in directory: {}",
@@ -1067,6 +1105,14 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 		return stored;
 	}
 
+	/**
+	 * Deletes one blob, with retries. A blob that does not exist counts as deleted,
+	 * and a failure is logged rather than thrown.
+	 *
+	 * @param containerClient the container the blob is in
+	 * @param blobName        the name of the blob
+	 * @return false when every attempt failed
+	 */
 	private boolean deleteBlob(BlobContainerClient containerClient, String blobName) {
 		try {
 			retryOperation(() -> {
@@ -1082,6 +1128,14 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 		}
 	}
 
+	/**
+	 * Uploads a zero byte placeholder for the folder of each deleted file, so the
+	 * folders still show when the container is browsed. Files at the root of the
+	 * container have no folder and are left out.
+	 *
+	 * @param containerClient the container the files were in
+	 * @param deletedFiles    the names of the deleted blobs
+	 */
 	private void preserveFolderStructure(BlobContainerClient containerClient, List<String> deletedFiles) {
 		Set<String> folderPaths = deletedFiles.stream()
 				.map(file -> file.contains("/") ? file.substring(0, file.lastIndexOf("/") + 1) : "")
@@ -1102,9 +1156,8 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 	 *                        whole container
 	 */
 	private void deleteEmptyBlobs(BlobContainerClient containerClient, String storagePath) {
-		// bound to this folder. Listing the whole container cleaned up placeholders
-		// belonging to folders this call never touched, and a bare prefix of "dir"
-		// would also match "dirty/..."
+		// bound to this folder, so placeholders of other folders stay. The trailing
+		// slash matters, since a bare prefix of "dir" would also match "dirty/..."
 		String normalizedPrefix = normalizeStoragePrefixPath(storagePath);
 		String prefix = normalizedPrefix.isEmpty() ? "" : normalizedPrefix + "/";
 
@@ -1121,6 +1174,15 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 		}
 	}
 
+	/**
+	 * Deletes the blobs under a folder that have no file at the same relative path
+	 * in the local folder. A blob that cannot be deleted is logged and skipped.
+	 *
+	 * @param containerClient the container being synced to
+	 * @param blobDirectory   the folder in the container, empty for the whole
+	 *                        container
+	 * @param localBasePath   the local folder the blobs are compared with
+	 */
 	private void syncStorageDeletion(BlobContainerClient containerClient, String blobDirectory, Path localBasePath) {
 		// normalize the same way uploadBlob does, otherwise we list a prefix that does
 		// not match the blobs we write
@@ -1175,6 +1237,16 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 		return failure instanceof BlobStorageException e && e.getStatusCode() == HttpURLConnection.HTTP_NOT_FOUND;
 	}
 
+	/**
+	 * Runs an operation up to three times, and waits twice as long after each
+	 * failure.
+	 *
+	 * @param operation         the operation to run
+	 * @param actionDescription what the operation does, for the log and the error
+	 * @throws RuntimeException when the last attempt fails, with that failure as
+	 *                          its cause, or when the thread is interrupted while
+	 *                          it waits
+	 */
 	private void retryOperation(Runnable operation, String actionDescription) {
 		int maxRetries = 3;
 
@@ -1201,41 +1273,42 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 		}
 	}
 
-	private void rollbackUploads(BlobContainerClient containerClient, List<String> failedFiles) {
-		for (String blobName : failedFiles) {
-			try {
-				retryOperation(() -> {
-					BlobClient blobClient = containerClient.getBlobClient(blobName);
-					if (blobClient.exists()) {
-						blobClient.delete();
-						classLogger.info("Rolled back failed upload: {}", blobName);
-					}
-				}, "Rolling back failed upload: " + blobName);
-			} catch (Exception e) {
-				classLogger.error("Rollback failed for: {}", blobName, e);
-			}
-		}
-	}
-
+	/**
+	 * Deletes the local files of downloads that failed. Anything that is not a
+	 * regular file is left alone, and a file that cannot be deleted, or is not
+	 * inside the local folder, is logged and skipped.
+	 *
+	 * @param failedFiles    the files, relative to the local folder
+	 * @param localDirectory the folder that was downloaded to
+	 */
 	private void rollbackDownloads(List<String> failedFiles, Path localDirectory) {
 		for (String file : failedFiles) {
-			Path localFile = localDirectory.resolve(file);
-
-			if (Files.isRegularFile(localFile)) { // Ensures it's not a directory or symbolic link
-				try {
+			try {
+				Path localFile = Utility.resolveWithin(localDirectory, file);
+				if (Files.isRegularFile(localFile)) {
 					Files.delete(localFile);
 					classLogger.info("Rolled back partially downloaded file: {}", file);
-				} catch (IOException e) {
-					classLogger.error("Failed to rollback file: {}", file, e);
+				} else {
+					classLogger.warn("Skipping rollback for non-regular file: {}", file);
 				}
-			} else {
-				classLogger.warn("Skipping rollback for non-regular file: {}", file);
+			} catch (IllegalArgumentException | IOException e) {
+				classLogger.error("Failed to rollback file: {}", Utility.cleanLogString(file), e);
 			}
 		}
 	}
 
-	private void retryDelete(List<String> failedFiles, BlobContainerClient containerClient) {
+	/**
+	 * Tries again to delete blobs that could not be deleted, and skips the ones
+	 * that are already gone.
+	 *
+	 * @param failedFiles     the names of the blobs
+	 * @param containerClient the container the blobs are in
+	 * @throws IOException when blobs are left that cannot be deleted. The message
+	 *                     names them, and the cause is the first failure
+	 */
+	private void retryDelete(List<String> failedFiles, BlobContainerClient containerClient) throws IOException {
 		List<String> remainingFailedFiles = new ArrayList<>();
+		Exception firstFailure = null;
 
 		for (String blobName : failedFiles) {
 			try {
@@ -1254,15 +1327,18 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 
 			} catch (Exception e) {
 				remainingFailedFiles.add(blobName);
+				if (firstFailure == null) {
+					firstFailure = e;
+				}
 				classLogger.error("Retry failed for file: {}", blobName, e);
 			}
 		}
 
 		if (!remainingFailedFiles.isEmpty()) {
-			classLogger.error("Some files still failed to delete after retries: {}", remainingFailedFiles);
-		} else {
-			classLogger.info("All files deleted successfully after retries.");
+			throw new IOException("Could not delete " + remainingFailedFiles.size() + " files from storage: "
+					+ String.join(", ", remainingFailedFiles), firstFailure);
 		}
+		classLogger.info("All files deleted successfully after retries.");
 	}
 
 	/**
@@ -1300,6 +1376,17 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 		return detailsList;
 	}
 
+	/**
+	 * Splits a storage path into the container and the path inside it. With a
+	 * credential for one container, that container is always the first value and
+	 * the whole path is the second.
+	 *
+	 * @param storagePath the path, with or without a leading slash. It may be empty
+	 *                    only when the credential is for one container
+	 * @return the container name and the path inside the container, which is empty
+	 *         when the path names the container itself
+	 * @throws IllegalArgumentException when the path does not name a container
+	 */
 	private String[] extractContainerAndPath(String storagePath) {
 		if (storagePath == null || storagePath.trim().isEmpty()) {
 			if (isContainerScoped()) {

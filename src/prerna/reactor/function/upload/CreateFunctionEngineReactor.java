@@ -29,6 +29,8 @@ package prerna.reactor.function.upload;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -65,6 +67,13 @@ import prerna.util.UploadUtilities;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 
+/**
+ * Creates a function engine from the name, the type and the settings the caller
+ * gives, and makes the caller its owner. The files named in filePath are moved
+ * from the insight into the engine, for the type LOCAL_PYTHON only. When a step
+ * fails, what was made of the engine is deleted, the files stay in the insight,
+ * and the error comes back as the result.
+ */
 public class CreateFunctionEngineReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CreateFunctionEngineReactor.class);
@@ -79,7 +88,7 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		User user = requireUser();
 
-		// throw error is user doesn't have rights to publish new databases
+		// throw error if the user doesn't have rights to publish new engines
 		if (AbstractSecurityUtils.adminSetPublisher() && !SecurityQueryUtils.userIsPublisher(this.insight.getUser())) {
 			throwUserNotPublisherError();
 		}
@@ -115,24 +124,27 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 		try {
 			functionType = FunctionTypeEnum.getEnumFromName(functionTypeStr);
 		} catch (Exception e) {
-			throw new IllegalArgumentException("Invalid function type " + functionTypeStr);
+			throw new IllegalArgumentException("Invalid function type " + functionTypeStr, e);
 		}
 
 		String functionId = UUID.randomUUID().toString();
 		File tempSmss = null;
 		File smssFile = null;
-		File specificEngineAssetsFolder = null;
+		File specificEngineFolder = null;
+		List<File> copiedFiles = new ArrayList<>();
 		IFunctionEngine function = null;
 		try {
 			// validate engine
 			UploadUtilities.validateEngine(IEngine.CATALOG_TYPE.FUNCTION, user, functionName, functionId);
-			specificEngineAssetsFolder = UploadUtilities
+			specificEngineFolder = UploadUtilities.generateSpecificEngineFolder(IEngine.CATALOG_TYPE.FUNCTION,
+					functionId, functionName);
+			File specificEngineAssetsFolder = UploadUtilities
 					.generateSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.FUNCTION, functionId, functionName);
 
-			// Only a LOCAL_PYTHON function takes the uploaded files, moved from the
+			// Only a LOCAL_PYTHON function takes the uploaded files, copied from the
 			// insight folder into the engine's assets folder
 			if (functionType == FunctionTypeEnum.LOCAL_PYTHON) {
-				moveFilesToEngineFolder(specificEngineAssetsFolder);
+				copyFilesToEngineFolder(specificEngineAssetsFolder, copiedFiles);
 			}
 
 			String functionClass = functionType.getFunctionClass();
@@ -176,11 +188,29 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 					functionId, functionName, Map.of("functionType", functionType.getFunctionName()));
 		} catch (Exception e) {
 			classLogger.error("Unable to create function engine '{}' ({})", functionName, functionId, e);
-			// Closes the engine and deletes its smss files, its assets folder, its
-			// DIHelper entries and its stored secrets; the error comes back as the
-			// result instead of being thrown
-			UploadUtilities.cleanUpCreateNewError(function, functionId, tempSmss, smssFile, specificEngineAssetsFolder);
-			return new NounMetadata(e.getMessage(), PixelDataType.CONST_STRING, PixelOperationType.ERROR);
+			// Closes the engine and deletes its smss files, its folder, its DIHelper
+			// entries and its stored secrets; the error comes back as the result
+			// instead of being thrown
+			UploadUtilities.cleanUpCreateNewError(function, functionId, tempSmss, smssFile, specificEngineFolder);
+			// cleanUpCreateNewError leaves the security database alone, so the
+			// engine's rows there are deleted here
+			if (SecurityEngineUtils.containsEngineId(functionId)) {
+				SecurityEngineUtils.deleteEngine(user, functionId);
+			}
+			// The message of a file error names the file by its path on the server
+			String message = e instanceof IOException ? "Could not create the function engine " + functionName
+					: e.getMessage();
+			return new NounMetadata(message, PixelDataType.CONST_STRING, PixelOperationType.ERROR);
+		}
+
+		// The engine has its own copy, so the files leave the insight
+		for (File file : copiedFiles) {
+			try {
+				FileUtils.forceDelete(file);
+			} catch (IOException e) {
+				classLogger.warn("Failed to delete {} after it was copied to function engine {}",
+						Utility.cleanLogString(file.getPath()), functionId, e);
+			}
 		}
 
 		Map<String, Object> retMap = UploadUtilities.getEngineReturnData(this.insight.getUser(), functionId);
@@ -188,11 +218,17 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 	}
 
 	/**
-	 * 
-	 * @param specificEngineFolder
-	 * @throws IOException
+	 * Copies the files that the caller names from the insight into the assets
+	 * folder of the new engine.
+	 *
+	 * @param assetsFolder the assets folder of the engine
+	 * @param copiedFiles  the files in the insight that were copied, which this
+	 *                     method adds to
+	 * @throws IOException              when a file cannot be copied
+	 * @throws IllegalArgumentException when a file does not exist, or two of them
+	 *                                  have the same name
 	 */
-	private void moveFilesToEngineFolder(File specificEngineFolder) throws IOException {
+	private void copyFilesToEngineFolder(File assetsFolder, List<File> copiedFiles) throws IOException {
 		String insightFolder = this.insight.getInsightFolder();
 
 		// see if added as key
@@ -200,10 +236,17 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 		if (grs != null && !grs.isEmpty()) {
 			int size = grs.size();
 			for (int i = 0; i < size; i++) {
-				File file = new File(insightFolder + File.separator + grs.get(i).toString());
-				if (file.exists()) {
-					FileUtils.moveFileToDirectory(file, specificEngineFolder, false);
+				String filePath = grs.get(i).toString();
+				File file = Utility.fileInFolder(insightFolder, filePath);
+				if (!file.isFile()) {
+					throw new IllegalArgumentException("File not found: " + filePath);
 				}
+				File copy = new File(assetsFolder, file.getName());
+				if (copy.exists()) {
+					throw new IllegalArgumentException("Two files have the name " + file.getName());
+				}
+				FileUtils.copyFile(file, copy);
+				copiedFiles.add(file);
 			}
 		}
 	}
@@ -222,7 +265,7 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 						credentials, connection settings, or provider-specific options.
 						""").key(ReactorKeysEnum.FILE_PATH, """
 						Optional path to a file in the current insight folder. For LOCAL_PYTHON engines, each supplied
-						file is moved into the new engine assets folder.
+						file is moved into the new engine assets folder once the engine is created.
 						""");
 	}
 }

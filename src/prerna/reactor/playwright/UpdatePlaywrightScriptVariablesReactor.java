@@ -28,17 +28,11 @@
 package prerna.reactor.playwright;
 
 import java.io.File;
-import java.io.FileReader;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-
-import org.json.JSONArray;
-import org.json.JSONObject;
-import org.json.JSONTokener;
 
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.reactor.AbstractReactor;
@@ -47,7 +41,13 @@ import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.ValueUtils;
 
+/**
+ * Writes a copy of a recording of a project in which the steps with the given
+ * labels type new values, and returns the name of the copy. The user must be
+ * able to edit the project.
+ */
 public class UpdatePlaywrightScriptVariablesReactor extends AbstractReactor {
 
 	private final static String SCRIPT_KEY = "Script";
@@ -67,7 +67,7 @@ public class UpdatePlaywrightScriptVariablesReactor extends AbstractReactor {
 		String fileName = this.keyValue.get(SCRIPT_KEY);
 		String outputFileName = this.keyValue.get(OUTPUT_SCRIPT_KEY);
 		// Get the variables map from the noun store
-		Map<String, String> variablesToUpdate = getVariablesMap();
+		Map<String, Object> variablesToUpdate = getVariablesMap();
 		String projectId = this.keyValue.get(ReactorKeysEnum.PROJECT.getKey());
 		if (projectId == null || (projectId = projectId.trim()).isEmpty()) {
 			throw new IllegalArgumentException("Must input a project id");
@@ -96,9 +96,8 @@ public class UpdatePlaywrightScriptVariablesReactor extends AbstractReactor {
 			outputFileName += ".json";
 		}
 
-		Path recordingsDir = PlaywrightUtility.initRecordingsDir(projectId);
-		Path inputPath = recordingsDir.resolve(fileName);
-		Path outputPath = recordingsDir.resolve(outputFileName);
+		Path inputPath = PlaywrightUtility.resolveRecordingPath(projectId, fileName);
+		Path outputPath = PlaywrightUtility.resolveRecordingPath(projectId, outputFileName);
 
 		File inputFile = inputPath.toFile();
 
@@ -106,61 +105,62 @@ public class UpdatePlaywrightScriptVariablesReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Script file not found: " + fileName + " in recordings folder");
 		}
 
-		try (FileReader reader = new FileReader(inputFile)) {
-			JSONTokener tokener = new JSONTokener(reader);
-			JSONObject jsonObject = new JSONObject(tokener);
+		StepsEnvelope recording = PlaywrightUtility.loadStepsFromFile(projectId, fileName);
+		if (recording == null) {
+			throw new IllegalArgumentException("Script file is empty: " + fileName);
+		}
 
-			if (jsonObject.has("steps")) {
-				JSONArray steps = jsonObject.getJSONArray("steps");
-
-				for (int i = 0; i < steps.length(); i++) {
-					JSONObject step = steps.getJSONObject(i);
-
-					if (step.has("type")) {
-						String type = step.getString("type");
-
-						// Only process TYPE or VARIABLE steps
-						if ("TYPE".equals(type) || "VARIABLE".equals(type)) {
-							String label = step.optString("label", null);
-
-							if (label != null && !label.trim().isEmpty() && variablesToUpdate.containsKey(label)) {
-
-								String newValue = variablesToUpdate.get(label);
-								step.put("text", newValue);
-							}
-						}
-					}
+		// the steps are kept by tab, and in a tab by page
+		if (recording.steps() != null) {
+			for (List<List<PlaywrightStep>> pages : recording.steps().values()) {
+				for (List<PlaywrightStep> page : pages) {
+					page.replaceAll(step -> withNewText(step, variablesToUpdate));
 				}
 			}
-
-			// Write the updated JSON to the output file
-			try (FileWriter writer = new FileWriter(outputPath.toFile())) {
-				writer.write(jsonObject.toString(2));
-			}
-
-		} catch (IOException e) {
-			throw new IllegalArgumentException("Error reading/writing script file: " + e.getMessage(), e);
-		} catch (Exception e) {
-			throw new IllegalArgumentException("Error parsing JSON from script file: " + fileName, e);
 		}
+
+		// Write the updated recording to the output file
+		try {
+			PlaywrightUtility.writeStepsEnvelope(outputPath.toFile(), recording);
+		} catch (IOException e) {
+			throw new IllegalArgumentException("Error writing script file: " + outputFileName, e);
+		}
+		PlaywrightUtility.pushRecordings(projectId);
 
 		// Return the name of the new JSON file
 		return new NounMetadata(outputFileName, PixelDataType.CONST_STRING);
 	}
 
 	/**
-	 * Get the variables map from the noun store
+	 * Gives a step the new value for its label.
 	 *
-	 * @return Map of variable names to values
+	 * @param step      the step
+	 * @param variables the new values by label
+	 * @return a copy of the step that types the new value, or the step itself when
+	 *         it types nothing or its label has no new value
 	 */
-	private Map<String, String> getVariablesMap() {
+	private static PlaywrightStep withNewText(PlaywrightStep step, Map<String, Object> variables) {
+		if (step.type() != PlaywrightStepType.TYPE || ValueUtils.isBlank(step.label())
+				|| !variables.containsKey(step.label())) {
+			return step;
+		}
+		return new PlaywrightStep(step, ValueUtils.toStringOrNull(variables.get(step.label())));
+	}
+
+	/**
+	 * Returns the new values from the Variables key. Several maps are joined into
+	 * one.
+	 *
+	 * @return the value of each variable by its label, or null when no map is given
+	 */
+	private Map<String, Object> getVariablesMap() {
 		GenRowStruct mapGrs = this.store.getGenRowStruct(VARIABLES_KEY);
-		Map<String, String> output = new HashMap<>();
+		Map<String, Object> output = new HashMap<>();
 		if (mapGrs != null && !mapGrs.isEmpty()) {
 			List<NounMetadata> mapInputs = mapGrs.getNounsOfType(PixelDataType.MAP);
 			if (mapInputs != null && !mapInputs.isEmpty()) {
 				for (int i = 0; i < mapInputs.size(); i++) {
-					output.putAll((Map<? extends String, ? extends String>) mapInputs.get(i).getValue());
+					output.putAll(ValueUtils.toStringKeyMap(mapInputs.get(i).getValue()));
 				}
 				return output;
 			}
@@ -171,7 +171,7 @@ public class UpdatePlaywrightScriptVariablesReactor extends AbstractReactor {
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Update TYPE and VARIABLE elements in a Playwright script JSON file with new values and save as a new file in the recordings folder")
+				"Update TYPE elements in a Playwright script JSON file with new values and save as a new file in the recordings folder")
 				.key(SCRIPT_KEY,
 						"The name of the original JSON file (e.g., 'script-1.json') located in the recordings folder")
 				.key(VARIABLES_KEY,

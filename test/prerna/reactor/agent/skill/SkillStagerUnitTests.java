@@ -35,6 +35,7 @@ import static org.mockito.Mockito.mockStatic;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.List;
@@ -45,6 +46,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -74,6 +76,9 @@ class SkillStagerUnitTests {
 
 	@TempDir
 	Path skillSource;
+
+	@TempDir
+	Path outside;
 
 	@Test
 	void aSkillThePersonCannotViewAndTheAgentWasNotGivenIsLeftOutWithoutBeingLoaded() {
@@ -122,6 +127,46 @@ class SkillStagerUnitTests {
 			// The copy in the folder is the first one's
 			assertTrue(Files.readString(staged(".skill-meta")).contains(SKILL_ID));
 		}
+	}
+
+	@Test
+	void aSkillTheProjectKeepsItselfIsNotReplacedByAnAttachedOne() throws IOException {
+		writeSkill();
+		Files.createDirectories(staged("SKILL.md").getParent());
+		Files.writeString(staged("SKILL.md"), "the project's own skill");
+
+		assertEquals(List.of(new SkillStager.SkillNotLoaded(SKILL_ID, SkillStager.SAME_NAME)),
+				stage(Map.of("skill_id", SKILL_ID)));
+
+		assertEquals("the project's own skill", Files.readString(staged("SKILL.md")));
+		assertFalse(Files.exists(staged(".skill-meta")));
+	}
+
+	@Test
+	void aSkillsFolderThatLeadsOutOfTheWorkingDirectoryGetsNoSkill() throws IOException {
+		writeSkill();
+		Path skillsFolder = workingDir.resolve(SkillStager.STAGED_SKILLS_DIR);
+		Files.createDirectories(skillsFolder.getParent());
+		Files.createSymbolicLink(skillsFolder, outside);
+
+		assertEquals(List.of(new SkillStager.SkillNotLoaded(SKILL_ID, SkillStager.NOT_COPIED)),
+				stage(Map.of("skill_id", SKILL_ID)));
+
+		try (Stream<Path> files = Files.list(outside)) {
+			assertEquals(0, files.count());
+		}
+	}
+
+	@Test
+	void aCopyThatWasInterruptedIsMadeAgain() throws IOException {
+		writeSkill();
+		stageMySkill();
+		Files.delete(staged("SKILL.md"));
+		Files.writeString(staged(".skill-meta"), "{\"skill_id\":\"" + SKILL_ID + "\",\"source_fingerprint\":\"\"}");
+
+		stageMySkill();
+
+		assertTrue(Files.exists(staged("SKILL.md")));
 	}
 
 	@Test
@@ -179,6 +224,22 @@ class SkillStagerUnitTests {
 		stageMySkill();
 
 		assertEquals("newer reference", Files.readString(staged("references/older.md")));
+	}
+
+	@Test
+	void aLinkOutOfTheSkillIsNotStagedOrScanned() throws IOException {
+		Path secret = Files.writeString(outside.resolve("secret.md"), "secret");
+		writeSkill();
+		Files.createSymbolicLink(skillSource.resolve("references/link.md"), secret);
+
+		stageMySkill();
+		// a link the agent makes in its own copy
+		Files.createSymbolicLink(staged("references/later.md"), secret);
+
+		assertFalse(Files.exists(staged("references/link.md"), LinkOption.NOFOLLOW_LINKS));
+		List<SkillScanner.DiscoveredSkill> found = SkillScanner.scan(workingDir.toString(), true, true);
+		assertEquals(1, found.size());
+		assertTrue(found.get(0).getFiles().stream().noneMatch(file -> file.getContent().contains("secret")));
 	}
 
 	@Test
@@ -348,6 +409,15 @@ class SkillStagerUnitTests {
 	 * out.
 	 */
 	private void stageMySkill(Map<String, String> skillRef) {
+		assertEquals(List.of(), stage(skillRef));
+	}
+
+	/**
+	 * Stages the skill for a person who can view it.
+	 *
+	 * @return the skills that were left out
+	 */
+	private List<SkillStager.SkillNotLoaded> stage(Map<String, String> skillRef) {
 		User person = mock(User.class);
 		try (MockedStatic<SecurityProjectUtils> security = mockStatic(SecurityProjectUtils.class);
 				MockedStatic<SkillProjects> skills = mockStatic(SkillProjects.class)) {
@@ -355,10 +425,7 @@ class SkillStagerUnitTests {
 			skills.when(() -> SkillProjects.resolve(SKILL_ID))
 					.thenReturn(new SkillProjects.SkillInfo(SKILL_ID, SLUG, SLUG, null, SLUG, skillSource, true));
 
-			List<SkillStager.SkillNotLoaded> notLoaded = SkillStager.stage(workingDir.toString(), List.of(skillRef),
-					person);
-
-			assertEquals(List.of(), notLoaded);
+			return SkillStager.stage(workingDir.toString(), List.of(skillRef), person);
 		}
 	}
 

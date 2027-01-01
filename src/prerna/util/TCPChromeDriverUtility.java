@@ -120,12 +120,14 @@ public class TCPChromeDriverUtility {
 
 	public static String captureImagePersistent(Object driverObj, String feUrl, String url, String imagePath,
 			String sessionId, int waitTime) {
+		ChromeDriverUtility.requireWebAddress(url);
 		// need to go to the base url first
 		// so that the cookie is applied at root level
 		driver.manage().timeouts().implicitlyWait(Duration.ofSeconds(30));
 
 		if (TCPChromeDriverUtility.contextPath != null) {
-			classLogger.info("##CHROME DRIVER: starting url = {}", url);
+			ChromeDriverUtility.requireWebAddress(feUrl);
+			classLogger.info("##CHROME DRIVER: starting url = {}", Utility.cleanLogString(url));
 
 			classLogger.info("##CHROME DRIVER: context path not null = {}", TCPChromeDriverUtility.contextPath);
 			classLogger.info("##CHROME DRIVER: starting feUrl = {}", feUrl);
@@ -307,12 +309,14 @@ public class TCPChromeDriverUtility {
 
 	public static String captureDataPersistent(Object driverObj, String feUrl, String url, String sessionId,
 			int waitTime) {
+		ChromeDriverUtility.requireWebAddress(url);
 		// need to go to the base url first
 		// so that the cookie is applied at root level
 		// driver.manage().timeouts().implicitlyWait(10,TimeUnit.SECONDS) ;
 
 		if (TCPChromeDriverUtility.contextPath != null) {
-			classLogger.info("##CHROME DRIVER: starting url = {}", url);
+			ChromeDriverUtility.requireWebAddress(feUrl);
+			classLogger.info("##CHROME DRIVER: starting url = {}", Utility.cleanLogString(url));
 
 			classLogger.info("##CHROME DRIVER: context path not null = {}", TCPChromeDriverUtility.contextPath);
 			classLogger.info("##CHROME DRIVER: starting feUrl = {}", feUrl);

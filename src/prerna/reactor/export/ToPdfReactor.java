@@ -38,8 +38,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -97,33 +99,32 @@ import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
+import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
 import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
 
 /**
- * ToPdfReactor - Converts HTML content to PDF format
- * 
- * This reactor provides two independent PDF generation approaches: 1. Modern
- * Playwright-based generation (default) - Better CSS support and performance 2.
- * Legacy IText renderer - Backwards compatibility with existing features
- * 
- * Features: - Mustache template processing for dynamic content - Custom
- * <semoss> tag processing with screenshot generation - PDF post-processing
- * (signatures, page numbers) - Parallel image generation for improved
- * performance
- * 
- * Code Organization: - Utility methods for common operations - HTML content
- * processing section - PDF generation approaches section - Playwright PDF
- * generation methods - Legacy IText PDF generation methods - Common helper
- * methods - Reactor description methods
+ * Converts HTML or markdown to a PDF that the user can download. The HTML can
+ * be a Mustache template, and each {@code <semoss>} tag in it becomes a picture
+ * of the page that its {@code url} names. Page numbers and signature fields are
+ * added to the finished PDF.
+ * <p>
+ * The PDF is made by the IText renderer, or by Chrome through Playwright when
+ * the setting {@link Constants#PLAYWRIGHT_EXPORT} is true.
  */
 public class ToPdfReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(ToPdfReactor.class);
 	private static final String CLASS_NAME = ToPdfReactor.class.getName();
 	private static final Pattern LOCAL_FILE = Pattern.compile("^file:", Pattern.CASE_INSENSITIVE);
+
+	/**
+	 * What the PDF is missing, which the user reads with the answer. Several
+	 * threads add to it.
+	 */
+	private final List<String> warnings = Collections.synchronizedList(new ArrayList<>());
 
 	/**
 	 * Loads what a page refers to for the IText renderer, and leaves out a local
@@ -135,6 +136,11 @@ public class ToPdfReactor extends AbstractReactor {
 		private final String defaultStylesheet = new XhtmlNamespaceHandler().getDefaultStylesheet()
 				.map(StylesheetInfo::getUri).orElse("");
 
+		/**
+		 * Creates the loader for one document.
+		 *
+		 * @param outputDevice the output of the renderer that asks for the addresses
+		 */
 		private InsightUserAgent(ITextOutputDevice outputDevice) {
 			super(outputDevice, ITextRenderer.DEFAULT_DOTS_PER_PIXEL);
 		}
@@ -155,6 +161,13 @@ public class ToPdfReactor extends AbstractReactor {
 			return connection;
 		}
 
+		/**
+		 * Refuses an address that {@link AbstractReactor#exportCanLoad} does not allow.
+		 * The renderer then goes on without what the address names.
+		 *
+		 * @param address the address the page refers to
+		 * @throws FileNotFoundException when the export cannot load the address
+		 */
 		private void requireLoadable(String address) throws FileNotFoundException {
 			if (!exportCanLoad(address)) {
 				throw new FileNotFoundException("The export cannot load this address");
@@ -203,7 +216,7 @@ public class ToPdfReactor extends AbstractReactor {
 		// Get and process HTML content
 		String htmlToParse;
 		try {
-			htmlToParse = getHtmlContent(classLogger, tempPaths);
+			htmlToParse = getHtmlContent(logger);
 
 			// Process Mustache templates if needed
 			if (getBooleanValue(ReactorKeysEnum.MUSTACHE.getKey(), false)) {
@@ -211,27 +224,48 @@ public class ToPdfReactor extends AbstractReactor {
 			}
 		} catch (IOException e) {
 			classLogger.error("Failed to process input HTML content before PDF generation", e);
-			throw new IllegalArgumentException("Failed to process HTML content: " + e.getMessage(), e);
+			throw new IllegalArgumentException(
+					"Could not read the HTML file " + this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey()), e);
 		}
 
 		// Execute appropriate PDF generation approach
-		if (usePlaywright) {
-			return executePlaywrightApproach(htmlToParse, insightFolder, outputFileLocation, tempPaths, waitTime, user);
-		} else {
-			return executeLegacyApproach(htmlToParse, insightFolder, outputFileLocation, tempPaths, waitTime, logger);
+		NounMetadata retNoun;
+		try {
+			if (usePlaywright) {
+				retNoun = executePlaywrightApproach(htmlToParse, insightFolder, outputFileLocation, tempPaths,
+						waitTime);
+			} else {
+				retNoun = executeLegacyApproach(htmlToParse, insightFolder, outputFileLocation, tempPaths, waitTime,
+						logger);
+			}
+		} finally {
+			cleanupTempFiles(tempPaths);
 		}
+		for (String warning : this.warnings) {
+			retNoun.addAdditionalReturn(NounMetadata.getWarningNounMessage(warning));
+		}
+		return retNoun;
 	}
 
 	// ==================== UTILITY METHODS ====================
 
 	/**
-	 * Get boolean value from keyValue map with default fallback
+	 * Reads an input as true or false.
+	 *
+	 * @param key          the key of the input
+	 * @param defaultValue the value when the input is missing or blank
+	 * @return the value of the input, where any text other than true is false
 	 */
 	private boolean getBooleanValue(String key, boolean defaultValue) {
 		String value = this.keyValue.get(key);
 		return (value != null && !value.trim().isEmpty()) ? Boolean.parseBoolean(value.trim()) : defaultValue;
 	}
 
+	/**
+	 * Gets the texts that mark where the signature fields go.
+	 *
+	 * @return the texts, or null when there are none
+	 */
 	private List<String> getLabels() {
 		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.PDF_SIGNATURE_LABEL.getKey());
 		if (grs != null && !grs.isEmpty()) {
@@ -247,9 +281,17 @@ public class ToPdfReactor extends AbstractReactor {
 	// ==================== HTML CONTENT PROCESSING ====================
 
 	/**
-	 * Get HTML content from direct input, file, or markdown
+	 * Gets the HTML to convert: the markdown input as HTML, else the content of the
+	 * file, else the HTML input.
+	 *
+	 * @param logger the log for the steps
+	 * @return the HTML
+	 * @throws IOException              when the file cannot be read
+	 * @throws IllegalArgumentException when both HTML and markdown are given, when
+	 *                                  there is no input at all, or when the file
+	 *                                  does not exist
 	 */
-	private String getHtmlContent(Logger logger, List<Path> tempPaths) throws IOException {
+	private String getHtmlContent(Logger logger) throws IOException {
 		String htmlContent = this.keyValue.get(ReactorKeysEnum.HTML.getKey());
 		String markdownContent = this.keyValue.get(ReactorKeysEnum.MARKDOWN.getKey());
 		String htmlFilePath = this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
@@ -271,17 +313,21 @@ public class ToPdfReactor extends AbstractReactor {
 			Path htmlFile = Paths.get(htmlFileLocation);
 
 			if (!Files.exists(htmlFile) || !Files.isRegularFile(htmlFile)) {
-				throw new IllegalArgumentException("HTML file not found: " + htmlFileLocation);
+				throw new IllegalArgumentException("HTML file not found: " + htmlFilePath);
 			}
 
 			htmlContent = Files.readString(htmlFile, StandardCharsets.UTF_8);
-			logger.info("Loaded HTML from file: {}", htmlFileLocation);
+			logger.info("Loaded HTML from file: {}", Utility.cleanLogString(htmlFilePath));
+		}
+		if (htmlContent == null) {
+			throw new IllegalArgumentException("Must pass html, markdown or the path of an HTML file");
 		}
 		return htmlContent;
 	}
 
 	/**
-	 * Convert markdown content to an HTML string
+	 * Converts markdown, including its tables, to a full HTML document with borders
+	 * around the cells of a table.
 	 */
 	private String convertMarkdownToHtml(String markdown) {
 		List<Extension> extensions = Arrays.asList(TablesExtension.create());
@@ -297,7 +343,12 @@ public class ToPdfReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Process Mustache templates
+	 * Fills in the Mustache template with the variables that were passed in.
+	 *
+	 * @param htmlContent the template
+	 * @return the HTML
+	 * @throws IllegalArgumentException when the template or the variables are not
+	 *                                  valid
 	 */
 	private String processMustacheTemplate(String htmlContent) {
 		Map<String, Object> variables = mustacheVariables();
@@ -312,7 +363,10 @@ public class ToPdfReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Get wait time for image generation
+	 * Gets how long to wait for a page to draw itself before its picture is taken.
+	 *
+	 * @return the time in milliseconds, which is 10 seconds when the input is
+	 *         missing or not a whole number
 	 */
 	private Integer getWaitTime() {
 		String waitTimeStr = this.keyValue.get(ReactorKeysEnum.IMAGE_WAIT_TIME.getKey());
@@ -320,12 +374,19 @@ public class ToPdfReactor extends AbstractReactor {
 			try {
 				return Integer.parseInt(waitTimeStr.trim());
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid wait time: {}, using default", waitTimeStr);
+				classLogger.warn("Invalid wait time: {}, using default", Utility.cleanLogString(waitTimeStr));
 			}
 		}
 		return 10000; // Default 10 seconds
 	}
 
+	/**
+	 * Gets the variables of the Mustache template from their key, or from the first
+	 * map that is passed without a key.
+	 *
+	 * @return the variables by name, or null when there are none
+	 * @throws IllegalArgumentException when the value of the key is not a map
+	 */
 	private Map<String, Object> mustacheVariables() {
 		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.MUSTACHE_VARMAP.getKey());
 		if (grs != null && !grs.isEmpty()) {
@@ -349,7 +410,17 @@ public class ToPdfReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Legacy way to process custom <semoss> tags and convert to images
+	 * Replaces each {@code <semoss>} tag with a picture of its page, taken with the
+	 * Chrome driver in the session of the user, one after the other. The
+	 * {@code url} of a tag is the full address of the page. This is the step for
+	 * the IText renderer.
+	 *
+	 * @param htmlToParse   the HTML
+	 * @param insightFolder the folder to save the pictures in
+	 * @param tempPaths     the temporary files, which the pictures are added to
+	 * @param waitTime      how long to wait for a page, in milliseconds
+	 * @return the parsed HTML with an {@code <img>} in the place of each tag
+	 * @throws IllegalArgumentException when there are tags but no URL input
 	 */
 	private org.jsoup.nodes.Document processSemossTagsLegacy(String htmlToParse, String insightFolder,
 			List<Path> tempPaths, Integer waitTime) {
@@ -364,21 +435,19 @@ public class ToPdfReactor extends AbstractReactor {
 			semossElements.forEach(element -> requireScreenshotAddress(element.attr("url")));
 			String sessionId = ThreadStore.getSessionId();
 
-			// keep list of paths to clean up and delete once the pdf is created
-			// Process all semoss tags
 			int imageNum = 1;
 			for (Element element : semossElements) {
 				String url = element.attr("url");
 
 				// Run headless chrome with semossTagUrl
-				String imagePath = insightFolder + DIR_SEPARATOR + "image" + imageNum + ".png";
+				String imagePath = Utility.fileInFolder(insightFolder, "image" + imageNum + ".png").getPath();
 				while (new File(imagePath).exists()) {
 					imageNum++;
-					imagePath = insightFolder + DIR_SEPARATOR + "image" + imageNum + ".png";
+					imagePath = Utility.fileInFolder(insightFolder, "image" + imageNum + ".png").getPath();
 				}
 				classLogger.info("Generating image for PDF...");
-				this.insight.getChromeDriver().captureImage(feUrl, url, imagePath, sessionId, waitTime);
 				tempPaths.add(Paths.get(imagePath));
+				this.insight.getChromeDriver().captureImage(feUrl, url, imagePath, sessionId, waitTime);
 				classLogger.info("Done generating image for PDF...");
 
 				// Replace semoss tag with img tag
@@ -393,7 +462,17 @@ public class ToPdfReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Process custom <semoss> tags and convert to images (modern approach)
+	 * Replaces each {@code <semoss>} tag with a picture of its page, taken with
+	 * Playwright, several at a time. The {@code url} of a tag is what follows the
+	 * URL input. A tag whose picture fails stays as it is, and the user gets a
+	 * warning.
+	 *
+	 * @param htmlContent   the HTML
+	 * @param insightFolder the folder to save the pictures in
+	 * @param tempPaths     the temporary files, which the pictures are added to
+	 * @param waitTime      how long to wait for a page, in milliseconds
+	 * @return the HTML with an {@code <img>} in the place of each tag
+	 * @throws IllegalArgumentException when there are tags but no URL input
 	 */
 	private String processSemossTags(String htmlContent, String insightFolder, List<Path> tempPaths, Integer waitTime) {
 		Document doc = Jsoup.parse(htmlContent);
@@ -412,17 +491,15 @@ public class ToPdfReactor extends AbstractReactor {
 
 		// Process semoss tags in parallel for better performance
 		List<CompletableFuture<Void>> futures = new ArrayList<>();
-		int[] imageCounter = { 1 };
 
 		for (Element element : semossElements) {
 			String url = element.attr("url");
-			int imageNum = imageCounter[0]++;
+			String imagePath = Utility.fileInFolder(insightFolder, "image_" + UUID.randomUUID() + ".png").getPath();
+			tempPaths.add(Paths.get(imagePath));
 
 			CompletableFuture<Void> future = CompletableFuture.runAsync(() -> {
 				try {
-					String imagePath = generateImagePath(insightFolder, imageNum);
 					captureScreenshot(feUrl + url, imagePath, waitTime);
-					tempPaths.add(Paths.get(imagePath));
 
 					// Replace semoss tag with img tag
 					synchronized (element) {
@@ -432,7 +509,8 @@ public class ToPdfReactor extends AbstractReactor {
 						element.attr("style", "max-width: 100%; height: auto;");
 					}
 				} catch (Exception e) {
-					classLogger.error("Failed to process semoss tag for URL '{}'", url, e);
+					classLogger.error("Failed to process semoss tag for URL '{}'", Utility.cleanLogString(url), e);
+					this.warnings.add("The PDF has no picture of the page " + url);
 				}
 			});
 
@@ -446,29 +524,21 @@ public class ToPdfReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Add signature fields to PDF
-	 */
-	private void addSignatureFields(PDDocument document) throws Exception {
-		List<String> searchLabels = getLabels();
-		if (searchLabels == null || searchLabels.isEmpty()) {
-			return;
-		}
-
-		// Use existing PDFUtility methods
-		@SuppressWarnings("unused")
-		List<pageLocation> pageLocations = PDFUtility.findWordLocation(document, searchLabels);
-
-		// Convert to form objects and add to PDF
-		// Implementation depends on your PDFUtility class
-		// TODO: Implement signature field addition using pageLocations
-	}
-
-	/**
-	 * Add signature fields to PDF (legacy approach)
+	 * Adds a form field at each place where a label text is found, in a PDF that
+	 * IText made. When no label texts were passed in, or no field has a place, the
+	 * PDF stays as it is and the user gets a warning.
+	 *
+	 * @param document          the PDF, which is changed
+	 * @param elementAttributes the attributes of the HTML elements with a
+	 *                          {@code pdfobject} attribute, which describe the
+	 *                          fields
+	 * @throws IOException when the PDF cannot be read or changed
 	 */
 	private void addLegacySignatureFields(PDDocument document, List<Attributes> elementAttributes) throws IOException {
 		List<String> searchLabels = getLabels();
 		if (searchLabels == null || searchLabels.isEmpty()) {
+			this.warnings.add("The PDF has no signature fields, because " + ReactorKeysEnum.PDF_SIGNATURE_LABEL.getKey()
+					+ " was not passed in");
 			return;
 		}
 
@@ -477,11 +547,19 @@ public class ToPdfReactor extends AbstractReactor {
 
 		pageLocationList.addAll(PDFUtility.findWordLocation(document, searchLabels));
 		formObjectList.addAll(PDFUtility.setFormObjectLocation(elementAttributes, pageLocationList));
+		if (formObjectList.isEmpty()) {
+			this.warnings.add("The PDF has no signature fields, because there was no place found for them");
+		}
 		PDFUtility.addPDFObjects(document, formObjectList);
 	}
 
 	/**
-	 * Add page numbers to PDF
+	 * Writes the page number at the bottom of each page of a PDF that Playwright
+	 * made. Numbering starts at the number that was passed in, or at 1, on the
+	 * first page that gets one. After a failure the remaining pages stay without a
+	 * number, and the user gets a warning.
+	 *
+	 * @param document the PDF, which is changed
 	 */
 	private void addPageNumbering(PDDocument document) {
 		boolean ignoreFirstPage = Boolean
@@ -489,15 +567,15 @@ public class ToPdfReactor extends AbstractReactor {
 
 		int startingNumber = 1;
 		String startPageInput = this.keyValue.get(ReactorKeysEnum.PDF_START_PAGE_NUM.getKey());
-		if (startPageInput != null && !startPageInput.trim().isEmpty()) {
+		if (startPageInput != null && !(startPageInput = startPageInput.trim()).isEmpty()) {
 			try {
 				startingNumber = Integer.parseInt(startPageInput);
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid starting page number {}, so numbering starts at 1", startPageInput);
+				classLogger.warn("Invalid starting page number {}, so numbering starts at 1",
+						Utility.cleanLogString(startPageInput));
 			}
 		}
 
-		// Use existing PDFUtility method or implement page numbering
 		try {
 			int pageCount = document.getNumberOfPages();
 			int currentPageNum = startingNumber;
@@ -527,11 +605,17 @@ public class ToPdfReactor extends AbstractReactor {
 			}
 		} catch (IOException e) {
 			classLogger.error("Failed to add page numbers to PDF", e);
+			this.warnings.add("The page numbers could not be added to all pages of the PDF");
 		}
 	}
 
 	/**
-	 * Add page numbers to PDF (legacy approach)
+	 * Writes the page number at the bottom of each page of a PDF that IText made.
+	 * Numbering starts at the number that was passed in, or at 1, on the first page
+	 * that gets one.
+	 *
+	 * @param document the PDF, which is changed
+	 * @throws IOException when a page cannot be changed
 	 */
 	private void addLegacyPageNumbers(PDDocument document) throws IOException {
 		boolean ignoreFirstPage = Boolean
@@ -543,7 +627,8 @@ public class ToPdfReactor extends AbstractReactor {
 			try {
 				startingNumber = Integer.parseInt(startPageInput);
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid starting page number {}, so numbering starts at 1", startPageInput);
+				classLogger.warn("Invalid starting page number {}, so numbering starts at 1",
+						Utility.cleanLogString(startPageInput));
 			}
 		}
 
@@ -551,7 +636,8 @@ public class ToPdfReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Get output file path with proper naming
+	 * Gives the full path to save the PDF at: in the folder that was passed in, or
+	 * directly in the insight folder, with the time in the name.
 	 */
 	@SuppressWarnings("deprecation")
 	private String getOutputFilePath() {
@@ -562,7 +648,12 @@ public class ToPdfReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Capture screenshot using Playwright
+	 * Takes a picture of a whole page in a browser of its own.
+	 *
+	 * @param url        the address of the page
+	 * @param outputPath the full path of the PNG file to write
+	 * @param waitTime   how long to wait after the page has loaded, in
+	 *                   milliseconds, or null for not at all
 	 */
 	private void captureScreenshot(String url, String outputPath, Integer waitTime) {
 		try (Playwright pw = Playwright.create();
@@ -583,59 +674,62 @@ public class ToPdfReactor extends AbstractReactor {
 		}
 	}
 
-	/**
-	 * Generate unique image path
-	 */
-	private String generateImagePath(String insightFolder, int imageNum) {
-		String imagePath = insightFolder + DIR_SEPARATOR + "image" + imageNum + ".png";
-		int counter = imageNum;
-
-		while (Files.exists(Paths.get(imagePath))) {
-			counter++;
-			imagePath = insightFolder + DIR_SEPARATOR + "image" + counter + ".png";
-		}
-
-		return imagePath;
-	}
-
 	// ==================== PDF GENERATION APPROACHES ====================
 
 	/**
-	 * Complete Playwright approach (toPdf2 style) - independent execution path
+	 * Makes the PDF with Playwright.
+	 *
+	 * @param htmlToParse        the HTML
+	 * @param insightFolder      the folder for the temporary files
+	 * @param outputFileLocation the full path to save the PDF at
+	 * @param tempPaths          the temporary files, which the files of this step
+	 *                           are added to
+	 * @param waitTime           how long to wait for the page of a {@code <semoss>}
+	 *                           tag, in milliseconds
+	 * @return the download key
+	 * @throws IllegalStateException when the PDF cannot be made
 	 */
 	private NounMetadata executePlaywrightApproach(String htmlToParse, String insightFolder, String outputFileLocation,
-			List<Path> tempPaths, Integer waitTime, User user) {
+			List<Path> tempPaths, Integer waitTime) {
 
 		try {
 			// Process custom semoss tags
 			htmlToParse = processSemossTags(htmlToParse, insightFolder, tempPaths, waitTime);
 
 			// Generate PDF using Playwright
-			String pdfPath = generatePdfWithPlaywright(htmlToParse, insightFolder);
-			tempPaths.add(Paths.get(pdfPath));
+			String pdfPath = generatePdfWithPlaywright(htmlToParse, insightFolder, tempPaths);
 
 			// Post-process PDF (signatures, page numbers)
 			String finalPdfPath = postProcessPdf(pdfPath, outputFileLocation);
 
 			// Prepare download response
-			return prepareDownloadResponse(finalPdfPath, user);
+			return prepareDownloadResponse(finalPdfPath);
+		} catch (IllegalArgumentException | SemossPixelException e) {
+			// the input is not valid, which the message tells the user
+			throw e;
 		} catch (Exception e) {
 			classLogger.error("Failed to generate PDF using Playwright workflow", e);
-			throw new RuntimeException("Failed to generate PDF: " + e.getMessage(), e);
-		} finally {
-			// Cleanup temp files
-			cleanupTempFiles(tempPaths);
+			throw new IllegalStateException("Failed to generate the PDF", e);
 		}
 	}
 
 	/**
-	 * Generate PDF using Playwright's native PDF generation
+	 * Prints HTML to an A4 PDF with margins of one inch in Chrome.
+	 *
+	 * @param htmlContent   the HTML
+	 * @param insightFolder the folder for the temporary HTML file and the PDF
+	 * @param tempPaths     the temporary files, which the two files are added to
+	 * @return the full path of the PDF, which has a random name
+	 * @throws IOException when the temporary HTML file cannot be written
 	 */
-	private String generatePdfWithPlaywright(String htmlContent, String insightFolder) throws IOException {
+	private String generatePdfWithPlaywright(String htmlContent, String insightFolder, List<Path> tempPaths)
+			throws IOException {
 		String tempHtmlPath = insightFolder + DIR_SEPARATOR + UUID.randomUUID() + ".html";
+		tempPaths.add(Paths.get(tempHtmlPath));
 		Files.writeString(Paths.get(tempHtmlPath), htmlContent, StandardCharsets.UTF_8);
 
 		String pdfPath = insightFolder + DIR_SEPARATOR + UUID.randomUUID() + ".pdf";
+		tempPaths.add(Paths.get(pdfPath));
 
 		try (Playwright pw = Playwright.create();
 				Browser browser = pw.chromium().launch(new BrowserType.LaunchOptions().setHeadless(true));
@@ -669,15 +763,19 @@ public class ToPdfReactor extends AbstractReactor {
 			page.pdf(pdfOptions);
 		}
 
-		// Clean up temp HTML
-		Files.deleteIfExists(Paths.get(tempHtmlPath));
-
 		classLogger.info("PDF generated successfully: {}", pdfPath);
 		return pdfPath;
 	}
 
 	/**
-	 * Post-process PDF for signatures and page numbers
+	 * Saves the PDF that Playwright made under its final name, with page numbers
+	 * when they were asked for. The user gets a warning that the PDF has no
+	 * signature fields when those were asked for.
+	 *
+	 * @param inputPdfPath  the full path of the PDF
+	 * @param outputPdfPath the full path to save the result at
+	 * @return the path of the result
+	 * @throws Exception when the PDF cannot be read or saved
 	 */
 	private String postProcessPdf(String inputPdfPath, String outputPdfPath) throws Exception {
 		boolean addSignatureBlock = Boolean
@@ -685,32 +783,36 @@ public class ToPdfReactor extends AbstractReactor {
 		boolean addPageNumbers = Boolean
 				.parseBoolean(this.keyValue.get(ReactorKeysEnum.PDF_PAGE_NUMBERS.getKey()) + "");
 
-		if (!addSignatureBlock && !addPageNumbers) {
+		if (addSignatureBlock) {
+			// TODO: add the signature fields where PDFUtility.findWordLocation finds the
+			// label texts
+			this.warnings.add("The signature fields were not added to the PDF");
+		}
+
+		if (!addPageNumbers) {
 			// Even if no post-processing, copy to proper filename
 			Files.copy(Paths.get(inputPdfPath), Paths.get(outputPdfPath));
-			classLogger.info("PDF copied to proper filename: {}", outputPdfPath);
+			classLogger.info("PDF copied to proper filename: {}", Utility.cleanLogString(outputPdfPath));
 			return outputPdfPath;
 		}
 
 		try (PDDocument document = Loader.loadPDF(new RandomAccessReadBufferedFile(inputPdfPath))) {
-			if (addSignatureBlock) {
-				addSignatureFields(document);
-			}
-
-			if (addPageNumbers) {
-				addPageNumbering(document);
-			}
+			addPageNumbering(document);
 			document.save(outputPdfPath);
 		}
 
-		classLogger.info("PDF post-processing completed: {}", outputPdfPath);
+		classLogger.info("PDF post-processing completed: {}", Utility.cleanLogString(outputPdfPath));
 		return outputPdfPath;
 	}
 
 	/**
-	 * Prepare download response
+	 * Registers the PDF as an export of the insight and builds the answer with its
+	 * download key.
+	 *
+	 * @param pdfPath the full path of the PDF
+	 * @return the download key
 	 */
-	private NounMetadata prepareDownloadResponse(String pdfPath, User user) {
+	private NounMetadata prepareDownloadResponse(String pdfPath) {
 		String downloadKey = UUID.randomUUID().toString();
 		InsightFile insightFile = new InsightFile();
 		insightFile.setFileKey(downloadKey);
@@ -719,8 +821,7 @@ public class ToPdfReactor extends AbstractReactor {
 
 		this.insight.addExportFile(downloadKey, insightFile);
 
-		// Debug logging similar to original ToPdfReactor
-		classLogger.info("Generated PDF at path: {}", pdfPath);
+		classLogger.info("Generated PDF at path: {}", Utility.cleanLogString(pdfPath));
 
 		NounMetadata retNoun = new NounMetadata(downloadKey, PixelDataType.CONST_STRING,
 				PixelOperationType.FILE_DOWNLOAD);
@@ -730,13 +831,27 @@ public class ToPdfReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Complete Legacy approach (toPdf style) - independent execution path
+	 * Makes the PDF with the IText renderer. When the signature fields or page
+	 * numbers cannot be added, the PDF is kept without them and the user gets a
+	 * warning.
+	 *
+	 * @param htmlToParse        the HTML
+	 * @param insightFolder      the folder for the temporary files, where pictures
+	 *                           given by their name are looked up too
+	 * @param outputFileLocation the full path to save the PDF at
+	 * @param tempPaths          the temporary files, which the files of this step
+	 *                           are added to
+	 * @param waitTime           how long to wait for the page of a {@code <semoss>}
+	 *                           tag, in milliseconds
+	 * @param logger             the progress log of the export
+	 * @return the download key
+	 * @throws IllegalArgumentException when the HTML cannot be converted
 	 */
 	@SuppressWarnings("deprecation")
 	private NounMetadata executeLegacyApproach(String htmlToParse, String insightFolder, String outputFileLocation,
 			List<Path> tempPaths, Integer waitTime, Logger logger) {
 
-		// Process semoss tags using legacy Chrome driver
+		// Process semoss tags using the Chrome driver
 		org.jsoup.nodes.Document doc = processSemossTagsLegacy(htmlToParse, insightFolder, tempPaths, waitTime);
 		Elements allElements = doc.getAllElements();
 
@@ -768,9 +883,9 @@ public class ToPdfReactor extends AbstractReactor {
 		String random = Utility.getRandomString(5);
 		String tempXhtmlPath = insightFolder + DIR_SEPARATOR + random + ".html";
 		File tempXhtml = new File(tempXhtmlPath);
+		tempPaths.add(Paths.get(tempXhtmlPath));
 		try {
 			FileUtils.writeStringToFile(tempXhtml, doc.html(), Charset.forName("UTF-8"));
-			tempPaths.add(Paths.get(tempXhtmlPath));
 		} catch (IOException e1) {
 			classLogger.error("Failed to write the temporary XHTML file {} for PDF conversion", tempXhtmlPath, e1);
 		}
@@ -791,17 +906,24 @@ public class ToPdfReactor extends AbstractReactor {
 			renderer.createPDF(fos);
 			logger.info("Done converting html to PDF...");
 		} catch (Exception ex) {
-			classLogger.error("Failed to convert the html to the pdf {}", outputFileLocation, ex);
-			throw new IllegalArgumentException("Error converting the database metamodel html file to pdf", ex);
+			classLogger.error("Failed to convert the html to the pdf {}", Utility.cleanLogString(outputFileLocation),
+					ex);
+			// the file is empty or not complete
+			tempPaths.add(Paths.get(outputFileLocation));
+			throw new IllegalArgumentException("Error converting the HTML to PDF", ex);
 		}
 
 		boolean addSignatureBlock = Boolean
 				.parseBoolean(this.keyValue.get(ReactorKeysEnum.PDF_SIGNATURE_BLOCK.getKey()) + "");
 		boolean addPageNumbers = Boolean
 				.parseBoolean(this.keyValue.get(ReactorKeysEnum.PDF_PAGE_NUMBERS.getKey()) + "");
-		try (PDDocument document = PDFUtility.createDocument(outputFileLocation)) {
-			if (addSignatureBlock || addPageNumbers) {
-				try {
+		if (addSignatureBlock || addPageNumbers) {
+			// the pdf is read while the new one is saved, so the new one is a file of its
+			// own until the document is closed
+			Path finishedPdf = Paths.get(insightFolder + DIR_SEPARATOR + random + ".pdf");
+			tempPaths.add(finishedPdf);
+			try {
+				try (PDDocument document = PDFUtility.createDocument(outputFileLocation)) {
 					if (addSignatureBlock) {
 						logger.info("Creating signature field...");
 						addLegacySignatureFields(document, elementAttributes);
@@ -813,24 +935,21 @@ public class ToPdfReactor extends AbstractReactor {
 						addLegacyPageNumbers(document);
 						logger.info("Done adding page numbers...");
 					}
-					document.save(outputFileLocation);
-					logger.info("PDF post-processing completed");
-				} catch (IOException e) {
-					classLogger.error("Failed to add the signature fields or page numbers to the pdf {}",
-							outputFileLocation, e);
+					document.save(finishedPdf.toFile());
 				}
+				Files.move(finishedPdf, Paths.get(outputFileLocation), StandardCopyOption.REPLACE_EXISTING);
+				logger.info("PDF post-processing completed");
+			} catch (IOException e) {
+				classLogger.error("Failed to add the signature fields or page numbers to the pdf {}",
+						Utility.cleanLogString(outputFileLocation), e);
+				this.warnings.add("The signature fields or page numbers could not be added to the PDF");
 			}
-		} catch (IOException e) {
-			classLogger.error("Failed to open the generated pdf {}", outputFileLocation, e);
 		}
-
-		// Clean up temp files
-		cleanupTempFiles(tempPaths);
 
 		// Store the insight file
 		this.insight.addExportFile(downloadKey, insightFile);
 
-		classLogger.info("Generated PDF at path: {}", outputFileLocation);
+		classLogger.info("Generated PDF at path: {}", Utility.cleanLogString(outputFileLocation));
 		NounMetadata retNoun = new NounMetadata(downloadKey, PixelDataType.CONST_STRING,
 				PixelOperationType.FILE_DOWNLOAD);
 		retNoun.addAdditionalReturn(NounMetadata.getSuccessNounMessage("Successfully generated the pdf file"));
@@ -838,7 +957,8 @@ public class ToPdfReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Cleanup temporary files
+	 * Deletes the temporary files of an export. A file that cannot be deleted is
+	 * logged and left.
 	 */
 	private void cleanupTempFiles(List<Path> tempPaths) {
 		for (Path path : tempPaths) {

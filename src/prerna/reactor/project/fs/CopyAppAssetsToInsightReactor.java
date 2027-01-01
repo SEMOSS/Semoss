@@ -29,7 +29,9 @@ package prerna.reactor.project.fs;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
@@ -50,6 +52,12 @@ import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
+/**
+ * Copies files from a project's assets folder to the top of the insight folder,
+ * replacing files of the same name there. Nothing is copied when one of the
+ * files does not exist or two of them have the same name. A user who can only
+ * view the project can copy from the public folder alone.
+ */
 public class CopyAppAssetsToInsightReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CopyAppAssetsToInsightReactor.class);
@@ -73,12 +81,15 @@ public class CopyAppAssetsToInsightReactor extends AbstractReactor {
 					"Project " + projectId + " does not exist or user does not have access to view assets.");
 		}
 		IProject project = Utility.getProject(projectId);
+		if (project == null) {
+			throw new IllegalArgumentException("Could not find or load project = " + projectId);
+		}
 
-		// Retrieve all file paths and contents
+		// Retrieve all file paths
 		List<String> filePaths = getNounAsStringList(this.keysToGet[1]);
 
 		if (filePaths == null || filePaths.isEmpty()) {
-			throw new IllegalArgumentException("Must pass in at least one file name and content to save");
+			throw new IllegalArgumentException("Must pass in at least one file name to copy");
 		}
 
 		String insightFolder = this.insight.getInsightFolder();
@@ -87,7 +98,8 @@ public class CopyAppAssetsToInsightReactor extends AbstractReactor {
 		// Check strict script source settings once
 		boolean strictScriptSource = Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.STRICT_SCRIPT_SOURCE));
 
-		// we will iterate here so that we dont have partial asset changes
+		// check every file first, so that nothing is copied when one is refused
+		Map<String, File> filesByName = new LinkedHashMap<>();
 		for (int i = 0; i < filePaths.size(); i++) {
 			String rawFileName = filePaths.get(i).trim();
 			String fileName = Utility.normalizePath(rawFileName);
@@ -106,30 +118,39 @@ public class CopyAppAssetsToInsightReactor extends AbstractReactor {
 					throw new IllegalArgumentException("User is not allowed to create or save R or Py scripts");
 				}
 			}
-		}
 
-		// iterate each fileName/content pair
-		for (int i = 0; i < filePaths.size(); i++) {
-			String rawFileName = filePaths.get(i).trim();
-			String fileName = Utility.normalizePath(rawFileName);
 			if (fileName == null || fileName.isEmpty()) {
 				continue;
 			}
 			while (fileName.startsWith("/")) {
 				fileName = fileName.substring(1);
 			}
+			File file = Utility.fileInFolder(assetFolder, fileName);
+			if (!file.isFile()) {
+				NounMetadata error = NounMetadata
+						.getErrorNounMessage("Unable to copy file: " + fileName + ". No file exists at this path");
+				SemossPixelException exception = new SemossPixelException(error);
+				exception.setContinueThreadOfExecution(false);
+				throw exception;
+			}
+			// the copies all go in the same folder, which can hold one file of each name
+			File sameName = filesByName.putIfAbsent(file.getName(), file);
+			if (sameName != null && !sameName.equals(file)) {
+				throw new IllegalArgumentException("Two of the files to copy are named " + file.getName()
+						+ ". Files that are copied together need different names");
+			}
+		}
 
-			String filePath = assetFolder + "/" + fileName;
-			File file = new File(filePath);
-
-			String insightFilePath = insightFolder + "/" + file.getName();
-			File insightFile = new File(insightFilePath);
+		// copy each file under its own name, without the folders it is in
+		for (File file : filesByName.values()) {
+			File insightFile = Utility.fileInFolder(insightFolder, file.getName());
 
 			try {
 				FileUtils.copyFile(file, insightFile);
 			} catch (IOException e) {
-				classLogger.error("Error copying asset file {} to the insight folder", fileName, e);
-				NounMetadata error = NounMetadata.getErrorNounMessage("Unable to copy file: " + fileName);
+				classLogger.error("Error copying asset file {} to the insight folder",
+						Utility.cleanLogString(file.getPath()), e);
+				NounMetadata error = NounMetadata.getErrorNounMessage("Unable to copy file: " + file.getName());
 				SemossPixelException exception = new SemossPixelException(error);
 				exception.setContinueThreadOfExecution(false);
 				throw exception;

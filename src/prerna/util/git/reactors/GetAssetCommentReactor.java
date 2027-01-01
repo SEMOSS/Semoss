@@ -64,7 +64,7 @@ public class GetAssetCommentReactor extends AbstractReactor {
 		organizeKeys();
 
 		String space = this.keyValue.get(this.keysToGet[1]);
-		if (space == null || space.trim().isEmpty() || space.equals(AssetUtility.INSIGHT_SPACE_KEY)) {
+		if (!AssetUtility.isProject(space) && !AssetUtility.USER_SPACE_KEY.equalsIgnoreCase(space)) {
 			// if we are in the insight space
 			// it must be a saved insight
 			if (!this.insight.isSavedInsight()) {
@@ -73,13 +73,18 @@ public class GetAssetCommentReactor extends AbstractReactor {
 			}
 		}
 		String assetFolder = AssetUtility.getRootFolderPath(this.insight, space, false);
-		String relativePath = AssetUtility.getAssetRelativePath(this.insight, space);
+		String filePath = this.keyValue.get(this.keysToGet[0]);
+		// refuses a path that leads out of the space
+		String path = Utility.fileInFolder(assetFolder, filePath).getPath().replace("\\", "/");
 
-		// specify a file
-		String filePath = relativePath + "/" + Utility.normalizePath(this.keyValue.get(this.keysToGet[0]));
-
-		// get comments
-		List<Map<String, Object>> comments = GitRepoUtils.getCommits(assetFolder, filePath);
+		// git names a file by its path in the repository
+		String repository = AssetUtility.getRepositoryFolder(assetFolder, space);
+		if (!path.startsWith(repository + "/")) {
+			throw new IllegalArgumentException(
+					"There are no comments for " + filePath + " because it is not in the version folder of the space");
+		}
+		List<Map<String, Object>> comments = GitRepoUtils.getCommits(repository,
+				path.substring(repository.length() + 1));
 		return new NounMetadata(comments, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 	}
 

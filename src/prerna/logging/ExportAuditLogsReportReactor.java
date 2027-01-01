@@ -164,12 +164,7 @@ public class ExportAuditLogsReportReactor extends AbstractReactor {
 		String exportExtension = pdfFormat ? ".pdf" : ".csv";
 		String exportName = Utility.normalizePath("AuditLogReport_" + dateFormatted) + exportExtension;
 
-		String insightFolder = this.insight.getInsightFolder();
-		File f = new File(insightFolder);
-		if (!f.exists()) {
-			f.mkdirs();
-		}
-		String fileLocation = insightFolder + DIR_SEPARATOR + exportName;
+		String fileLocation = getExportFile(exportName).getPath();
 		insightFile.setDeleteOnInsightClose(true);
 		insightFile.setFilePath(fileLocation);
 
