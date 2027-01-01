@@ -57,6 +57,7 @@ import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
+import prerna.util.git.GitRepoGuard;
 
 /**
  * This reactor returns paginated commit details from a project's git
@@ -129,7 +130,7 @@ public class ProjectCommitDetailsReactor extends AbstractReactor {
 			return new NounMetadata(commits, PixelDataType.MAP, PixelOperationType.PROJECT_INFO);
 		}
 
-		try (Git thisGit = Git.open(new File(versionFolder))) {
+		try (Git thisGit = GitRepoGuard.open(new File(versionFolder))) {
 			if (thisGit.getRepository().resolve("HEAD") == null) {
 				classLogger.info("Git repository has no commits for project {}", projectId);
 				return new NounMetadata(commits, PixelDataType.MAP, PixelOperationType.PROJECT_INFO);

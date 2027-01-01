@@ -35,6 +35,8 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -66,12 +68,14 @@ import org.eclipse.jgit.errors.IncorrectObjectTypeException;
 import org.eclipse.jgit.errors.LargeObjectException;
 import org.eclipse.jgit.errors.MissingObjectException;
 import org.eclipse.jgit.errors.NoWorkTreeException;
+import org.eclipse.jgit.lib.BranchConfig;
 import org.eclipse.jgit.lib.FileMode;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.ObjectLoader;
 import org.eclipse.jgit.lib.ObjectReader;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.lib.StoredConfig;
+import org.eclipse.jgit.lib.SubmoduleConfig.FetchRecurseSubmodulesMode;
 import org.eclipse.jgit.revwalk.RevCommit;
 import org.eclipse.jgit.revwalk.RevTree;
 import org.eclipse.jgit.revwalk.RevWalk;
@@ -119,7 +123,8 @@ public class GitRepoUtils {
 	 */
 	public static void addRemote(String localRepository, String username, String repoName) {
 		StoredConfig config;
-		try (Git thisGit = Git.open(new File(localRepository)); Repository thisRepo = thisGit.getRepository()) {
+		try (Git thisGit = GitRepoGuard.open(new File(localRepository));
+				Repository thisRepo = thisGit.getRepository()) {
 			config = thisRepo.getConfig();
 			config.setString("remote", repoName, "url", "https://github.com/" + username + "/" + repoName);
 			config.setString("remote", repoName, "fetch", "+refs/heads/*:refs/remotes/" + repoName + "/*");
@@ -150,7 +155,7 @@ public class GitRepoUtils {
 	public static PullResult pullFromRemote(String localRepository, String remoteName, String remoteUrl,
 			CredentialsProvider cp) throws IOException, GitAPIException {
 		File dir = new File(Utility.normalizePath(localRepository));
-		try (Git thisGit = Git.open(dir); Repository thisRepo = thisGit.getRepository()) {
+		try (Git thisGit = GitRepoGuard.open(dir); Repository thisRepo = thisGit.getRepository()) {
 			StoredConfig config = thisRepo.getConfig();
 			config.setString("remote", remoteName, "url", remoteUrl);
 			config.setString("remote", remoteName, "fetch", "+refs/heads/*:refs/remotes/" + remoteName + "/*");
@@ -159,7 +164,9 @@ public class GitRepoUtils {
 			config.save();
 
 			String branch = thisRepo.getBranch();
-			PullCommand pc = thisGit.pull().setRemote(remoteName);
+			PullCommand pc = thisGit.pull().setRemote(remoteName)
+					.setTransportConfigCallback(GitRepoGuard::requireNetworkAddress)
+					.setRecurseSubmodules(FetchRecurseSubmodulesMode.NO);
 			if (cp != null) {
 				pc.setCredentialsProvider(cp);
 			}
@@ -188,7 +195,7 @@ public class GitRepoUtils {
 	public static Iterable<PushResult> pushToRemote(String localRepository, String remoteName, String remoteUrl,
 			CredentialsProvider cp) throws IOException, GitAPIException {
 		File dir = new File(Utility.normalizePath(localRepository));
-		try (Git thisGit = Git.open(dir); Repository thisRepo = thisGit.getRepository()) {
+		try (Git thisGit = GitRepoGuard.open(dir); Repository thisRepo = thisGit.getRepository()) {
 			StoredConfig config = thisRepo.getConfig();
 			config.setString("remote", remoteName, "url", remoteUrl);
 			config.setString("remote", remoteName, "fetch", "+refs/heads/*:refs/remotes/" + remoteName + "/*");
@@ -197,7 +204,8 @@ public class GitRepoUtils {
 			config.save();
 
 			String branch = thisRepo.getBranch();
-			PushCommand pc = thisGit.push().setRemote(remoteName);
+			PushCommand pc = thisGit.push().setRemote(remoteName)
+					.setTransportConfigCallback(GitRepoGuard::requireNetworkAddress);
 			if (cp != null) {
 				pc.setCredentialsProvider(cp);
 			}
@@ -236,7 +244,7 @@ public class GitRepoUtils {
 	public static String resetToRemote(String localRepository, String remoteName, String remoteUrl, String branch,
 			CredentialsProvider cp) throws IOException, GitAPIException {
 		File dir = new File(Utility.normalizePath(localRepository));
-		try (Git thisGit = Git.open(dir); Repository thisRepo = thisGit.getRepository()) {
+		try (Git thisGit = GitRepoGuard.open(dir); Repository thisRepo = thisGit.getRepository()) {
 			StoredConfig config = thisRepo.getConfig();
 			config.setString("remote", remoteName, "url", remoteUrl);
 			config.setString("remote", remoteName, "fetch", "+refs/heads/*:refs/remotes/" + remoteName + "/*");
@@ -246,7 +254,9 @@ public class GitRepoUtils {
 
 			String targetBranch = (branch == null || branch.isEmpty()) ? thisRepo.getBranch() : branch;
 
-			FetchCommand fetch = thisGit.fetch().setRemote(remoteName);
+			FetchCommand fetch = thisGit.fetch().setRemote(remoteName)
+					.setTransportConfigCallback(GitRepoGuard::requireNetworkAddress)
+					.setRecurseSubmodules(FetchRecurseSubmodulesMode.NO);
 			if (cp != null) {
 				fetch.setCredentialsProvider(cp);
 			}
@@ -311,7 +321,8 @@ public class GitRepoUtils {
 		// symbolic links first. With core.symlinks=false a checkout writes such an
 		// entry as a plain file
 		try (Git cloned = Git.cloneRepository().setURI(remoteUrl).setDirectory(targetDir).setBranch(branch)
-				.setCloneAllBranches(false).setDepth(1).setNoCheckout(true).setCredentialsProvider(cp).call()) {
+				.setCloneAllBranches(false).setDepth(1).setNoCheckout(true).setCredentialsProvider(cp)
+				.setTransportConfigCallback(GitRepoGuard::requireNetworkAddress).call()) {
 			Repository repo = cloned.getRepository();
 
 			StoredConfig config = repo.getConfig();
@@ -370,7 +381,7 @@ public class GitRepoUtils {
 	 * @throws IOException if the local repository cannot be opened
 	 */
 	public static String getCurrentBranch(String localRepository) throws IOException {
-		try (Git thisGit = Git.open(new File(Utility.normalizePath(localRepository)));
+		try (Git thisGit = GitRepoGuard.open(new File(Utility.normalizePath(localRepository)));
 				Repository thisRepo = thisGit.getRepository()) {
 			return thisRepo.getBranch();
 		}
@@ -390,7 +401,8 @@ public class GitRepoUtils {
 	 */
 	public static List<Map<String, String>> listConfigRemotes(String localRepositoryDir) {
 		List<Map<String, String>> returnList = new ArrayList<>();
-		try (Git thisGit = Git.open(new File(localRepositoryDir)); Repository thisRepo = thisGit.getRepository()) {
+		try (Git thisGit = GitRepoGuard.open(new File(localRepositoryDir));
+				Repository thisRepo = thisGit.getRepository()) {
 			String[] remNames = thisRepo.getRemoteNames().toArray(new String[] {});
 			for (int remIndex = 0; remIndex < remNames.length; remIndex++) {
 				String remName = remNames[remIndex] + "";
@@ -423,12 +435,19 @@ public class GitRepoUtils {
 	 *
 	 * @param localRepositoryName path to the local git working directory
 	 * @param remoteName          name of the remote whose URL is requested (matched
-	 *                            case-insensitively)
+	 *                            case-insensitively); {@code null} for the one the
+	 *                            current branch tracks, or else {@code origin}
 	 * @return the remote URL, or {@code null} if the remote is not configured
 	 */
 	public static String getConfigRemoteURL(String localRepositoryName, String remoteName) {
-		try (Git thisGit = Git.open(new File(Utility.normalizePath(localRepositoryName)));
+		try (Git thisGit = GitRepoGuard.open(new File(Utility.normalizePath(localRepositoryName)));
 				Repository thisRepo = thisGit.getRepository()) {
+			if (remoteName == null) {
+				remoteName = new BranchConfig(thisRepo.getConfig(), thisRepo.getBranch()).getRemote();
+			}
+			if (remoteName == null) {
+				remoteName = "origin";
+			}
 			String[] remNames = thisRepo.getRemoteNames().toArray(new String[] {});
 			for (int remIndex = 0; remIndex < remNames.length; remIndex++) {
 				String remName = remNames[remIndex] + "";
@@ -458,7 +477,7 @@ public class GitRepoUtils {
 	 */
 	public static RevCommit findCommit(String gitFolder, String id) throws Exception {
 		RevCommit comm = null;
-		try (Git thisGit = Git.open(new File(gitFolder))) {
+		try (Git thisGit = GitRepoGuard.open(new File(gitFolder))) {
 			LogCommand lg = thisGit.log().all();
 			Iterator<RevCommit> commits = lg.call().iterator();
 			while (commits.hasNext()) {
@@ -517,7 +536,7 @@ public class GitRepoUtils {
 	public static List<List<Object>> listCommits(String gitFolder, String fileName) {
 		// list of lists
 		List<List<Object>> builder = new ArrayList<>();
-		try (Git thisGit = Git.open(new File(gitFolder))) {
+		try (Git thisGit = GitRepoGuard.open(new File(gitFolder))) {
 			// add header row
 			List<Object> row = new ArrayList<>();
 			row.add("date");
@@ -572,7 +591,7 @@ public class GitRepoUtils {
 	public static List<Map<String, Object>> getCommits(String gitFolder, String fileName) {
 		// list of lists
 		List<Map<String, Object>> commitList = new ArrayList<>();
-		try (Git thisGit = Git.open(new File(gitFolder))) {
+		try (Git thisGit = GitRepoGuard.open(new File(gitFolder))) {
 
 			LogCommand lg = null;
 			if (fileName != null && !fileName.isEmpty()) {
@@ -654,7 +673,7 @@ public class GitRepoUtils {
 					output = buff.toString();
 				}
 			} else {
-				thisGit = Git.open(new File(gitFolder));
+				thisGit = GitRepoGuard.open(new File(gitFolder));
 
 				ObjectId blobId = findFileInCommit(thisGit, commId, fileName, gitFolder);
 
@@ -771,7 +790,7 @@ public class GitRepoUtils {
 					bytes = FileUtils.readFileToByteArray(file);
 				}
 			} else {
-				thisGit = Git.open(new File(gitFolder));
+				thisGit = GitRepoGuard.open(new File(gitFolder));
 
 				ObjectId blobId = findFileInCommit(thisGit, commId, fileName, gitFolder);
 
@@ -829,7 +848,7 @@ public class GitRepoUtils {
 	 *                                  cannot be staged
 	 */
 	public static void addAllFiles(String gitFolder, boolean ignoreTheIgnoreFiles) {
-		try (Git thisGit = Git.open(new File(gitFolder))) {
+		try (Git thisGit = GitRepoGuard.open(new File(gitFolder))) {
 			Status status = thisGit.status().call();
 
 			AddCommand ac = thisGit.add();
@@ -884,7 +903,7 @@ public class GitRepoUtils {
 		if (files == null || files.isEmpty()) {
 			return;
 		}
-		try (Git thisGit = Git.open(new File(Utility.normalizePath(localRepository)))) {
+		try (Git thisGit = GitRepoGuard.open(new File(Utility.normalizePath(localRepository)))) {
 			AddCommand ac = thisGit.add();
 			List<String> normalizedPatterns = new ArrayList<>();
 			for (String file : files) {
@@ -921,7 +940,7 @@ public class GitRepoUtils {
 		if (files == null || files.length == 0) {
 			return;
 		}
-		try (Git thisGit = Git.open(new File(localRepository))) {
+		try (Git thisGit = GitRepoGuard.open(new File(localRepository))) {
 			AddCommand ac = thisGit.add();
 			List<String> normalizedPatterns = new ArrayList<>();
 			for (File f : files) {
@@ -1003,7 +1022,7 @@ public class GitRepoUtils {
 	 * @throws IllegalArgumentException if the repository cannot be opened
 	 */
 	public static void commitAddedFiles(String gitFolder, String message, String author, String email) {
-		try (Git thisGit = Git.open(new File(gitFolder))) {
+		try (Git thisGit = GitRepoGuard.open(new File(gitFolder))) {
 			try {
 				// Check if there are actually staged changes before committing
 				Status status = thisGit.status().call();
@@ -1114,7 +1133,7 @@ public class GitRepoUtils {
 	 */
 	public static void addAllChangesAndCommit(String gitFolder, boolean ignoreTheIgnoreFiles, String message,
 			String author, String email) {
-		try (Git thisGit = Git.open(new File(gitFolder))) {
+		try (Git thisGit = GitRepoGuard.open(new File(gitFolder))) {
 			Status status = thisGit.status().call();
 
 			AddCommand ac = thisGit.add();
@@ -1193,8 +1212,12 @@ public class GitRepoUtils {
 	public static void init(String folder) {
 		try {
 			addGitIgnore(folder);
+			// a link to a folder that is not there would make the repository over there
+			if (Files.isSymbolicLink(Path.of(folder, ".git"))) {
+				throw new IOException("The .git folder is a link");
+			}
 			Git.init().setDirectory(new File(folder)).call();
-			Git.open(new File(folder)).close();
+			GitRepoGuard.open(new File(folder)).close();
 			if (ClusterUtil.IS_CLUSTER) {
 				ClusterUtil.validateFolder(folder);
 			}
@@ -1235,7 +1258,8 @@ public class GitRepoUtils {
 		// @formatter:on
 
 		File f = new File(folder, ".gitignore");
-		if (f.exists()) {
+		// a link counts as the file, also when it leads nowhere
+		if (Files.exists(f.toPath(), LinkOption.NOFOLLOW_LINKS)) {
 			return;
 		}
 		try (FileWriter fw = new FileWriter(f); BufferedWriter bw = new BufferedWriter(fw);) {

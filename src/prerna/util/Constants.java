@@ -32,7 +32,13 @@ package prerna.util;
  */
 public class Constants {
 
-	// error messages
+	/**
+	 * A log message that only says a stack trace follows.
+	 *
+	 * @deprecated do not use this anymore. Write a message that says what failed,
+	 *             and pass the exception last, such as
+	 *             {@code classLogger.error("Failed to open {}", fileName, e)}
+	 */
 	@Deprecated
 	public static final String STACKTRACE = "StackTrace: ";
 	public static final String ERROR_MESSAGE = "errorMessage";
@@ -710,7 +716,7 @@ public class Constants {
 	public static final String R_CONNECTION_JRI = "R_CONNECTION_JRI";
 	public static final String NETTY_R = "NETTY_R";
 
-	// who is the git provider - github, gitlab etc.
+	// the git server whose login the terminal uses besides GitHub: gitlab, or blank
 	public static final String GIT_PROVIDER = "GIT_PROVIDER";
 
 	// disable terminal and user code inputs
@@ -721,7 +727,9 @@ public class Constants {
 	public static final String DISABLE_JAVA_TERMINAL = "DISABLE_JAVA_TERMINAL";
 	public static final String DISABLE_SCRIPT_SOURCE = "DISABLE_SCRIPT_SOURCE";
 	public static final String STRICT_SCRIPT_SOURCE = "STRICT_SCRIPT_SOURCE";
+	// the address clones are limited to, with everything below it
 	public static final String GIT_TRUSTED_REPO = "GIT_TRUSTED_REPO";
+	// the branch a clone starts on when it names none
 	public static final String GIT_DEFAULT_BRANCH = "GIT_DEFAULT_BRANCH";
 
 	// what terminal mode are we using in windows

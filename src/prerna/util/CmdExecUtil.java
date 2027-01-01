@@ -28,12 +28,17 @@
 package prerna.util;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.regex.Pattern;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
+import prerna.auth.utils.SecurityProjectUtils;
+import prerna.util.SymlinkHelper.ProjectFolder;
 import prerna.util.sandbox.ExecResult;
 import prerna.util.sandbox.ISandbox;
 import prerna.util.sandbox.SandboxFactory;
@@ -128,26 +133,6 @@ public class CmdExecUtil {
 		String systemPath = this.chrootFolderPath + chrootRelativePath;
 		systemPath = systemPath.replaceAll("/+", "/");
 		return Utility.normalizePath(systemPath);
-	}
-
-	/**
-	 * Converts a path on the server to the path inside the chroot. A path outside
-	 * of it is given back as it is.
-	 *
-	 * @param systemPath Full system path
-	 * @return Path as it appears inside chroot
-	 */
-	private String systemToChrootPath(String systemPath) {
-		if (this.chrootFolderPath == null || this.chrootFolderPath.isEmpty()) {
-			return systemPath;
-		}
-
-		if (systemPath.startsWith(this.chrootFolderPath)) {
-			String chrootPath = systemPath.substring(this.chrootFolderPath.length());
-			return chrootPath.isEmpty() ? "/" : chrootPath;
-		}
-
-		return systemPath;
 	}
 
 	/**
@@ -412,31 +397,37 @@ public class CmdExecUtil {
 	}
 
 	/**
-	 * Gives the path on the server of the working directory, which lies below the
-	 * chroot folder when there is one.
+	 * Finds the working folder among the server's own files, for the work the
+	 * server does itself on behalf of a typed command. The working folder is a path
+	 * in the user's sandbox, so it counts only when the user may also change that
+	 * folder on the server: it is in the app root of a project the user can edit,
+	 * or in the insight's folder.
 	 *
-	 * @return the path on the server
+	 * @param user          the user who typed the command
+	 * @param insightFolder the folder of the insight the command was typed in
+	 * @return the folder with its links followed, or null when the server leaves
+	 *         the command to the sandbox
 	 */
-	public String getSystemWorkingDir() {
-		return chrootToSystemPath(this.workingDir);
-	}
-
-	/**
-	 * Tells whether the commands run inside a user's chroot.
-	 *
-	 * @return whether there is a chroot folder
-	 */
-	public boolean isChrootEnabled() {
-		return this.chrootFolderPath != null && !this.chrootFolderPath.isEmpty();
-	}
-
-	/**
-	 * Gives the folder on the server that is the root for the commands.
-	 *
-	 * @return the chroot folder of the user, or null when there is none
-	 */
-	public String getChrootPath() {
-		return this.chrootFolderPath;
+	public Path findEditableServerFolder(User user, String insightFolder) {
+		try {
+			Path folder = Path.of(Utility.normalizePath(this.workingDir));
+			ProjectFolder project = ProjectFolder.of(folder, Path.of(Utility.getBaseFolder()));
+			Path root;
+			if (project == null) {
+				root = Path.of(Utility.normalizePath(insightFolder));
+			} else if (SecurityProjectUtils.userCanEditProject(user, project.projectId())) {
+				root = project.appRoot();
+			} else {
+				return null;
+			}
+			// a folder can be a link, so where it leads is what has to be in the root
+			Path realFolder = folder.toRealPath();
+			return realFolder.startsWith(root.toRealPath()) && Files.isDirectory(realFolder) ? realFolder : null;
+		} catch (IOException e) {
+			// a folder only the sandbox has
+			classLogger.debug("The working folder {} is not on the server", Utility.cleanLogString(this.workingDir));
+			return null;
+		}
 	}
 
 }

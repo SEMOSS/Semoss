@@ -68,7 +68,6 @@ This module contains the `TCPServerHandler` class, which processes individual cl
             *   If `operation == "CMD"` and `command == "CLOSE_ALL_LOGOUT<o>"`: Calls `self.stop_request()`.
             *   If `operation == "PYTHON"`: Calls `self.handle_python(command)`.
             *   If `payload["response"]` is `True`: Calls `self.handle_response()` (for responses to Python-initiated callbacks to Java).
-            *   If `operation == "CMD"` (and not a special command): Calls `self.handle_shell()` (experimental shell command execution).
             *   Otherwise, sends an error back indicating an unsupported command.
         *   Handles exceptions by sending an error response back to the client, including the `epoc`.
     *   **`handle_python(self, command: str)`**:
@@ -91,11 +90,6 @@ This module contains the `TCPServerHandler` class, which processes individual cl
         *   Sends the message back to the client, prefixed with size and `epoc`.
     *   **`send_request(self, payload: Dict)`**: (Used by `gaas_server_proxy.py` for callbacks to Java)
         *   Serializes and sends a request payload (initiated by Python) to the Java client.
-    *   **`handle_shell(self)`**: (Experimental)
-        *   Handles basic shell commands like `cd`, `ls`, `cp`, `mv`, `git`, `mvn`, `rm`, `pwd`, `mkdir`.
-        *   Manages current working directories per "mount" (derived from `insightId`).
-        *   Attempts to sandbox `cd` operations within the original mount point.
-        *   Uses `subprocess.Popen` to execute commands.
     *   **Logging**: Includes `logging_setup`, `custom_dev_logger`, `prod_logger` for file-based logging within the `insight_folder`.
     *   **`stop_request(self)`**: Closes the client connection, removes the handler from the server's count, and exits the handling thread.
 

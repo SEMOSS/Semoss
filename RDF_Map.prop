@@ -209,6 +209,15 @@ DISABLE_TERMINAL
 DISABLE_R_TERMINAL
 DISABLE_PY_TERMINAL
 DISABLE_GIT_TERMINAL
+# Git server whose login the terminal uses for git clone, pull and push: gitlab, or blank.
+# GitHub remotes use the user's GitHub login either way
+GIT_PROVIDER
+# Address that projects and GitLab users clone from, with everything below it: with
+# https://gitlab.example.com/team they can clone every project of team and of its subgroups. Blank is any address
+GIT_TRUSTED_REPO
+# Branch those clones start on when none is named. When this is blank, or the repository does not have
+# the branch, they start on the repository's own default
+GIT_DEFAULT_BRANCH
 
 # Library packages a project's custom reactors share with the platform, comma separated,
 # on top of the built-in list. The sandbox block list still applies to them.

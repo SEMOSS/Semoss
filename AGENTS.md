@@ -214,3 +214,20 @@ try {
   no lock.
 - **Writing a new smss.** Each line is `PropertiesTextParser.format(key, value)`, never a key, a tab
   and a value joined by hand.
+
+## A git repository is opened through GitRepoGuard
+
+Everyone who can edit a project can also change its `.git` folder. Server code opens a repository with
+`GitRepoGuard.open` and not with JGit's `Git.open`. It opens the folder's own `.git` folder and nothing
+that folder points to: a link in the `.git` folder, or a setting that names another file such as
+`include.path` or `http.cookieFile`, is an error. The hooks and filters a repository names run where a
+user types git, in that user's sandbox, and not on the server.
+
+A push, pull, fetch or clone on the server also gets `GitRepoGuard.requireNetworkAddress` as its transport
+callback, so the other repository is on the network and not a folder of the server:
+
+```java
+try (Git git = GitRepoGuard.open(new File(versionFolder))) {
+	git.push().setRemote("origin").setTransportConfigCallback(GitRepoGuard::requireNetworkAddress).call();
+}
+```

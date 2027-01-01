@@ -74,7 +74,7 @@ public class GitDestroyer {
 		if (files == null || files.size() == 0) {
 			return;
 		}
-		try (Git thisGit = Git.open(new File(localRepository))) {
+		try (Git thisGit = GitRepoGuard.open(new File(localRepository))) {
 			// if we want to delete the file, setCached needs to be set to false
 			RmCommand rm = thisGit.rm().setCached(!deleteFile);
 			for (String daFile : files) {
