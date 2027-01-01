@@ -62,7 +62,9 @@ import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.auth.utils.SecurityModelMetadataUtils;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 public class CompactRoomMessagesReactor extends AbstractReactor {
 
@@ -83,6 +85,18 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 	private static final int SUMMARY_MIN_TOKENS = 2_000;
 	private static final int SUMMARY_MAX_TOKENS = 12_000;
 	private static final double SUMMARY_MAX_WINDOW_RATIO = 0.05;
+	// a thinking model spends max_tokens on reasoning before it writes the summary
+	static final int SUMMARY_THINKING_HEADROOM = 8_000;
+
+	// returned when the room is in use or changed, so the caller may retry
+	public static final String NEWER_MESSAGE_ERROR = "A newer message is in this room. Compact again from the latest reply.";
+	public static final String ROOM_BUSY_ERROR = "The room is busy. Compact again when the reply finishes.";
+
+	/** Whether a compaction result failed only because the room was in use. */
+	public static boolean isConcurrentWriteFailure(Map<String, Object> result) {
+		Object error = result == null ? null : result.get("error");
+		return NEWER_MESSAGE_ERROR.equals(error) || ROOM_BUSY_ERROR.equals(error);
+	}
 
 	private static final Set<String> VALID_COMPACTION_TYPES = new HashSet<>(Arrays.asList("TOOL_PRUNE", "SUMMARY"));
 
@@ -109,8 +123,6 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Parent Message ID is required");
 		}
 
-		// consider validating the parentMessageId is a leaf node - FE blocks for now
-
 		Set<String> requestedTypes = getCompactionTypes();
 		for (String type : requestedTypes) {
 			if (!VALID_COMPACTION_TYPES.contains(type)) {
@@ -119,19 +131,44 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 			}
 		}
 
-		boolean autoDetect = requestedTypes.isEmpty();
-
 		Room room = RoomUtils.getOrLoadRoom(roomId, this.insight);
 		if (room == null) {
 			throw new IllegalArgumentException("Room not found for id: " + roomId);
 		}
 
+		// the room is locked for the whole compaction; a write sent meanwhile waits, then fails as busy
+		RoomMessageStore.RoomMutationLock lock;
+		try {
+			lock = RoomMessageStore.acquireMutationLock(room);
+		} catch (RuntimeException e) {
+			return failure(ROOM_BUSY_ERROR);
+		}
+		try (lock) {
+			RoomMessageStore.refreshFromLatestProjection(room, userIdAndType);
+			return compactLocked(user, room, parentMessageId, requestedTypes);
+		}
+	}
+
+	private static NounMetadata failure(String error) {
+		Map<String, Object> result = new HashMap<>();
+		result.put("success", false);
+		result.put("error", error);
+		return new NounMetadata(new ArrayList<>(List.of(result)), PixelDataType.VECTOR);
+	}
+
+	private NounMetadata compactLocked(User user, Room room, String parentMessageId, Set<String> requestedTypes) {
+		boolean autoDetect = requestedTypes.isEmpty();
 		List<AbstractMessage> messages = room.getMessages();
 		if (messages == null || messages.isEmpty()) {
 			Map<String, Object> emptyResult = new HashMap<>();
 			emptyResult.put("success", false);
 			emptyResult.put("types", new ArrayList<>());
 			return new NounMetadata(emptyResult, PixelDataType.MAP);
+		}
+
+		// only the last message can be compacted
+		if (!parentMessageId.equals(messages.getLast().getMessageId())) {
+			return failure(NEWER_MESSAGE_ERROR);
 		}
 
 		String modelId = null;
@@ -390,7 +427,9 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 		Room throwawayRoom = RoomUtils.createRoomIfNotExists(null, this.insight, modelEngine, null);
 		InputMessage summarizationMsg = InputMessage.builder(throwawayRoom).withText(summarizationPrompt)
 				.withModelType(modelEngine.getModelType())
-				.withParamMap(new HashMap<>(Map.of(AbstractModelEngine.MAX_TOKENS, summaryTokens))).build();
+				.withParamMap(summaryParams(SecurityModelMetadataUtils.getModelMetadata(modelEngine.getEngineId()),
+						summaryTokens))
+				.build();
 		ResponseMessage summaryResponse = throwawayRoom.ask(summarizationMsg, modelEngine);
 		String summaryText = summaryResponse != null ? summaryResponse.getContent() : null;
 		if (summaryText == null || summaryText.isBlank()) {
@@ -489,6 +528,36 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 		result.put("inputMessage", compactedMessage);
 		result.put("responseMessage", compactedResponse);
 		return result;
+	}
+
+	// a summary needs little reasoning: thinking off when the model allows it, else its lowest effort plus room
+	static Map<String, Object> summaryParams(Map<String, Object> metadata, int summaryTokens) {
+		Map<String, Object> params = new HashMap<>();
+		params.put(AbstractModelEngine.MAX_TOKENS, summaryTokens);
+		Map<String, Object> config = metadata == null ? null
+				: ValueUtils.toStringKeyMap(metadata.get("reasoningConfig"));
+		if (config == null || Boolean.FALSE.equals(metadata.get("reasoning"))) {
+			return params;
+		}
+		if (!Boolean.TRUE.equals(config.get("mandatory"))) {
+			params.put(AbstractModelEngine.THINKING, Boolean.FALSE);
+			return params;
+		}
+		if (config.get("supported_efforts") instanceof List<?> efforts) {
+			for (String effort : List.of("minimal", "low")) {
+				if (efforts.contains(effort)) {
+					params.put(AbstractModelEngine.EFFORT, effort);
+					break;
+				}
+			}
+		}
+		int budget = summaryTokens + SUMMARY_THINKING_HEADROOM;
+		// never above what the model can write
+		if (metadata.get("maxOutputTokens") instanceof Number max && max.intValue() > 0) {
+			budget = Math.min(budget, max.intValue());
+		}
+		params.put(AbstractModelEngine.MAX_TOKENS, budget);
+		return params;
 	}
 
 	// transcript chars / 4 approximates its tokens
