@@ -1,9 +1,10 @@
 """Offline protocol and replay tests against the pinned Interactions schema."""
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
+from threading import Barrier, Lock, Thread
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -128,6 +129,7 @@ def client():
     )
     obj._create_media_info = GoogleGenAiTextClient._create_media_info.__get__(obj)
     obj._interactions_client = obj.google_client
+    obj._interactions_client_lock = Lock()
     return obj
 
 
@@ -576,6 +578,57 @@ def test_invalid_replay_and_wrong_vertex_region_fail_before_inference():
     with pytest.raises(ValueError, match="location"):
         adapter.ask_interactions(obj, messages())
     obj.google_client.interactions.create.assert_not_called()
+
+
+def test_concurrent_requests_share_the_first_interactions_client(monkeypatch):
+    obj = client()
+    obj._interactions_client = None
+    sdk = Mock()
+    factory = Mock(return_value=SimpleNamespace(genai_client=sdk))
+    monkeypatch.setattr(adapter, "GoogleClient", factory)
+    start = Barrier(4, timeout=5)
+
+    def get_client():
+        start.wait()
+        return adapter._get_interactions_client(obj)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: get_client(), range(4)))
+
+    assert all(result is sdk for result in results)
+    factory.assert_called_once_with(obj.client_config, api_version="v1")
+
+
+def test_replaces_closed_interactions_transport_before_dispatch(monkeypatch):
+    import httpx2
+    from google.genai import Client
+
+    closed = Client(api_key="test-key", http_options={"api_version": "v1"})
+    closed.close()
+    requests = []
+    final = dict(interaction(STEPS[:2], "completed"), id="interaction-test")
+
+    def respond(request):
+        requests.append(request.url.path)
+        return httpx2.Response(200, json=final)
+
+    with httpx2.Client(transport=httpx2.MockTransport(respond)) as transport:
+        fresh = Client(
+            api_key="test-key",
+            http_options={"api_version": "v1", "httpx_client": transport},
+        )
+        factory = Mock(return_value=SimpleNamespace(genai_client=fresh))
+        monkeypatch.setattr(adapter, "GoogleClient", factory)
+        obj = client()
+        obj._interactions_client = closed
+
+        for _ in range(2):
+            result = adapter.ask_interactions(obj, messages(stream=False))
+            assert result.response == "Checking."
+
+        factory.assert_called_once_with(obj.client_config, api_version="v1")
+        assert obj._interactions_client is fresh
+        assert requests == ["/v1/interactions", "/v1/interactions"]
 
 
 @pytest.mark.parametrize("vertex", [False, True])

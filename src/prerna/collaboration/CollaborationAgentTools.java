@@ -106,6 +106,8 @@ import prerna.reactor.collaboration.WorkSaveRoutinePreferencesReactor;
 import prerna.reactor.collaboration.WorkRemoveFromTwinReactor;
 import prerna.reactor.collaboration.WorkSaveToTwinReactor;
 import prerna.reactor.collaboration.WorkSaveWorkReactor;
+import prerna.reactor.agent.a2ui.RenderUIReactor;
+import prerna.reactor.agent.a2ui.ShowUIReactor;
 import prerna.reactor.collaboration.WorkShowItemReactor;
 import prerna.reactor.collaboration.WorkShowOrgChartReactor;
 import prerna.reactor.collaboration.WorkUpdateStepReactor;
@@ -190,6 +192,8 @@ public final class CollaborationAgentTools {
 		// chat, on request
 		REACTORS.put("ShowItem", WorkShowItemReactor.class);
 		REACTORS.put("ShowOrgChart", WorkShowOrgChartReactor.class);
+		REACTORS.put("ShowUI", ShowUIReactor.class);
+		REACTORS.put("RenderUI", RenderUIReactor.class);
 		REACTORS.put("ListTeams", MicrosoftTeamsListTeamsReactor.class);
 		REACTORS.put("ListChannels", MicrosoftTeamsListChannelsReactor.class);
 		REACTORS.put("ListChannelFiles", MicrosoftTeamsListFilesReactor.class);
@@ -249,7 +253,7 @@ public final class CollaborationAgentTools {
 	private static final Set<String> ZONED_TOOLS = Set.of("ListEvents", "GetEvent", "CreateEvent", "UpdateEvent");
 
 	// These tools display or change the owner's current chat.
-	private static final Set<String> CHAT_TOOLS = Set.of("TagTopic", "ShowItem", "ShowOrgChart");
+	private static final Set<String> CHAT_TOOLS = Set.of("TagTopic", "ShowItem", "ShowOrgChart", "ShowUI", "RenderUI");
 
 	// the email editor is open in the owner's chat; a routine has none, its
 	// delivery step sends the result
