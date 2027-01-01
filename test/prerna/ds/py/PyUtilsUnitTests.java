@@ -30,6 +30,8 @@ package prerna.ds.py;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.File;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.*;
 
 import org.junit.jupiter.api.Nested;
@@ -79,6 +81,24 @@ class PyUtilsUnitTests {
         void float_returnsStringValue() {
             String result = PyUtils.determineStringType(1.5f);
             assertEquals("1.5", result);
+        }
+
+        @Test
+        void bigDecimal_returnsUnquotedNumber() {
+            assertEquals("0.5", PyUtils.determineStringType(new BigDecimal("0.5")));
+        }
+
+        @Test
+        void bigInteger_returnsUnquotedNumber() {
+            assertEquals("123456789012345678901",
+                    PyUtils.determineStringType(new BigInteger("123456789012345678901")));
+        }
+
+        @Test
+        void bigDecimalInsideAListAndAMap_returnsUnquotedNumber() {
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("ratios", List.of(new BigDecimal("0.5"), 2));
+            assertEquals("{\"ratios\": [0.5, 2]}", PyUtils.determineStringType(map));
         }
 
         @Test

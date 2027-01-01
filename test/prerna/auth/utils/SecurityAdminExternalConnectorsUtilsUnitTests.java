@@ -48,6 +48,10 @@ import prerna.query.querystruct.SelectQueryStruct;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.util.JdbcTestDatabase;
 
+/**
+ * External connectors an admin adds: who may add them, what is checked, and
+ * what is stored.
+ */
 class SecurityAdminExternalConnectorsUtilsUnitTests {
 
 	@Test

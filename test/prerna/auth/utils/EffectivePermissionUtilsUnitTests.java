@@ -32,22 +32,21 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static prerna.auth.utils.UnitTestPermissionResults.list;
+import static prerna.auth.utils.UnitTestPermissionResults.map;
+import static prerna.auth.utils.UnitTestPermissionResults.rowFor;
+import static prerna.auth.utils.UnitTestUsageLimits.sharedTokensADay;
+import static prerna.auth.utils.UnitTestUsageLimits.tokensADay;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.access.ModelUsageLimit;
-import prerna.auth.access.ModelUsageLimitRule;
-import prerna.auth.access.ModelUsageLimitRule.Counts;
-import prerna.auth.access.ModelUsageLimitRule.Metric;
-import prerna.auth.access.ModelUsageLimitRule.Window;
 import prerna.auth.access.PermissionBatch;
 import prerna.auth.access.PermissionChange;
 import prerna.auth.access.PermissionGrant;
@@ -55,15 +54,13 @@ import prerna.auth.access.PermissionSubject;
 import prerna.auth.access.PermissionSubject.SubjectCategory;
 import prerna.auth.access.PermissionTargetResource;
 import prerna.engine.api.IEngine;
-import prerna.engine.api.IRDBMSEngine;
-import prerna.util.SystemEngineRegistry;
 
 /**
  * Runs the effective access read against a disposable security database: one
  * row per person, with the most access from being given it directly and from
  * each custom group they are in.
  */
-class EffectivePermissionUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+class EffectivePermissionUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	private static final String CUSTOM = SecurityGroupManagerUtils.CUSTOM_GROUP_TYPE;
 	private static final String NATIVE = AuthProvider.NATIVE.getLabel();
@@ -74,9 +71,6 @@ class EffectivePermissionUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSe
 	private static final String GROUP_ID = "team";
 	private static final String PROVIDER_GROUP_ID = "msgroup";
 
-	private IRDBMSEngine securityDb;
-	private List<String> tables = new ArrayList<>();
-
 	private User admin;
 	private User editor;
 	private AdminSecurityGroupUtils groups;
@@ -84,9 +78,6 @@ class EffectivePermissionUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSe
 
 	@BeforeEach
 	void setup() throws Exception {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		editor = UnitTestSecurityAuthUtils.createUser("editor", false);
 		UnitTestSecurityAuthUtils.createUser("reader", false);
@@ -106,14 +97,8 @@ class EffectivePermissionUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSe
 		UnitTestGroupTables.insertMember(securityDb, GROUP_ID, "memberid", NATIVE);
 	}
 
-	@AfterEach
-	void cleanup() throws Exception {
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
-	}
-
 	@Test
-	void getEffectiveAccess_mergesDirectAndTeamAccessPerPerson() throws Exception {
+	void getEffectivePermissions_mergesDirectAndTeamAccessPerPerson() throws Exception {
 		Map<String, Object> access = EffectivePermissionUtils.getEffectivePermissions(editor, project);
 
 		List<Map<String, Object>> people = list(access.get("people"));
@@ -138,7 +123,7 @@ class EffectivePermissionUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSe
 	}
 
 	@Test
-	void getEffectiveAccess_listsLoginProviderTeamsApart() throws Exception {
+	void getEffectivePermissions_listsLoginProviderTeamsApart() throws Exception {
 		List<Map<String, Object>> unlisted = list(
 				EffectivePermissionUtils.getEffectivePermissions(admin, project).get("unlistedTeams"));
 
@@ -148,7 +133,7 @@ class EffectivePermissionUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSe
 	}
 
 	@Test
-	void getEffectiveAccess_isForEditorsOwnersAndAdmins() throws Exception {
+	void getEffectivePermissions_refusesAReaderAndATargetThatIsATeam() throws Exception {
 		// the reader edits through the team, so a reader outside it is used here
 		User outsider = UnitTestSecurityAuthUtils.createUser("outsider", false);
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(admin, PROJECT_ID, "outsiderid", "READ_ONLY");
@@ -161,7 +146,7 @@ class EffectivePermissionUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSe
 	}
 
 	@Test
-	void getEffectiveAccess_givesAnAdminNothingExtraOutsideAdminMode() throws Exception {
+	void getEffectivePermissions_givesAnAdminNothingExtraOutsideAdminMode() throws Exception {
 		User otherAdmin = UnitTestSecurityAuthUtils.createUser("otheradmin", true);
 
 		assertThrows(IllegalAccessException.class,
@@ -173,7 +158,7 @@ class EffectivePermissionUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSe
 	}
 
 	@Test
-	void getEffectiveAccess_onAModelSaysWhichLimitEachPersonIsBilledTo() throws Exception {
+	void getEffectivePermissions_onAModelSaysWhichLimitEachPersonIsBilledTo() throws Exception {
 		UnitTestSecurityAuthUtils.createEngine(MODEL_ID, "effective model", IEngine.CATALOG_TYPE.MODEL, admin);
 		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(admin, "editorid", MODEL_ID, "EDIT");
 		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(admin, "readerid", MODEL_ID, "READ_ONLY");
@@ -184,13 +169,13 @@ class EffectivePermissionUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSe
 						PermissionChange.change(PermissionSubject.ofUser("readerid", NATIVE),
 								new PermissionGrant("READ_ONLY", null).withUsageLimit(tokensADay(500))),
 						PermissionChange.add(PermissionSubject.ofTeam(GROUP_ID, CUSTOM),
-								new PermissionGrant("READ_ONLY", null).withUsageLimit(sharedTokens(9000))),
+								new PermissionGrant("READ_ONLY", null).withUsageLimit(sharedTokensADay(9000))),
 						PermissionChange.add(PermissionSubject.ofTeam(PROVIDER_GROUP_ID, MICROSOFT),
 								new PermissionGrant("READ_ONLY", null).withUsageLimit(ModelUsageLimit.unlimited())),
 						PermissionChange.change(new PermissionSubject(SubjectCategory.PUBLIC, null, null),
-								new PermissionGrant().withUsageLimit(sharedTokens(100))),
+								new PermissionGrant().withUsageLimit(sharedTokensADay(100))),
 						PermissionChange.change(new PermissionSubject(SubjectCategory.MODEL, null, null),
-								new PermissionGrant().withUsageLimit(sharedTokens(99_999)))))));
+								new PermissionGrant().withUsageLimit(sharedTokensADay(99_999)))))));
 
 		Map<String, Object> access = EffectivePermissionUtils.getEffectivePermissions(editor,
 				PermissionTargetResource.engine(MODEL_ID));
@@ -229,35 +214,11 @@ class EffectivePermissionUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSe
 	}
 
 	@Test
-	void getEffectiveAccess_addsNoUsageLimitsOffAModel() throws Exception {
+	void getEffectivePermissions_addsNoUsageLimitsForAProject() throws Exception {
 		Map<String, Object> access = EffectivePermissionUtils.getEffectivePermissions(editor, project);
 
 		assertFalse(access.containsKey("publicUse"));
 		assertFalse(rowFor(list(access.get("people")), "readerid").containsKey("usage"));
 	}
 
-	private static ModelUsageLimit tokensADay(long amount) {
-		return ModelUsageLimit
-				.of(List.of(new ModelUsageLimitRule(Metric.TOKENS, amount, Window.DAY, Counts.EACH_PERSON)));
-	}
-
-	private static ModelUsageLimit sharedTokens(long amount) {
-		return ModelUsageLimit.of(List.of(new ModelUsageLimitRule(Metric.TOKENS, amount, Window.DAY, Counts.SHARED)));
-	}
-
-	@SuppressWarnings("unchecked")
-	private static Map<String, Object> map(Object value) {
-		return (Map<String, Object>) value;
-	}
-
-	@SuppressWarnings("unchecked")
-	private static List<Map<String, Object>> list(Object value) {
-		return (List<Map<String, Object>>) value;
-	}
-
-	@SuppressWarnings("unchecked")
-	private static Map<String, Object> rowFor(List<Map<String, Object>> rows, String userId) {
-		return rows.stream().filter(row -> userId.equals(((Map<String, Object>) row.get("subject")).get("id")))
-				.findFirst().orElseThrow();
-	}
 }

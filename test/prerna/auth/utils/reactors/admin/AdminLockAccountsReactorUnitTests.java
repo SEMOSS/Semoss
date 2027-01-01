@@ -46,7 +46,10 @@ import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-public class AdminLockAccountsReactorUnitTests {
+/**
+ * An admin locks the accounts nobody has signed in to for a number of days.
+ */
+class AdminLockAccountsReactorUnitTests {
 
 	private AdminLockAccountsReactor reactor;
 	private Insight insight;
@@ -65,13 +68,13 @@ public class AdminLockAccountsReactorUnitTests {
 	}
 
 	@Test
-	void testKeysToGet() {
+	void theOnlyKeyIsTheNumberOfDays() {
 		assertEquals(1, reactor.keysToGet.length);
 		assertEquals("days", reactor.keysToGet[0]);
 	}
 
 	@Test
-	void testNonAdminThrowsException() {
+	void aPersonWhoIsNotAnAdminIsRefused() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -81,7 +84,7 @@ public class AdminLockAccountsReactorUnitTests {
 	}
 
 	@Test
-	void testDefaultDays() {
+	void accountsAreLockedAfterNinetyDaysByDefault() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
@@ -97,7 +100,7 @@ public class AdminLockAccountsReactorUnitTests {
 	}
 
 	@Test
-	void testCustomDays() {
+	void accountsAreLockedAfterTheNumberOfDaysGiven() {
 		reactor.keyValue.put("days", "60");
 
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
@@ -113,7 +116,7 @@ public class AdminLockAccountsReactorUnitTests {
 	}
 
 	@Test
-	void testEmptyDaysUsesDefault() {
+	void aBlankNumberOfDaysMeansNinetyDays() {
 		reactor.keyValue.put("days", "  ");
 
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {

@@ -39,6 +39,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import prerna.engine.api.IEngine;
 
+/**
+ * Tests the rules {@link UploadUtilities} applies to the name and the details
+ * of a new engine.
+ */
 class UploadUtilitiesUnitTests {
 
 	@Test
@@ -49,9 +53,22 @@ class UploadUtilitiesUnitTests {
 		details.put("MODEL_NAME", "urchade/gliner_multi-v2.1");
 		details.put("GUARDRAIL_TYPE", "EMBEDDED_GLINER");
 
-		UploadUtilities.removeCatalogName(details);
+		UploadUtilities.removeReservedDetails(details);
 
 		assertEquals(Map.of("MODEL_NAME", "urchade/gliner_multi-v2.1", "GUARDRAIL_TYPE", "EMBEDDED_GLINER"), details);
+	}
+
+	@Test
+	void theIdNameAndClassOfAnEngineAreDroppedFromItsDetailsInAnyCase() {
+		Map<String, Object> details = new HashMap<>();
+		details.put("ENGINE", "engine-2");
+		details.put("engine_alias", "Other");
+		details.put("Engine_Type", "prerna.engine.impl.storage.LocalFileSystemStorageEngine");
+		details.put("S3_BUCKET", "bucket");
+
+		UploadUtilities.removeReservedDetails(details);
+
+		assertEquals(Map.of("S3_BUCKET", "bucket"), details);
 	}
 
 	@Test
@@ -60,7 +77,7 @@ class UploadUtilitiesUnitTests {
 		details.put("NAME", "My Bucket");
 		details.put("S3_BUCKET", "bucket");
 
-		UploadUtilities.removeCatalogName(details);
+		UploadUtilities.removeReservedDetails(details);
 
 		assertEquals(Map.of("NAME", "My Bucket", "S3_BUCKET", "bucket"), details);
 	}

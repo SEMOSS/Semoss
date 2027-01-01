@@ -46,9 +46,13 @@ import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.Constants;
 import prerna.util.Utility;
 
+/**
+ * Writes the recipe of the open insight to a text file, one pixel per line, and
+ * returns the key to download it with. The file is deleted when the insight
+ * closes.
+ */
 public class DownloadCurrentRecipeReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(DownloadCurrentRecipeReactor.class);
@@ -57,20 +61,18 @@ public class DownloadCurrentRecipeReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		PixelList pixelList = this.insight.getPixelList();
 
-		// get a random file name
+		// the file is named with the time it is made
 		Date date = new Date();
 		SimpleDateFormat formatter = new SimpleDateFormat("yyyy_MM_dd_HH_mm_ss_SSSS");
 		formatter.setTimeZone(TimeZone.getTimeZone(Utility.getApplicationTimeZoneId()));
 		String modifiedDate = formatter.format(date);
-		String fileLocation = this.insight.getInsightFolder() + DIR_SEPARATOR
-				+ Utility.normalizePath("insight_recipe_" + modifiedDate) + ".txt";
-		File recipeFile = new File(fileLocation);
-		recipeFile.getParentFile().mkdirs();
+		File recipeFile = getExportFile("insight_recipe_" + modifiedDate + ".txt");
+		String fileLocation = recipeFile.getPath();
 		try {
 			recipeFile.createNewFile();
 		} catch (IOException e) {
-			classLogger.error(Constants.STACKTRACE, e);
-			throw new IllegalArgumentException("Error occurred creating new file with message: " + e.getMessage());
+			classLogger.error("Failed to create the recipe file {}", fileLocation, e);
+			throw new IllegalArgumentException("Error occurred creating the recipe file", e);
 		}
 
 		String downloadKey = UUID.randomUUID().toString();
@@ -79,29 +81,18 @@ public class DownloadCurrentRecipeReactor extends AbstractReactor {
 		insightFile.setFilePath(fileLocation);
 		insightFile.setDeleteOnInsightClose(true);
 
-		FileWriter fw = null;
-		PrintWriter pw = null;
-		try {
-			fw = new FileWriter(recipeFile);
-			pw = new PrintWriter(fw);
+		// write one pixel per line
+		try (PrintWriter pw = new PrintWriter(new FileWriter(recipeFile))) {
 			for (Pixel pixel : pixelList) {
 				pw.println(pixel.getPixelString());
 			}
+			// a PrintWriter does not throw, it only remembers that a write failed
+			if (pw.checkError()) {
+				throw new IOException("Not every pixel was written");
+			}
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
-			throw new IllegalArgumentException(
-					"Error occurred writing the recipe to file with message: " + e.getMessage());
-		} finally {
-			if (pw != null) {
-				pw.close();
-			}
-			if (fw != null) {
-				try {
-					fw.close();
-				} catch (IOException e) {
-					classLogger.error(Constants.STACKTRACE, e);
-				}
-			}
+			classLogger.error("Failed to write the recipe to the file {}", fileLocation, e);
+			throw new IllegalArgumentException("Error occurred writing the recipe to file", e);
 		}
 
 		// store the insight file
@@ -111,7 +102,7 @@ public class DownloadCurrentRecipeReactor extends AbstractReactor {
 
 		NounMetadata retNoun = new NounMetadata(downloadKey, PixelDataType.CONST_STRING,
 				PixelOperationType.FILE_DOWNLOAD);
-		retNoun.addAdditionalReturn(NounMetadata.getSuccessNounMessage("Successfully generated the csv file"));
+		retNoun.addAdditionalReturn(NounMetadata.getSuccessNounMessage("Successfully generated the recipe file"));
 		return retNoun;
 	}
 

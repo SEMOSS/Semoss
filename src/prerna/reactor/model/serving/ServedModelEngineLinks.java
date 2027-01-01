@@ -28,20 +28,19 @@
 package prerna.reactor.model.serving;
 
 import java.io.IOException;
-import java.io.Reader;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
+import java.io.StringReader;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.regex.Pattern;
 
 import prerna.engine.impl.CaseInsensitiveProperties;
+import prerna.engine.impl.SmssFile;
 import prerna.engine.impl.model.serving.ServedModelGuard;
 import prerna.engine.impl.model.serving.ServedModelStatus;
+import prerna.query.parsers.PropertiesTextEditor;
 import prerna.util.Constants;
 
 /**
@@ -63,11 +62,6 @@ final class ServedModelEngineLinks {
 
 	static final String MODEL = "MODEL";
 	static final String ENDPOINT = "ENDPOINT";
-
-	/** A line of an smss file that sets one of the two link properties */
-	private static final Pattern LINK_LINE = Pattern.compile("\\s*(" + ServedModelGuard.SERVED_MODEL_PROPERTY + "|"
-			+ ServedModelGuard.NAMESPACE_PROPERTY + ")(\\s|=|:).*|\\s*(" + ServedModelGuard.SERVED_MODEL_PROPERTY
-			+ "|" + ServedModelGuard.NAMESPACE_PROPERTY + ")\\s*", Pattern.CASE_INSENSITIVE);
 
 	/**
 	 * A model engine as its smss describes it.
@@ -108,10 +102,7 @@ final class ServedModelEngineLinks {
 	/** The engine an smss file describes; it is named by its display name, else its alias. */
 	static ModelEngine read(String engineId, Path smss) throws IOException {
 		CaseInsensitiveProperties properties = new CaseInsensitiveProperties();
-		// smss files are properties files, which are ISO-8859-1
-		try (Reader reader = Files.newBufferedReader(smss, StandardCharsets.ISO_8859_1)) {
-			properties.load(reader);
-		}
+		properties.load(new StringReader(SmssFile.read(smss)));
 		String name = blankToNull(properties.getProperty(Constants.ENGINE_DISPLAY_NAME));
 		if (name == null) {
 			name = blankToNull(properties.getProperty(Constants.ENGINE_ALIAS));
@@ -167,30 +158,21 @@ final class ServedModelEngineLinks {
 
 	/**
 	 * The smss text with the link set to the served model, or removed when it is
-	 * null. Every other line stays as it was, comments and secrets included, and so
-	 * do the file's line endings.
+	 * null. The link goes at the end of the text. Every other line stays as it was,
+	 * comments, secrets and line endings included.
 	 */
 	static String withLink(String smss, String namespace, String servedModel) {
 		if (servedModel != null && (namespace == null || !isSafeValue(namespace) || !isSafeValue(servedModel))) {
 			throw new IllegalArgumentException("A link needs a namespace and a served model name on one line each");
 		}
-		String newline = smss.contains("\r\n") ? "\r\n" : "\n";
-		List<String> lines = new ArrayList<>(List.of(smss.split("\r?\n", -1)));
-		boolean hadLink = lines.removeIf(line -> LINK_LINE.matcher(line).matches());
-		if (!hadLink && servedModel == null) {
-			// nothing to unlink: the file stays exactly as it is
-			return smss;
-		}
-		// a file that ends with a newline splits into a last, empty element
-		boolean endsWithNewline = !lines.isEmpty() && lines.get(lines.size() - 1).isEmpty();
-		if (endsWithNewline) {
-			lines.remove(lines.size() - 1);
-		}
+		PropertiesTextEditor text = new PropertiesTextEditor(smss);
+		text.remove(ServedModelGuard.NAMESPACE_PROPERTY);
+		text.remove(ServedModelGuard.SERVED_MODEL_PROPERTY);
 		if (servedModel != null) {
-			lines.add(ServedModelGuard.NAMESPACE_PROPERTY + "\t" + namespace);
-			lines.add(ServedModelGuard.SERVED_MODEL_PROPERTY + "\t" + servedModel);
+			text.set(ServedModelGuard.NAMESPACE_PROPERTY, namespace);
+			text.set(ServedModelGuard.SERVED_MODEL_PROPERTY, servedModel);
 		}
-		return String.join(newline, lines) + (endsWithNewline || servedModel != null ? newline : "");
+		return text.text();
 	}
 
 	/**
@@ -199,13 +181,7 @@ final class ServedModelEngineLinks {
 	 * @return false when the file already said so, and was left alone
 	 */
 	static boolean writeLink(Path smss, String namespace, String servedModel) throws IOException {
-		String before = Files.readString(smss, StandardCharsets.ISO_8859_1);
-		String after = withLink(before, namespace, servedModel);
-		if (after.equals(before)) {
-			return false;
-		}
-		Files.writeString(smss, after, StandardCharsets.ISO_8859_1);
-		return true;
+		return SmssFile.write(smss, withLink(SmssFile.read(smss), namespace, servedModel));
 	}
 
 	private static boolean isSafeValue(String value) {

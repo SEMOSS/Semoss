@@ -28,6 +28,7 @@
 package prerna.util.git;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.File;
@@ -35,6 +36,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.lib.ObjectId;
+import org.eclipse.jgit.lib.StoredConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -92,6 +95,49 @@ class GitBranchWorkspaceTest {
 		}
 		GitBranchWorkspace.ensure(this.main, this.workspace, "dev");
 		assertEquals("newer", read(this.workspace));
+	}
+
+	@Test
+	void theSettingsOfABranchFolderCannotBringInAnotherProject() throws Exception {
+		GitBranchWorkspace.ensure(this.main, this.workspace, "dev");
+		File other = this.temp.resolve("other").toFile();
+		Git.init().setDirectory(other).setInitialBranch("dev").call().close();
+		commit(other, "secret.txt", "another project");
+		try (Git git = Git.open(this.main)) {
+			git.checkout().setName("dev").call();
+			commit(this.main, "page.txt", "newer");
+			git.checkout().setName("main").call();
+		}
+
+		// the remote an editor changed is not used
+		setting(this.workspace, "remote", "origin", "url", other.toURI().toString());
+		GitBranchWorkspace.ensure(this.main, this.workspace, "dev");
+		assertEquals("newer", read(this.workspace));
+		assertNull(resolve(this.workspace, "another project", other));
+
+		// and neither is an address that replaces the one of the branch folder
+		commit(this.workspace, "page.txt", "draft");
+		setting(this.main, "remote", this.workspace.toURI().toString(), "url", other.toURI().toString());
+		assertThrows(IllegalArgumentException.class,
+				() -> GitBranchWorkspace.publishBack(this.main, this.workspace, "dev"));
+		assertNull(resolve(this.main, "another project", other));
+	}
+
+	/** The commit of another repository, when this one has it too. */
+	private static ObjectId resolve(File folder, String message, File other) throws Exception {
+		try (Git from = Git.open(other); Git git = Git.open(folder)) {
+			ObjectId commit = from.getRepository().resolve("HEAD");
+			assertEquals(message, from.getRepository().parseCommit(commit).getFullMessage());
+			return git.getRepository().getObjectDatabase().has(commit) ? commit : null;
+		}
+	}
+
+	private static void setting(File folder, String section, String name, String key, String value) throws Exception {
+		try (Git git = Git.open(folder)) {
+			StoredConfig settings = git.getRepository().getConfig();
+			settings.setString(section, name, key, value);
+			settings.save();
+		}
 	}
 
 	@Test

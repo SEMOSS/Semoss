@@ -56,6 +56,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
+import prerna.auth.AccessToken;
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.om.Insight;
@@ -69,8 +71,10 @@ import prerna.util.AssetUtility;
 import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
 import prerna.util.git.reactors.BrowseAssetReactor;
+import prerna.util.git.reactors.DeleteAssetReactor;
 import prerna.util.git.reactors.DownloadAssetReactor;
 import prerna.util.git.reactors.GetAssetReactor;
+import prerna.util.git.reactors.SaveAssetReactor;
 
 /** What someone who can only view an app can reach of its other branches. */
 class BranchPrivacyTest {
@@ -116,7 +120,8 @@ class BranchPrivacyTest {
 		this.insight = mock(Insight.class);
 		User user = new User();
 		when(this.insight.getUser()).thenReturn(user);
-		when(this.insight.getInsightFolder()).thenReturn(base.resolve("InsightCache/i1").toString());
+		when(this.insight.getInsightFolder())
+				.thenReturn(Files.createDirectories(base.resolve("InsightCache/i1")).toString());
 
 		// an editor has worked on the branch
 		File branchFolder = new File(ProjectSpace.parse(BRANCH).versionFolder());
@@ -196,6 +201,43 @@ class BranchPrivacyTest {
 			assertTrue(names.contains("helper.py"), names);
 			assertFalse(names.contains(".git/"), names);
 			assertFalse(names.contains("branches"), names);
+		}
+	}
+
+	@Test
+	void savingAndDeletingOnABranchStaysOnTheBranch() throws Exception {
+		this.canEdit = true;
+		AccessToken login = new AccessToken();
+		login.setProvider(AuthProvider.NATIVE);
+		login.setId("editor");
+		login.setUsername("editor");
+		login.setEmail("editor@example.com");
+		this.insight.getUser().setAccessToken(login);
+		Path branchFolder = Path.of(ProjectSpace.parse(BRANCH).versionFolder());
+		Path main = this.projectFolder.resolve("app_root/version");
+
+		SaveAssetReactor save = new SaveAssetReactor();
+		save.setInsight(this.insight);
+		NounStore nouns = new NounStore("SaveAsset");
+		nouns.makeGenRowStruct("fileName").add("version/assets/py/new.py", PixelDataType.CONST_STRING);
+		nouns.makeGenRowStruct("content").add("draft", PixelDataType.CONST_STRING);
+		nouns.makeGenRowStruct("space").add(BRANCH, PixelDataType.CONST_STRING);
+		save.setNounStore(nouns);
+		save.execute();
+		assertEquals("draft", Files.readString(branchFolder.resolve("assets/py/new.py")));
+		assertFalse(Files.exists(main.resolve("assets/py/new.py")));
+		assertEquals(tip(branchFolder), tip(main));
+
+		run(new DeleteAssetReactor(), "version/assets/py/helper.py", BRANCH);
+		assertFalse(Files.exists(branchFolder.resolve("assets/py/helper.py")));
+		assertEquals("live", Files.readString(main.resolve("assets/py/helper.py")));
+		assertEquals(tip(branchFolder), tip(main));
+	}
+
+	/** The commit the branch is on in a repository. */
+	private static String tip(Path folder) throws Exception {
+		try (Git git = Git.open(folder.toFile())) {
+			return git.getRepository().resolve("refs/heads/feature/look").name();
 		}
 	}
 

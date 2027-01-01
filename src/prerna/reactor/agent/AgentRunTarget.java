@@ -71,6 +71,11 @@ public final class AgentRunTarget {
 		return new AgentRunTarget(AssetUtility.USER_SPACE_KEY, project, rootDirectory, rootDirectory, gitFolder);
 	}
 
+	/** The project's own folder, not one of its branches. */
+	public static AgentRunTarget project(IProject project, String rootDirectory, String gitFolder) {
+		return project(project.getProjectId(), project, rootDirectory, gitFolder);
+	}
+
 	/**
 	 * @param space the project id, or {@code <projectId>::<branch>} for a branch
 	 */

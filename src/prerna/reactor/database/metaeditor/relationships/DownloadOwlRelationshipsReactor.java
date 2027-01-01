@@ -28,7 +28,6 @@
 
 package prerna.reactor.database.metaeditor.relationships;
 
-import java.io.File;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.List;
@@ -94,15 +93,8 @@ public class DownloadOwlRelationshipsReactor extends AbstractReactor {
 
 		String fileLocation = null;
 		try {
-			String insightFolder = this.insight.getInsightFolder();
-			{
-				File f = new File(insightFolder);
-				if (!f.exists()) {
-					f.mkdirs();
-				}
-			}
 			String exportName = getExportFileName("OWL_RELATIONSHIPS", "xlsx");
-			fileLocation = insightFolder + DIR_SEPARATOR + exportName;
+			fileLocation = getExportFile(exportName).getPath();
 
 			createExcelFile(output, userId, fileLocation);
 

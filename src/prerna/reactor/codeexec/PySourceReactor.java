@@ -34,6 +34,7 @@ import java.util.Vector;
 import org.apache.commons.io.FilenameUtils;
 
 import prerna.ds.py.PyTranslator;
+import prerna.ds.py.PyUtils;
 import prerna.reactor.frame.py.AbstractPyFrameReactor;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -43,6 +44,12 @@ import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
 
+/**
+ * Runs a python file of a space in the user's python process, as if its content
+ * was typed there. What the file prints goes into a file with its name and the
+ * extension output, in the root folder of the space. With smart sync on,
+ * changes to the insight's frame are picked up afterwards.
+ */
 public class PySourceReactor extends AbstractPyFrameReactor {
 
 	public PySourceReactor() {
@@ -62,17 +69,11 @@ public class PySourceReactor extends AbstractPyFrameReactor {
 			throw new IllegalArgumentException("Script Sourcing has been disabled.");
 		}
 
-		String relativePath = Utility.normalizePath(this.keyValue.get(this.keysToGet[0]));
-		// strip leading separators so we don't get a double slash after concat with
-		// assetFolder
-		while (relativePath.startsWith("/") || relativePath.startsWith("\\")) {
-			relativePath = relativePath.substring(1);
-		}
 		String space = this.keyValue.get(this.keysToGet[1]);
 		String assetFolder = AssetUtility.getRootFolderPath(this.insight, space, false);
 
-		String path = assetFolder + "/" + relativePath;
-		path = path.replace("\\", "/");
+		File file = Utility.fileInFolder(assetFolder, this.keyValue.get(this.keysToGet[0]));
+		String path = file.getPath().replace("\\", "/");
 
 		// strict script source, we will check if its .r/.R or .py/.Py
 		String strict_script_source = Utility.getDIHelperProperty(Constants.STRICT_SCRIPT_SOURCE);
@@ -91,7 +92,6 @@ public class PySourceReactor extends AbstractPyFrameReactor {
 			this.insight.getUser().getSandbox().grantFolder(assetFolder);
 		}
 
-		File file = new File(path);
 		String name = file.getName();
 		if (name.endsWith(".py")) {
 			name = name.substring(0, name.length() - ".py".length());
@@ -99,7 +99,8 @@ public class PySourceReactor extends AbstractPyFrameReactor {
 
 		String assetOutput = assetFolder + "/" + name + ".output";
 		PyTranslator pyt = this.insight.getPyTranslator();
-		// Resolve after the worker is started so cold-start deposits have been replayed.
+		// Resolve after the worker is started so
+		// cold-start deposits have been replayed.
 		String pyPath = path;
 		String pyAssetOutput = assetOutput;
 		if (chrootEnabled) {
@@ -107,14 +108,16 @@ public class PySourceReactor extends AbstractPyFrameReactor {
 			pyAssetOutput = this.insight.getUser().getSandbox().resolvePath(assetOutput).replace("\\", "/");
 		}
 
-		pyt.runScript("smssutil.runwrapper('" + pyPath + "', '" + pyAssetOutput + "', '" + pyAssetOutput + "', globals())");
+		String outputArgument = PyUtils.pyQuote(pyAssetOutput);
+		pyt.runScript("smssutil.runwrapper(" + PyUtils.pyQuote(pyPath) + ", " + outputArgument + ", " + outputArgument
+				+ ", globals())");
 
 		List<NounMetadata> outputs = new Vector<NounMetadata>(1);
 		outputs.add(new NounMetadata(true, PixelDataType.BOOLEAN));
 
 		NounMetadata smartSyncVar = insight.getVarStore().get("SMART_SYNC");
-		boolean smartSync = Boolean.parseBoolean(smartSyncVar != null ? smartSyncVar.getValue().toString()
-				: Utility.getDIHelperProperty("SMART_SYNC"));
+		boolean smartSync = Boolean.parseBoolean(
+				smartSyncVar != null ? smartSyncVar.getValue().toString() : Utility.getDIHelperProperty("SMART_SYNC"));
 		if (smartSync) {
 			// if this returns true
 			if (smartSync(pyt)) {

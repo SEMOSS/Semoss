@@ -37,7 +37,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
 
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -62,11 +61,10 @@ import prerna.om.ThreadStore;
 import prerna.reactor.agent.AgentRunner;
 import prerna.reactor.agent.AgentUseAccess;
 import prerna.util.Constants;
-import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
 /** Workspace authorization precedes model access, using the real grants. */
-class AgentRunnerAccessUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+class AgentRunnerAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	private static final String ROOM_ID = "access-room";
 	private static final String AGENT = "access-agent";
@@ -123,7 +121,6 @@ class AgentRunnerAccessUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		utility.close();
 		inferenceLogs.close();
 		rooms.close();
-		UnitTestSecurityAuthUtils.clearSecurityDB(SystemEngineRegistry.getSecurityDb(), new ArrayList<>());
 	}
 
 	@Test

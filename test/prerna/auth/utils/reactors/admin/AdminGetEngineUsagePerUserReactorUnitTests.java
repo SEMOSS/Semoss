@@ -30,13 +30,11 @@ package prerna.auth.utils.reactors.admin;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -54,7 +52,10 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-public class AdminGetEngineUsagePerUserReactorUnitTests {
+/**
+ * An admin reads the usage of an engine by person.
+ */
+class AdminGetEngineUsagePerUserReactorUnitTests {
 
 	private AdminGetEngineUsagePerUserReactor reactor;
 	private Insight insight;
@@ -73,13 +74,13 @@ public class AdminGetEngineUsagePerUserReactorUnitTests {
 	}
 
 	@Test
-	void testKeysToGet() {
+	void theEngineIsTheFirstOfFiveKeys() {
 		assertEquals(5, reactor.keysToGet.length);
 		assertEquals(ReactorKeysEnum.ENGINE.getKey(), reactor.keysToGet[0]);
 	}
 
 	@Test
-	void testNonAdminThrowsException() {
+	void aPersonWhoIsNotAnAdminIsRefused() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -89,7 +90,7 @@ public class AdminGetEngineUsagePerUserReactorUnitTests {
 	}
 
 	@Test
-	void testNullEngineIdThrowsException() {
+	void aMissingEngineIdIsRefused() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
@@ -100,7 +101,7 @@ public class AdminGetEngineUsagePerUserReactorUnitTests {
 	}
 
 	@Test
-	void testSuccess() {
+	void theUsageOfTheEngineIsReturned() {
 		reactor.keyValue.put(ReactorKeysEnum.ENGINE.getKey(), "eng123");
 
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
@@ -109,10 +110,9 @@ public class AdminGetEngineUsagePerUserReactorUnitTests {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
 
-			List<Map<String, Object>> usageList = new ArrayList<>();
-			mil.when(() -> ModelInferenceLogsUtils.getUserUsagePerEngine(
-					eq("eng123"), isNull(), isNull(), isNull(), isNull()))
-					.thenReturn(usageList);
+			List<Map<String, Object>> usageList = List.of(Map.of("tokens", 5));
+			mil.when(() -> ModelInferenceLogsUtils.getUserUsagePerEngine(eq("eng123"), isNull(), isNull(), isNull(),
+					isNull())).thenReturn(usageList);
 
 			NounMetadata result = reactor.execute();
 

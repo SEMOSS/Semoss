@@ -31,6 +31,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.net.URL;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
@@ -40,6 +42,7 @@ import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -60,11 +63,17 @@ import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 
 /**
- * A custom class loader for dynamically loading project-specific classes in
- * Semoss. This class loader allows the application to load compiled Java
- * classes (.class files) from a specified folder that is not on the default
- * application classpath. This is essential for loading custom reactors and
- * other project-specific code at runtime.
+ * Loads a project's compiled classes, such as its custom reactors, from the
+ * project's own folder and applies the project sandbox to them.
+ *
+ * <p>
+ * The sandbox has two kinds of rules. A class on the block list cannot be
+ * loaded at all ({@link #isReflectionApiBlocked(String)}), and the calls a
+ * class makes are rewritten before the class is defined
+ * ({@link #applyBytecodeTransformations(byte[])}). The loaders of a project's
+ * jars and Maven dependencies use the same two methods, so the rules are the
+ * same for all of a project's code.
+ * </p>
  */
 public class SemossClassLoader extends ClassLoader {
 
@@ -76,32 +85,38 @@ public class SemossClassLoader extends ClassLoader {
 	 * databases, SecretRedactor holds the secret values engines loaded,
 	 * InternalUtility holds the helpers that act with the platform's authority,
 	 * EngineProxyFactory and PipelineInvocationHandler build the proxy that checks
-	 * every call to an engine, PlatformOperation marks the platform's own work,
-	 * which that check lets through, AgentRunOperation marks an agent's run, whose
-	 * calls the check lets use the agent's permissions, and InsightStore holds
-	 * every open insight of every user, with the user it belongs to.
-	 * LocalMasterConceptIdHash, SystemProjectSeeder and SystemDatabaseSchemaUtils
-	 * work on the system databases for the platform's own start up.
-	 * EngineCloneUtility copies any engine, with its stored secrets,
-	 * InsightsRDBMSUtils opens any app's insights database, ProjectRemoteMCP points
-	 * any project's MCP at an external server, PrivateKeyJwtProfile reads signing
-	 * approvals for the server, and EngineSyncUtility and ProjectSyncUtility close
-	 * any open engine, hold the lock that loads an engine or a project, and keep
-	 * every engine's cached metamodel, all for the reactors that check the user
-	 * first. AbstractFileWatcher and the smss watchers that extend it,
-	 * ProjectWatcher, SMSSWebWatcher and SMSSNoInitEngineWatcher, load and register
-	 * every engine and project the server finds at start up.
+	 * every call to an engine, EngineAccessGuard is that check, RunningEngineCall
+	 * keeps which engine is answering a call and whose permission the call uses,
+	 * PlatformOperation marks the platform's own work, which that check lets
+	 * through, AgentRunOperation marks an agent's run, whose calls the check lets
+	 * use the agent's permissions, and InsightStore holds every open insight of
+	 * every user, with the user it belongs to. LocalMasterConceptIdHash,
+	 * SystemProjectSeeder and SystemDatabaseSchemaUtils work on the system
+	 * databases for the platform's own start up. EngineCloneUtility copies any
+	 * engine, with its stored secrets, InsightsRDBMSUtils opens any app's insights
+	 * database, ProjectRemoteMCP points any project's MCP at an external server,
+	 * PrivateKeyJwtProfile reads signing approvals for the server, and
+	 * EngineSyncUtility and ProjectSyncUtility close any open engine, hold the lock
+	 * that loads an engine or a project, and keep every engine's cached metamodel,
+	 * all for the reactors that check the user first. AbstractFileWatcher and the
+	 * smss watchers that extend it, ProjectWatcher, SMSSWebWatcher and
+	 * SMSSNoInitEngineWatcher, load and register every engine and project the
+	 * server finds at start up. SmssFile changes the smss file of any engine or
+	 * project. LocalFileSystemStorageEngine reads and writes any folder of the
+	 * server its settings name, which only an admin can register. Project code gets
+	 * such a storage from {@code Utility.getStorage} like any other.
 	 */
 	private static final Set<String> BLOCKED_PLATFORM_CLASSES = Set.of("prerna.util.DIHelper",
 			"prerna.util.SystemEngineRegistry", "prerna.security.SecretRedactor", "prerna.util.InternalUtility",
 			"prerna.engine.impl.pipeline.EngineProxyFactory", "prerna.engine.impl.pipeline.PipelineInvocationHandler",
-			"prerna.engine.impl.pipeline.PlatformOperation", "prerna.engine.impl.pipeline.RunningEngineCall",
-			"prerna.engine.impl.pipeline.AgentRunOperation", "prerna.om.InsightStore",
-			"prerna.util.LocalMasterConceptIdHash", "prerna.util.SystemProjectSeeder",
+			"prerna.engine.impl.pipeline.EngineAccessGuard", "prerna.engine.impl.pipeline.PlatformOperation",
+			"prerna.engine.impl.pipeline.RunningEngineCall", "prerna.engine.impl.pipeline.AgentRunOperation",
+			"prerna.om.InsightStore", "prerna.util.LocalMasterConceptIdHash", "prerna.util.SystemProjectSeeder",
 			"prerna.util.SystemDatabaseSchemaUtils", "prerna.util.EngineCloneUtility", "prerna.util.InsightsRDBMSUtils",
 			"prerna.util.EngineSyncUtility", "prerna.util.ProjectSyncUtility", "prerna.util.AbstractFileWatcher",
 			"prerna.util.ProjectWatcher", "prerna.util.SMSSWebWatcher", "prerna.util.SMSSNoInitEngineWatcher",
-			"prerna.project.impl.ProjectRemoteMCP", "prerna.project.impl.PrivateKeyJwtProfile");
+			"prerna.project.impl.ProjectRemoteMCP", "prerna.project.impl.PrivateKeyJwtProfile",
+			"prerna.engine.impl.SmssFile", "prerna.engine.impl.storage.LocalFileSystemStorageEngine");
 
 	/**
 	 * Platform packages project reactor code can never use, as name prefixes: the
@@ -150,7 +165,7 @@ public class SemossClassLoader extends ClassLoader {
 	 * says so beside each one.
 	 */
 	private static final List<String> ACCESS_QUESTION_PREFIXES = List.of("userCan", "userIs", "userHas", "userGroupCan",
-			"userGroupIs", "adminOnly", "adminSet");
+			"adminOnly", "adminSet");
 
 	/**
 	 * The method of {@link prerna.auth.CustomReactorSecurity} a custom reactor
@@ -248,7 +263,7 @@ public class SemossClassLoader extends ClassLoader {
 	 * project, the local host details and scheduler mode, the whole map at once,
 	 * and removing it. Project reactor code reads the thread's values and never
 	 * changes them, since the engine access check reads the user from there. The
-	 * session id is refused as well: it is all a browser needs to act as the user.
+	 * session id stays with the platform as well.
 	 */
 	private static final Set<String> THREAD_STORE_CHANGES = Set.of("setUser", "setThreadMapObject", "getTheadMapObject",
 			"getSessionId", "setInsightId", "setSessionId", "setRouteId", "setJobId", "setSchedulerMode",
@@ -457,6 +472,7 @@ public class SemossClassLoader extends ClassLoader {
 	private static final String FILE_DESCRIPTOR = "Ljava/io/File;";
 	private static final String PATH_DESCRIPTOR = "Ljava/nio/file/Path;";
 	private static final String STRING_DESCRIPTOR = "Ljava/lang/String;";
+	private static final String LIST_DESCRIPTOR = "Ljava/util/List;";
 	private static final String URL_DESCRIPTOR = "Ljava/net/URL;";
 	private static final String URI_DESCRIPTOR = "Ljava/net/URI;";
 	private static final String INPUT_SOURCE_DESCRIPTOR = "Lorg/xml/sax/InputSource;";
@@ -474,6 +490,9 @@ public class SemossClassLoader extends ClassLoader {
 	}
 
 	private static final ValueRule PATH_TEXT_RULE = new ValueRule(SANDBOX, "sandboxedPath", STRING_DESCRIPTOR);
+	private static final ValueRule PATH_TEXTS_RULE = new ValueRule(SANDBOX, "sandboxedPaths", "[" + STRING_DESCRIPTOR);
+	private static final ValueRule SHARED_PATH_RULE = new ValueRule(SANDBOX, "sandboxedSharedPath", STRING_DESCRIPTOR);
+	private static final ValueRule SHARED_PATHS_RULE = new ValueRule(SANDBOX, "sandboxedSharedPaths", LIST_DESCRIPTOR);
 	private static final ValueRule FILE_RULE = new ValueRule(SANDBOX, "sandboxedFileValue", FILE_DESCRIPTOR);
 	private static final ValueRule SYSTEM_ID_RULE = new ValueRule(SANDBOX_XML, "systemId", STRING_DESCRIPTOR);
 	private static final ValueRule SYSTEM_URL_RULE = new ValueRule(SANDBOX_XML, "systemUrl", URL_DESCRIPTOR);
@@ -625,6 +644,138 @@ public class SemossClassLoader extends ClassLoader {
 					SandboxedMail.PATH_TEXT_ARGUMENTS));
 
 	/**
+	 * Calls to the platform that read, write or send the files their caller names
+	 * as text, by owner, then method name, then the positions of the paths. Each is
+	 * one path or an array of them, and is put under the path rule before the call.
+	 * A position is left alone in an overload that has another type there.
+	 */
+	private static final Map<String, Map<String, Set<Integer>>> PLATFORM_PATH_ARGUMENTS = Map.ofEntries(
+			Map.entry("prerna/util/EmailUtility", Map.of("sendEmail", Set.of(8))),
+			Map.entry("prerna/engine/impl/function/mail/engine/SMTPFunctionEngine", Map.of("sendEmail", Set.of(7))),
+			Map.entry("prerna/engine/impl/vector/VectorDatabaseCSVWriter", Map.of("<init>", Set.of(0))),
+			Map.entry("prerna/engine/impl/vector/metadata/VectorDatabaseMetadataCSVWriter",
+					Map.of("<init>", Set.of(0))),
+			Map.entry("prerna/engine/impl/model/message/MessageInputMedia",
+					Map.of("fromFile", Set.of(3), "fromUrlOrFile", Set.of(2), "setRoomFolder", Set.of(0),
+							"encodeFileToBase64", Set.of(0))),
+			Map.entry("prerna/engine/impl/json/FlatXML",
+					Map.of("loadProp", Set.of(0), "getData", Set.of(0), "flattenJsonFromFile", Set.of(0), "writeCSV",
+							Set.of(1))),
+			// the file an insight offers as a download
+			Map.entry("prerna/om/InsightFile", Map.of("setFilePath", Set.of(0))),
+			Map.entry("prerna/util/ChromeDriverUtility",
+					Map.of("captureImage", Set.of(2), "captureImagePersistent", Set.of(3))),
+			Map.entry("prerna/util/TCPChromeDriverUtility",
+					Map.of("captureImage", Set.of(2), "captureImagePersistent", Set.of(3))),
+			Map.entry("prerna/util/FileSystemUtil", Map.ofEntries(Map.entry("getAssetAsBase64", Set.of(0)),
+					Map.entry("getAssetAsString", Set.of(0)), Map.entry("createNewAssetDirectory", Set.of(0)),
+					Map.entry("createNewAssetFile", Set.of(0)), Map.entry("renameAsset", Set.of(0)),
+					Map.entry("copyAsset", Set.of(0)), Map.entry("copyAssetBetweenRooms", Set.of(0, 2)),
+					Map.entry("copyResolvedFile", Set.of(0, 1)), Map.entry("copyDirectory", Set.of(2)),
+					Map.entry("saveAssetFiles", Set.of(0)), Map.entry("saveAssetFilesBase64", Set.of(0)),
+					Map.entry("deleteAssetFiles", Set.of(0)), Map.entry("deleteFolderIfExists", Set.of(0)),
+					Map.entry("deleteFileIfExists", Set.of(0)), Map.entry("prepareAssetForDownload", Set.of(0, 2)),
+					Map.entry("browseFileSystem", Set.of(1)), Map.entry("search", Set.of(1)))),
+			Map.entry("prerna/util/ZipUtils",
+					Map.of("zipFolder", Set.of(0, 1), "zipObjectToFile", Set.of(2), "unzip", Set.of(0, 1),
+							"unzipNested", Set.of(0, 1), "compressGzipFile", Set.of(0, 1))),
+			Map.entry("prerna/util/gson/GsonUtility", Map.of("readJsonFileToObject", Set.of(0))),
+			Map.entry("prerna/util/UploadUtilities", Map.of("getHelper", Set.of(0))),
+			// the folder of the repository
+			Map.entry("prerna/util/git/GitRepoUtils",
+					Map.ofEntries(Map.entry("getFile", Set.of(2)), Map.entry("getBinary", Set.of(2)),
+							Map.entry("addRemote", Set.of(0)), Map.entry("pullFromRemote", Set.of(0)),
+							Map.entry("pushToRemote", Set.of(0)), Map.entry("resetToRemote", Set.of(0)),
+							Map.entry("getCurrentBranch", Set.of(0)), Map.entry("listConfigRemotes", Set.of(0)),
+							Map.entry("getConfigRemoteURL", Set.of(0)), Map.entry("findCommit", Set.of(0)),
+							Map.entry("listCommits", Set.of(0)), Map.entry("getCommits", Set.of(0)),
+							Map.entry("addAllFiles", Set.of(0)), Map.entry("addSpecificFiles", Set.of(0)),
+							Map.entry("commitAddedFiles", Set.of(0)), Map.entry("addAllChangesAndCommit", Set.of(0)),
+							Map.entry("init", Set.of(0)), Map.entry("addGitIgnore", Set.of(0)))),
+			Map.entry("prerna/util/git/GitPushUtils", Map.of("push", Set.of(0), "pull", Set.of(0), "clone", Set.of(0))),
+			Map.entry("prerna/util/git/GitFetchUtils", Map.of("cloneApp", Set.of(1))),
+			Map.entry("prerna/util/git/GitMergeHelper", Map.of("merge", Set.of(0), "abortMerge", Set.of(0))),
+			Map.entry("prerna/util/git/GitDestroyer", Map.of("removeSpecificFiles", Set.of(0))),
+			Map.entry("prerna/util/git/gitlab/GitlabUtility",
+					Map.of("pullJobArtifact", Set.of(6), "pullLastSuccessfulJobArtifact", Set.of(7))),
+			// the folder to list, and the one above it that the listed paths start from
+			Map.entry("prerna/util/git/GitAssetUtils",
+					Map.of("browse", Set.of(0), "getAssetMetadata", Set.of(0, 1), "listAssetMetadata", Set.of(0, 2))),
+			Map.entry("prerna/reactor/export/pdf/PDFUtility",
+					Map.of("createDocument", Set.of(0), "createSignatureBlock", Set.of(0), "createSignatureLabel",
+							Set.of(0), "pdfContainsImages", Set.of(0))),
+			Map.entry("prerna/reactor/agent/mcp/MCPUtility",
+					Map.of("readJsonFile", Set.of(0), "readMcpJson", Set.of(0), "getNode", Set.of(0))),
+			Map.entry("prerna/poi/main/helper/CSVFileHelper", Map.of("parse", Set.of(0))),
+			Map.entry("prerna/poi/main/helper/XLFileHelper", Map.of("parse", Set.of(0))),
+			Map.entry("prerna/poi/main/helper/ParquetFileHelper",
+					Map.of("parse", Set.of(0), "getHeadersAndDataTypes", Set.of(0))),
+			Map.entry("prerna/poi/main/helper/excel/ExcelWorkbookFileHelper", Map.of("parse", Set.of(0))),
+			Map.entry("prerna/poi/main/helper/excel/ExcelWorkbookFilePreProcessor", Map.of("parse", Set.of(0))),
+			Map.entry("prerna/poi/main/helper/excel/ExcelUtility",
+					Map.of("encrypt", Set.of(1), "writeToFile", Set.of(1))),
+			Map.entry("prerna/io/connector/google/drive/GoogleDriveHelper",
+					Map.of("uploadFile", Set.of(2), "downloadFile", Set.of(2))),
+			Map.entry("prerna/io/connector/ms/onedrive/MicrosoftOneDriveHelper",
+					Map.of("uploadFile", Set.of(5), "downloadFile", Set.of(5))),
+			Map.entry("prerna/io/connector/ms/teams/MicrosoftTeamsHelper",
+					Map.of("uploadFile", Set.of(5), "downloadFile", Set.of(5))),
+			Map.entry("prerna/io/connector/ms/outlook/MicrosoftOutlookMailHelper",
+					Map.of("fileAttachments", Set.of(0), "buildMessage", Set.of(8))),
+			Map.entry("prerna/io/connector/jira/JiraHelper", Map.of("addAttachment", Set.of(3))));
+
+	/**
+	 * The package of the engines and their interfaces, as an internal name prefix.
+	 */
+	private static final String ENGINE_PACKAGE = "prerna/engine/";
+
+	/**
+	 * The engine methods that take the path of a file on the server, or a list of
+	 * them, by method name, with the position of the path. Each holds for every
+	 * class of {@link #ENGINE_PACKAGE}, since an engine is called through its
+	 * interface, a base class or its own class. A position is left alone in an
+	 * overload that has another type there. An engine may name the file to the
+	 * user's Python or R process, so the path follows
+	 * {@link SandboxedJavaExecution#sandboxedSharedPath(String)}.
+	 */
+	private static final Map<String, Integer> ENGINE_PATH_ARGUMENTS = Map.ofEntries(Map.entry("syncLocalToStorage", 0),
+			Map.entry("syncLocalToStorageWithConfig", 0), Map.entry("copyToStorage", 0),
+			Map.entry("copyToStorageWithConfig", 0), Map.entry("syncStorageToLocal", 1),
+			Map.entry("syncStorageToLocalRequireAllFiles", 1), Map.entry("syncStorageToLocalWithConfig", 1),
+			Map.entry("copyToLocal", 1), Map.entry("copyToLocalRequireAllFiles", 1),
+			Map.entry("copyToLocalWithConfig", 1), Map.entry("setRCloneConfigFolder", 0), Map.entry("addDocument", 0),
+			Map.entry("addEmbeddings", 0), Map.entry("addEmbeddingFiles", 0), Map.entry("processDocument", 0),
+			Map.entry("convertFilesToCSV", 0), Map.entry("uploadRequirementsFile", 0), Map.entry("open", 0),
+			Map.entry("setSmssFilePath", 0), Map.entry("setOwlFilePath", 0), Map.entry("setFilePath", 0));
+
+	/**
+	 * The package of the query structures, as an internal name prefix. The ones
+	 * that read a file take its path with {@code setFilePath}, and a frame reads it
+	 * in the user's Python or R process.
+	 */
+	private static final String QUERY_STRUCT_PACKAGE = "prerna/query/querystruct/";
+
+	/**
+	 * Every method name in {@link #PATH_TEXT_ARGUMENTS} and
+	 * {@link #PLATFORM_PATH_ARGUMENTS}, so a call by any other name needs no look
+	 * at the superclasses of the class it names.
+	 */
+	private static final Set<String> PATH_METHOD_NAMES = pathMethodNames();
+
+	/**
+	 * The positions of the paths a call takes as text, as {@code owner.name},
+	 * worked out once per call.
+	 */
+	private static final Map<String, Set<Integer>> PATH_POSITIONS = new ConcurrentHashMap<>();
+
+	/**
+	 * The methods that take a file and that a project class inherits when it
+	 * extends a platform class, by the internal name of the platform class, worked
+	 * out once per class.
+	 */
+	private static final Map<String, List<InheritedMethod>> INHERITED_FILE_METHODS = new ConcurrentHashMap<>();
+
+	/**
 	 * The two forms of {@code loadClass}, as name and descriptor. A custom loader
 	 * supplies its classes through {@code findClass} and cannot override these.
 	 */
@@ -642,9 +793,9 @@ public class SemossClassLoader extends ClassLoader {
 
 	/**
 	 * The methods the sandbox rewrites or blocks, by owner, along with the ones in
-	 * {@link #BLOCKED_CALLS}. A method reference or method handle constant that
-	 * points at one of them would run it without the rewrite, so a class holding
-	 * one is refused.
+	 * {@link #BLOCKED_CALLS}. A method reference to one of them runs through a
+	 * method that makes the call under the sandbox's rules, and a class with a
+	 * method handle constant to one is refused.
 	 */
 	private static final Map<String, Set<String>> SANDBOXED_MEMBERS = Map.ofEntries(
 			Map.entry("java/lang/System",
@@ -674,6 +825,16 @@ public class SemossClassLoader extends ClassLoader {
 	private final String projectId;
 
 	private final List<String> approvedPackages = approvedLibraryPackages();
+
+	/**
+	 * A method a project class inherits from a platform class.
+	 *
+	 * @param access     its access flags
+	 * @param name       the method
+	 * @param descriptor the method's descriptor
+	 */
+	private record InheritedMethod(int access, String name, String descriptor) {
+	}
 
 	/**
 	 * Constructs a new SemossClassLoader with a specified parent class loader.
@@ -739,25 +900,23 @@ public class SemossClassLoader extends ClassLoader {
 	}
 
 	/**
-	 * Finds and loads the class from a .class file. This method is called when a
-	 * class is not found in the parent class loader's path.
+	 * Loads a class from its .class file in the project folder and applies the
+	 * sandbox to it. Called for a class the platform's class path does not have.
 	 *
-	 * @param name The fully qualified name of the class to load.
-	 * @return The resulting Class object.
-	 * @throws ClassNotFoundException If the class could not be found.
+	 * @param name the fully qualified name of the class to load
+	 * @return the class, or null when its file is missing or cannot be read, which
+	 *         is logged
+	 * @throws ClassNotFoundException if the sandbox refuses the class, or the class
+	 *                                was compiled for a Java version the rewrite
+	 *                                does not know
 	 */
 	private Class<?> getClass(String name) throws ClassNotFoundException {
-		// We are getting a name that looks like
-		// prerna.project.MyCustomClass
-		// and we have to convert it into the .class file name
-		// like prerna/project/MyCustomClass.class
+		// A class name such as custom.reactors.MyReactor is the file
+		// custom/reactors/MyReactor.class in the folder
 		String file = name.replace('.', File.separatorChar) + ".class";
 		byte[] b = null;
 		try {
-			// This loads the byte code data from the file
 			b = loadClassData(file);
-			// defineClass is inherited from the ClassLoader class
-			// and converts the byte array into a Class
 			if (b != null) {
 				b = applyBytecodeTransformations(b);
 				Class<?> c = defineClass(name, b, 0, b.length);
@@ -771,7 +930,7 @@ public class SemossClassLoader extends ClassLoader {
 		} catch (IllegalArgumentException e) {
 			// ASM throws this when the class file was compiled with a newer Java version
 			// than the ASM library supports ("Unsupported class file major version N").
-			// Deny the load rather than allowing untransformed bytecode through.
+			// Only rewritten bytecode is defined, so such a class is refused
 			throw new ClassNotFoundException(
 					"Class '" + name + "' cannot be sandbox-transformed (unsupported class file version"
 							+ " - upgrade asm-commons in pom.xml): " + e.getMessage(),
@@ -781,21 +940,21 @@ public class SemossClassLoader extends ClassLoader {
 	}
 
 	/**
-	 * Returns true if the given class name belongs to a JDK API that provides
-	 * private reflective access to fields or objects. Custom project reactor code
-	 * must not be able to use these APIs to bypass the SystemEngineRegistry access
-	 * controls.
-	 *
-	 * Blocked: - java.lang.reflect.* direct Field/Method/Constructor reflection -
-	 * java.lang.invoke.MethodHandles privateLookupIn() gives equivalent access -
-	 * java.lang.invoke.MethodHandles$Lookup the lookup object itself -
-	 * sun.misc.Unsafe objectFieldOffset+getObject reads any field -
-	 * jdk.internal.misc.Unsafe same capability, internal variant - the platform
-	 * classes in {@link #BLOCKED_PLATFORM_CLASSES} and their nested classes - the
-	 * platform packages in {@link #BLOCKED_PLATFORM_PACKAGES} - every platform
-	 * class that requires an admin - the JDK packages in
-	 * {@link #BLOCKED_JDK_PACKAGES} - the JDK classes in
-	 * {@link #BLOCKED_JDK_CLASSES} and their nested classes
+	 * True for a class project reactor code can never use. The name alone decides:
+	 * <ul>
+	 * <li>the platform classes in {@link #BLOCKED_PLATFORM_CLASSES}, the platform
+	 * packages in {@link #BLOCKED_PLATFORM_PACKAGES}, and every platform class that
+	 * requires an admin ({@link #requiresAdmin(String)})</li>
+	 * <li>the JDK packages in {@link #BLOCKED_JDK_PACKAGES} and the JDK classes in
+	 * {@link #BLOCKED_JDK_CLASSES}</li>
+	 * <li>the library classes in {@link #BLOCKED_LIBRARY_CLASSES}, and the Jackson
+	 * classes {@link SandboxedJackson#isBlocked(String)} names</li>
+	 * <li>the JDK classes for reflection, processes, script engines, sockets,
+	 * threads, object deserialization and JVM diagnostics, which are checked one by
+	 * one below</li>
+	 * </ul>
+	 * A class listed by its full name in one of the tables is blocked with its
+	 * nested classes.
 	 *
 	 * @param name fully-qualified class name
 	 * @return true if this class must not be loaded by project reactor code
@@ -832,7 +991,7 @@ public class SemossClassLoader extends ClassLoader {
 		if (SandboxedJackson.isBlocked(name)) {
 			return true;
 		}
-		// Reflection / field access
+		// Reflection and direct field access
 		if (name.startsWith("java.lang.reflect.")) {
 			return true;
 		}
@@ -854,7 +1013,7 @@ public class SemossClassLoader extends ClassLoader {
 			return true;
 		}
 
-		// Script engines - execute arbitrary code bypassing bytecode transformation
+		// Script engines
 		if (name.startsWith("javax.script.")) {
 			return true;
 		}
@@ -865,7 +1024,7 @@ public class SemossClassLoader extends ClassLoader {
 			return true;
 		}
 
-		// Raw networking - data exfiltration / internal service access
+		// Sockets and socket channels; HTTP calls go through HttpHelperUtility
 		if (name.equals("java.net.Socket")) {
 			return true;
 		}
@@ -888,7 +1047,7 @@ public class SemossClassLoader extends ClassLoader {
 			return true;
 		}
 
-		// Thread creation - fork bombs, classloader replacement, context leaks
+		// Threads and thread pools; work on other threads goes through SignedInTasks
 		if (name.equals("java.lang.Thread")) {
 			return true;
 		}
@@ -902,12 +1061,12 @@ public class SemossClassLoader extends ClassLoader {
 			return true;
 		}
 
-		// Deserialization gadget chains
+		// Java object deserialization
 		if (name.equals("java.io.ObjectInputStream")) {
 			return true;
 		}
 
-		// JVM diagnostics / classpath disclosure
+		// JVM diagnostics
 		if (name.startsWith("java.lang.management.")) {
 			return true;
 		}
@@ -1054,6 +1213,156 @@ public class SemossClassLoader extends ClassLoader {
 		}
 		return INHERITS_BLOCKED_CALLS.computeIfAbsent(internalName,
 				type -> platformSuperclasses(type).stream().anyMatch(BLOCKED_CALLS::containsKey));
+	}
+
+	/**
+	 * Every method name with a path position in {@link #PATH_TEXT_ARGUMENTS} or
+	 * {@link #PLATFORM_PATH_ARGUMENTS}.
+	 *
+	 * @return the method names
+	 */
+	private static Set<String> pathMethodNames() {
+		Set<String> names = new HashSet<>();
+		PATH_TEXT_ARGUMENTS.values().forEach(methods -> names.addAll(methods.keySet()));
+		PLATFORM_PATH_ARGUMENTS.values().forEach(methods -> names.addAll(methods.keySet()));
+		return Set.copyOf(names);
+	}
+
+	/**
+	 * The positions of the paths a call takes as text, looked up on the class the
+	 * call names and then on its superclasses on the platform's side. A constructor
+	 * is only looked up on its own class, since it is not inherited.
+	 *
+	 * @param owner the internal name of the class the call names
+	 * @param name  the method
+	 * @return the positions, empty when the call takes no path as text
+	 */
+	private static Set<Integer> pathPositions(String owner, String name) {
+		if (!PATH_METHOD_NAMES.contains(name)) {
+			return Set.of();
+		}
+		Set<Integer> own = listedPathPositions(owner, name);
+		if (!own.isEmpty() || "<init>".equals(name)) {
+			return own;
+		}
+		return PATH_POSITIONS.computeIfAbsent(owner + "." + name, call -> {
+			for (String ancestor : platformSuperclasses(owner)) {
+				Set<Integer> inherited = listedPathPositions(ancestor, name);
+				if (!inherited.isEmpty()) {
+					return inherited;
+				}
+			}
+			return Set.of();
+		});
+	}
+
+	/**
+	 * The positions {@link #PATH_TEXT_ARGUMENTS} and
+	 * {@link #PLATFORM_PATH_ARGUMENTS} list for one class's method.
+	 *
+	 * @param owner the internal name of the class
+	 * @param name  the method
+	 * @return the positions, empty when neither lists the method
+	 */
+	private static Set<Integer> listedPathPositions(String owner, String name) {
+		Integer position = PATH_TEXT_ARGUMENTS.getOrDefault(owner, Map.of()).get(name);
+		if (position != null) {
+			return Set.of(position);
+		}
+		return PLATFORM_PATH_ARGUMENTS.getOrDefault(owner, Map.of()).getOrDefault(name, Set.of());
+	}
+
+	/**
+	 * The position of the path a call takes when the platform may name that file to
+	 * the user's Python or R process: an engine method in
+	 * {@link #ENGINE_PATH_ARGUMENTS}, or {@code setFilePath} on a query structure.
+	 *
+	 * @param owner the internal name of the class the call names
+	 * @param name  the method
+	 * @return the position, or -1 when the call is no such call
+	 */
+	private static int sharedPathPosition(String owner, String name) {
+		if (owner.startsWith(ENGINE_PACKAGE)) {
+			return ENGINE_PATH_ARGUMENTS.getOrDefault(name, -1);
+		}
+		return owner.startsWith(QUERY_STRUCT_PACKAGE) && "setFilePath".equals(name) ? 0 : -1;
+	}
+
+	/**
+	 * The rule for an argument that is a path as text, an array of them, or a list
+	 * of paths or files.
+	 *
+	 * @param owner    the internal name of the class the call names
+	 * @param name     the method
+	 * @param position the position of the argument
+	 * @param type     the argument's descriptor
+	 * @return the rule, or null when the argument is no such path
+	 */
+	private static ValueRule pathTextRule(String owner, String name, int position, String type) {
+		boolean text = STRING_DESCRIPTOR.equals(type);
+		if (!text && !PATH_TEXTS_RULE.type().equals(type) && !LIST_DESCRIPTOR.equals(type)) {
+			return null;
+		}
+		if (position == sharedPathPosition(owner, name)) {
+			return text ? SHARED_PATH_RULE : LIST_DESCRIPTOR.equals(type) ? SHARED_PATHS_RULE : null;
+		}
+		if (LIST_DESCRIPTOR.equals(type) || !pathPositions(owner, name).contains(position)) {
+			return null;
+		}
+		return text ? PATH_TEXT_RULE : PATH_TEXTS_RULE;
+	}
+
+	/**
+	 * True when a call hands over a file, whether as text or as a value
+	 * {@link #ARGUMENT_RULES} lists.
+	 *
+	 * @param owner      the internal name of the class the call names
+	 * @param name       the method
+	 * @param descriptor the method's descriptor
+	 * @return true if an argument of the call has a rule
+	 */
+	private static boolean takesAFile(String owner, String name, String descriptor) {
+		Type[] arguments = Type.getArgumentTypes(descriptor);
+		for (int i = 0; i < arguments.length; i++) {
+			String type = arguments[i].getDescriptor();
+			if (ARGUMENT_RULES.containsKey(type) || pathTextRule(owner, name, i, type) != null) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * The methods that take a file and that a project class inherits when it
+	 * extends a platform class. An abstract method is left out, since it has no
+	 * platform code.
+	 *
+	 * @param superName the internal name of the platform class
+	 * @return the methods, nearest declaration first
+	 */
+	private static List<InheritedMethod> inheritedFileMethods(String superName) {
+		return INHERITED_FILE_METHODS.computeIfAbsent(superName, parent -> {
+			Map<String, InheritedMethod> methods = new LinkedHashMap<>();
+			try {
+				Class<?> type = Class.forName(parent.replace('/', '.'), false,
+						SemossClassLoader.class.getClassLoader());
+				for (; type != null; type = type.getSuperclass()) {
+					for (Method method : type.getDeclaredMethods()) {
+						int access = method.getModifiers();
+						String descriptor = Type.getMethodDescriptor(method);
+						// A bridge is left out: it calls the method it stands for on the same object
+						if ((access & (Modifier.PUBLIC | Modifier.PROTECTED)) != 0 && !method.isSynthetic()
+								&& takesAFile(parent, method.getName(), descriptor)) {
+							methods.putIfAbsent(method.getName() + descriptor,
+									new InheritedMethod(access, method.getName(), descriptor));
+						}
+					}
+				}
+			} catch (ClassNotFoundException | LinkageError e) {
+				classLogger.debug("No platform class {} to look up inherited file methods on", parent, e);
+			}
+			return methods.values().stream().filter(method -> !Modifier.isAbstract(method.access())).toList();
+		});
 	}
 
 	/**
@@ -1493,16 +1802,17 @@ public class SemossClassLoader extends ClassLoader {
 	}
 
 	/**
-	 * Overrides the default class loading strategy. Blocks access to reflection
-	 * APIs that could be used to bypass SystemEngineRegistry access controls, then
-	 * attempts the parent class loader (standard delegation), and falls back to
-	 * loading from the custom folder location if not found.
+	 * Loads a class under the block list: first the way
+	 * {@link #loadClass(String, boolean)} finds it, and then from the project
+	 * folder. A {@code prerna.*} class only ever comes from the platform, never
+	 * from the project folder.
 	 *
-	 * @param name The fully qualified name of the class.
-	 * @return The resulting Class object.
-	 * @throws ClassNotFoundException If the class is blocked, or could not be found
-	 *                                in either the parent loader or the custom
-	 *                                path.
+	 * @param name the fully qualified name of the class
+	 * @return the class, or null when the project folder has no readable class file
+	 *         for it either
+	 * @throws ClassNotFoundException if the class is blocked, the sandbox refuses
+	 *                                it, or it is a {@code prerna.*} class the
+	 *                                platform does not have
 	 */
 	@Override
 	public Class<?> loadClass(String name) throws ClassNotFoundException {
@@ -1530,20 +1840,19 @@ public class SemossClassLoader extends ClassLoader {
 				throw new ClassNotFoundException(
 						"Classes in 'prerna.*' packages cannot be loaded from project reactor folders: " + name);
 			}
-			classLogger.info("Project Specific Class " + name);
+			classLogger.info("Project Specific Class {}", name);
 			retClass = getClass(name);
 		}
 		return retClass;
 	}
 
 	/**
-	 * Reads the raw bytecode of a class file from the custom folder location.
-	 * 
-	 * TODO: Need to incorporate loading jars. Not right now
+	 * Reads a class file from the project folder. A project's jars have a loader of
+	 * their own, {@link SemossProjectJarClassLoader}.
 	 *
-	 * @param name The relative path of the .class file to load.
-	 * @return A byte array containing the class data.
-	 * @throws IOException If there is a problem reading the file.
+	 * @param name the path of the .class file, relative to the folder
+	 * @return the content of the class file
+	 * @throws IOException if the file is missing or cannot be read
 	 */
 	private byte[] loadClassData(String name) throws IOException {
 		try (FileInputStream stream = new FileInputStream(new File(folder + "/" + name))) {
@@ -1552,12 +1861,12 @@ public class SemossClassLoader extends ClassLoader {
 	}
 
 	/**
-	 * Finds the specified class. This method is overridden from ClassLoader. In
-	 * this implementation, it delegates to the parent's findClass method.
+	 * Always throws, like the JDK method it calls: the classes of the project
+	 * folder are loaded by {@link #loadClass(String)}.
 	 *
-	 * @param name The fully qualified name of the class.
-	 * @return The resulting Class object.
-	 * @throws ClassNotFoundException If the class could not be found.
+	 * @param name the fully qualified name of the class
+	 * @return nothing, since the method always throws
+	 * @throws ClassNotFoundException always
 	 */
 	@Override
 	protected Class findClass(String name) throws ClassNotFoundException {
@@ -1579,8 +1888,8 @@ public class SemossClassLoader extends ClassLoader {
 	 * {@code classInternalName -> constructorDescriptor -> [factoryName, factoryDescriptor]}
 	 *
 	 * <p>
-	 * Every constructor overload of each type must be present so that a suppressed
-	 * {@code NEW} always finds a matching factory entry. Constructors that carry no
+	 * Every constructor overload of each type has an entry, since a constructor
+	 * without one is replaced with a call that throws. Constructors that carry no
 	 * path information (e.g. {@code FileDescriptor}-based ones) are mapped to
 	 * passthrough factories.
 	 */
@@ -1658,18 +1967,25 @@ public class SemossClassLoader extends ClassLoader {
 	}
 
 	/**
-	 * Applies all bytecode transformations to a raw class byte array:
+	 * Applies the sandbox's rules to the calls of one class:
 	 * <ul>
-	 * <li>Redirects {@code new File(...)}, {@code new FileInputStream(String)}, and
-	 * {@code new FileOutputStream(String[,boolean])} through
-	 * {@link SandboxedJavaExecution} factory methods that enforce the sandbox
-	 * root.</li>
+	 * <li>Redirects the constructors in {@link #CONSTRUCTOR_REDIRECTS}, such as
+	 * {@code new File(...)} and {@code new FileInputStream(...)}, through factory
+	 * methods that enforce the sandbox root.</li>
+	 * <li>Puts the files, paths, URLs and XML sources the class hands to the JDK,
+	 * the platform or a shared library under the path rule
+	 * ({@link #ARGUMENT_RULES}, {@link #PATH_TEXT_ARGUMENTS},
+	 * {@link #PLATFORM_PATH_ARGUMENTS} and {@link #ENGINE_PATH_ARGUMENTS}).</li>
 	 * <li>Redirects {@code Paths.get(...)} and {@code Path.of(...)} through
 	 * sandboxed equivalents.</li>
 	 * <li>Replaces {@code System.getenv()} / {@code System.getenv(String)} with
 	 * {@code null}, hiding host environment variables.</li>
-	 * <li>Replaces all {@code Runtime.exec(...)} overloads with a call that throws
+	 * <li>Replaces the calls in {@link #BLOCKED_CALLS}, all
+	 * {@code Runtime.exec(...)} overloads, and the static calls into a system
+	 * database class that ask no security question with a call that throws
 	 * {@link SecurityException}.</li>
+	 * <li>Keeps every class loader the class gets or creates a sandbox loader, and
+	 * every XML factory and JSON mapper it uses set up by the sandbox.</li>
 	 * <li>Writes a class compiled for Java 1.4 or older at
 	 * {@link #OLDEST_WRITTEN_VERSION}, so the class constants the rewritten calls
 	 * pass are valid in it.</li>
@@ -1684,6 +2000,12 @@ public class SemossClassLoader extends ClassLoader {
 	 *
 	 * @param original raw bytecode of the class to transform
 	 * @return transformed bytecode
+	 * @throws SecurityException        if the class extends a class project code
+	 *                                  cannot extend, names a sandbox class, or
+	 *                                  holds another thing the sandbox refuses when
+	 *                                  a class loads
+	 * @throws IllegalArgumentException if the class was compiled for a Java version
+	 *                                  the ASM library does not know
 	 */
 	static byte[] applyBytecodeTransformations(byte[] original) {
 		ClassReader cr = new ClassReader(original);
@@ -1711,6 +2033,8 @@ public class SemossClassLoader extends ClassLoader {
 				try {
 					return super.getCommonSuperClass(type1, type2);
 				} catch (Exception e) {
+					// ASM looks both types up on the platform class path, which does not have
+					// the project's own classes
 					return "java/lang/Object";
 				}
 			}
@@ -1723,6 +2047,12 @@ public class SemossClassLoader extends ClassLoader {
 	// ASM visitor - class level
 	// -------------------------------------------------------------------------
 
+	/**
+	 * Rewrites one class: refuses what a project class cannot extend or implement,
+	 * moves a custom class loader under the sandbox, hands each method body to a
+	 * {@link SandboxMethodVisitor}, and adds the methods that method references and
+	 * inherited file methods go through.
+	 */
 	private static final class SandboxClassVisitor extends ClassVisitor {
 
 		private final Map<String, Integer> methodLocals;
@@ -1863,6 +2193,7 @@ public class SemossClassLoader extends ClassLoader {
 				return false;
 			}
 			String owner = handle.getOwner();
+			// the code of the class itself is rewritten where it stands
 			if (owner.equals(this.className)) {
 				return false;
 			}
@@ -1872,8 +2203,11 @@ public class SemossClassLoader extends ClassLoader {
 			if (!isPlatformSide(owner)) {
 				return false;
 			}
+			// a class that has a rule of its own, or a method that takes a file or returns
+			// a class loader
 			String descriptor = handle.getDesc();
 			if (CONSTRUCTOR_REDIRECTS.containsKey(owner) || PATH_TEXT_ARGUMENTS.containsKey(owner)
+					|| PLATFORM_PATH_ARGUMENTS.containsKey(owner) || takesAFile(owner, handle.getName(), descriptor)
 					|| LOADER_BASES.containsKey(owner) || FILE.equals(owner) || XML_FACTORY_LOOKUPS.containsKey(owner)
 					|| XML_USES.containsKey(owner) || SYSTEM_ID_ARGUMENTS.containsKey(owner)
 					|| XPATH_CLASSES.contains(owner) || jsonMapperBase(owner) != null
@@ -1882,6 +2216,7 @@ public class SemossClassLoader extends ClassLoader {
 					|| descriptor.endsWith(")" + SandboxedPdfBox.PD_RECTANGLE_DESCRIPTOR)) {
 				return true;
 			}
+			// an argument of one of these types has a rule, whatever class the method is in
 			for (String argument : ARGUMENT_RULES.keySet()) {
 				if (descriptor.contains(argument)) {
 					return true;
@@ -1914,10 +2249,79 @@ public class SemossClassLoader extends ClassLoader {
 		}
 
 		/**
-		 * Adds the methods {@link #throughRewrite(Handle)} handed out.
+		 * The methods that take a file and that this class inherits from a platform
+		 * class. A class loader has none here: the sandbox class it is moved onto has
+		 * the rules for its files.
+		 *
+		 * @return the methods, empty when the class extends another project class
+		 */
+		private List<InheritedMethod> inheritedFiles() {
+			if (this.isInterface || this.originalSuper == null || this.sandboxSuper != null
+					|| !isPlatformSide(this.originalSuper)) {
+				return List.of();
+			}
+			return inheritedFileMethods(this.originalSuper);
+		}
+
+		/**
+		 * True when a call this class makes on itself runs a final method of the
+		 * platform class it extends, and that method takes a file.
+		 *
+		 * @param owner      the internal name of the class the call names
+		 * @param name       the method
+		 * @param descriptor the method's descriptor
+		 * @return true if the call is to such a method
+		 */
+		boolean callsInheritedFinalFileMethod(String owner, String name, String descriptor) {
+			return owner.equals(this.className)
+					&& inheritedFiles().stream().anyMatch(inherited -> Modifier.isFinal(inherited.access())
+							&& inherited.name().equals(name) && inherited.descriptor().equals(descriptor));
+		}
+
+		/**
+		 * Gives the class its own version of each method it inherits from a platform
+		 * class that takes a file, unless it declares the method itself. A call to the
+		 * method can name this class, which says nothing about the platform method
+		 * behind it. This version makes the call to the platform class, through the
+		 * rewrite like any other, so the file follows the path rule. A final method
+		 * cannot have one, see
+		 * {@link #callsInheritedFinalFileMethod(String, String, String)}.
+		 */
+		private void keepInheritedFilesInSandbox() {
+			for (InheritedMethod inherited : inheritedFiles()) {
+				if (Modifier.isFinal(inherited.access())
+						|| this.declaredMethods.contains(inherited.name() + inherited.descriptor())) {
+					continue;
+				}
+				boolean isStatic = Modifier.isStatic(inherited.access());
+				int access = inherited.access() & (Opcodes.ACC_PUBLIC | Opcodes.ACC_PROTECTED | Opcodes.ACC_STATIC);
+				MethodVisitor mv = visitMethod(access | Opcodes.ACC_SYNTHETIC, inherited.name(), inherited.descriptor(),
+						null, null);
+				mv.visitCode();
+				int local = 0;
+				if (!isStatic) {
+					mv.visitVarInsn(Opcodes.ALOAD, local++);
+				}
+				for (Type argument : Type.getArgumentTypes(inherited.descriptor())) {
+					mv.visitVarInsn(argument.getOpcode(Opcodes.ILOAD), local);
+					local += argument.getSize();
+				}
+				mv.visitMethodInsn(isStatic ? Opcodes.INVOKESTATIC : Opcodes.INVOKESPECIAL, this.originalSuper,
+						inherited.name(), inherited.descriptor(), false);
+				mv.visitInsn(Type.getReturnType(inherited.descriptor()).getOpcode(Opcodes.IRETURN));
+				// The class writer works out the stack and local sizes
+				mv.visitMaxs(0, 0);
+				mv.visitEnd();
+			}
+		}
+
+		/**
+		 * Adds the methods {@link #throughRewrite(Handle)} handed out and the ones
+		 * {@link #keepInheritedFilesInSandbox()} writes.
 		 */
 		@Override
 		public void visitEnd() {
+			keepInheritedFilesInSandbox();
 			int visibility = this.isInterface ? Opcodes.ACC_PUBLIC : Opcodes.ACC_PRIVATE;
 			for (int i = 0; i < this.references.size(); i++) {
 				Handle handle = this.references.get(i);
@@ -2215,6 +2619,15 @@ public class SemossClassLoader extends ClassLoader {
 			super.visitInsn(opcode);
 		}
 
+		/**
+		 * Writes one call under the sandbox's rules, the first that covers it: a
+		 * constructor or an XML call that has a stand-in, a call on a class loader, a
+		 * refused call, which is replaced with one that throws, and the {@code System},
+		 * {@code Class}, {@code Runtime} and file calls that have a sandboxed version.
+		 * The files and paths among the arguments are put under the path rule first
+		 * ({@link #keepPathsInSandbox}). Any other call is written as it is, with the
+		 * class loader it returns, if any, kept in the sandbox.
+		 */
 		@Override
 		public void visitMethodInsn(int opcode, String owner, String name, String descriptor, boolean itf) {
 			suppressNextDup = false;
@@ -2345,7 +2758,7 @@ public class SemossClassLoader extends ClassLoader {
 			}
 
 			// ------------------------------------------------------------------
-			// Block System.exit / Runtime.halt - would kill the entire JVM.
+			// System.exit and Runtime.halt throw, since one JVM serves every user.
 			// ------------------------------------------------------------------
 			if (opcode == Opcodes.INVOKESTATIC && "java/lang/System".equals(owner) && "exit".equals(name)) {
 				super.visitInsn(Opcodes.POP); // pop the int status arg
@@ -2360,15 +2773,11 @@ public class SemossClassLoader extends ClassLoader {
 			}
 
 			// ------------------------------------------------------------------
-			// Sandbox Class.forName - the single-arg overload is safe because it
-			// uses the calling class's classloader (SemossClassLoader), which
-			// already enforces isReflectionApiBlocked. We still route it through
-			// sandboxedForName so the block-list is checked before the load.
-			//
-			// The three-arg overload (String, boolean, ClassLoader) is dangerous:
-			// the caller could pass ClassLoader.getSystemClassLoader() to bypass
-			// SemossClassLoader entirely. We strip the extra args and fall back to
-			// the sandboxed single-arg version.
+			// Class.forName goes to sandboxedForName, which checks the block list
+			// and finds the class through the sandbox loader of the calling class.
+			// It takes the name and the calling class, so the three-argument form
+			// (String, boolean, ClassLoader) first drops its loader and its
+			// initialize flag.
 			// ------------------------------------------------------------------
 			if (opcode == Opcodes.INVOKESTATIC && "java/lang/Class".equals(owner) && "forName".equals(name)) {
 				if ("(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;".equals(descriptor)) {
@@ -2385,7 +2794,7 @@ public class SemossClassLoader extends ClassLoader {
 			}
 
 			// ------------------------------------------------------------------
-			// Block System.getenv - return null instead of exposing env vars.
+			// System.getenv returns null: the environment stays with the platform.
 			// ------------------------------------------------------------------
 			if (opcode == Opcodes.INVOKESTATIC && "java/lang/System".equals(owner) && "getenv".equals(name)) {
 				if ("(Ljava/lang/String;)Ljava/lang/String;".equals(descriptor)) {
@@ -2397,9 +2806,9 @@ public class SemossClassLoader extends ClassLoader {
 			}
 
 			// ------------------------------------------------------------------
-			// Sandbox System.getProperty - route through SandboxedJavaExecution which
-			// allows the default safe set + any platform-registered properties,
-			// and blocks everything else.
+			// System.getProperty goes through SandboxedJavaExecution, which answers
+			// for its default set and any platform-registered properties.
+			// System.getProperties returns null.
 			// ------------------------------------------------------------------
 			if (opcode == Opcodes.INVOKESTATIC && "java/lang/System".equals(owner) && "getProperty".equals(name)) {
 				if ("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;".equals(descriptor)) {
@@ -2417,8 +2826,8 @@ public class SemossClassLoader extends ClassLoader {
 			}
 
 			// ------------------------------------------------------------------
-			// Block System.setProperty / clearProperty / setProperties -
-			// would affect JVM-wide state for all users.
+			// System.setProperty, clearProperty and setProperties throw, since every
+			// user of the JVM shares the system properties.
 			// ------------------------------------------------------------------
 			if (opcode == Opcodes.INVOKESTATIC && "java/lang/System".equals(owner)
 					&& ("setProperty".equals(name) || "clearProperty".equals(name) || "setProperties".equals(name))) {
@@ -2435,8 +2844,8 @@ public class SemossClassLoader extends ClassLoader {
 			}
 
 			// ------------------------------------------------------------------
-			// Block Thread.getAllStackTraces - reveals stack traces of all
-			// threads across all users (information disclosure).
+			// Thread.getAllStackTraces returns null: the threads of the JVM serve
+			// every user.
 			// ------------------------------------------------------------------
 			if (opcode == Opcodes.INVOKESTATIC && "java/lang/Thread".equals(owner)
 					&& "getAllStackTraces".equals(name)) {
@@ -2445,9 +2854,8 @@ public class SemossClassLoader extends ClassLoader {
 			}
 
 			// ------------------------------------------------------------------
-			// Block Files.createSymbolicLink - reactor code could create a
-			// symlink inside the chroot pointing to a path outside it, then
-			// read through it via the admin-symlink path in sanitize().
+			// Files.createSymbolicLink throws: the links in a user's folder are made
+			// by the platform.
 			// ------------------------------------------------------------------
 			if (opcode == Opcodes.INVOKESTATIC && "java/nio/file/Files".equals(owner)
 					&& "createSymbolicLink".equals(name)) {
@@ -2460,7 +2868,8 @@ public class SemossClassLoader extends ClassLoader {
 			}
 
 			// ------------------------------------------------------------------
-			// Block FileChannel.open - NIO channel bypass for file access.
+			// FileChannel.open throws: files are opened through the calls that follow
+			// the path rule.
 			// ------------------------------------------------------------------
 			if (opcode == Opcodes.INVOKESTATIC && "java/nio/channels/FileChannel".equals(owner)
 					&& "open".equals(name)) {
@@ -2473,8 +2882,8 @@ public class SemossClassLoader extends ClassLoader {
 			}
 
 			// ------------------------------------------------------------------
-			// Block URL.openStream / URL.openConnection - HTTP calls to
-			// arbitrary external endpoints (data exfiltration).
+			// URL.openStream and URL.openConnection throw: HTTP calls go through
+			// HttpHelperUtility, which applies the request lists.
 			// ------------------------------------------------------------------
 			if (opcode == Opcodes.INVOKEVIRTUAL && "java/net/URL".equals(owner)
 					&& ("openStream".equals(name) || "openConnection".equals(name))) {
@@ -2505,9 +2914,9 @@ public class SemossClassLoader extends ClassLoader {
 			}
 
 			// ------------------------------------------------------------------
-			// Sandbox File.getParentFile / File.getParent - return null if the
-			// parent would escape the chroot, matching natural JVM behaviour at
-			// the filesystem root.
+			// The File methods that report a path answer as seen from the user's
+			// folder: the parent of that folder is null, as it is at the root of a
+			// file system.
 			// ------------------------------------------------------------------
 			if (opcode == Opcodes.INVOKEVIRTUAL && "java/io/File".equals(owner)) {
 				if ("getParentFile".equals(name)) {
@@ -2541,7 +2950,7 @@ public class SemossClassLoader extends ClassLoader {
 			// Block Runtime.exec - pop all args + instance, then throw.
 			// ------------------------------------------------------------------
 			if (opcode == Opcodes.INVOKEVIRTUAL && "java/lang/Runtime".equals(owner) && "exec".equals(name)) {
-				// Pop constructor args right-to-left (top of stack first).
+				// Pop the arguments right-to-left (top of stack first).
 				for (Type argType : Type.getArgumentTypes(descriptor)) {
 					super.visitInsn(argType.getSize() == 2 ? Opcodes.POP2 : Opcodes.POP);
 				}
@@ -2551,6 +2960,8 @@ public class SemossClassLoader extends ClassLoader {
 				return;
 			}
 
+			// A setting read from RDF_Map and a properties file go through their
+			// sandboxed versions, which keep the hidden settings and the path rule
 			if (opcode == Opcodes.INVOKESTATIC && "prerna/util/Utility".equals(owner)) {
 				if ("getDIHelperProperty".equals(name) && "(Ljava/lang/String;)Ljava/lang/String;".equals(descriptor)) {
 					super.visitMethodInsn(Opcodes.INVOKESTATIC, SANDBOX, "sandboxedPlatformProperty",
@@ -2574,7 +2985,9 @@ public class SemossClassLoader extends ClassLoader {
 		 * <li>a {@code File} or {@code Path} argument of a call into the JDK, the
 		 * platform or a shared library, which opens it outside the rewrite;</li>
 		 * <li>the text argument of a call listed in
-		 * {@link SemossClassLoader#PATH_TEXT_ARGUMENTS};</li>
+		 * {@link SemossClassLoader#PATH_TEXT_ARGUMENTS},
+		 * {@link SemossClassLoader#PLATFORM_PATH_ARGUMENTS} or
+		 * {@link SemossClassLoader#ENGINE_PATH_ARGUMENTS};</li>
 		 * <li>the file itself, for a {@code File} method that reads or changes the file
 		 * system.</li>
 		 * </ul>
@@ -2593,10 +3006,12 @@ public class SemossClassLoader extends ClassLoader {
 			// path, URL and XML arguments, unless its class only works out paths from
 			// them and the call is no such File method
 			boolean onFile = FILE.equals(owner) && FILE_IO_METHODS.contains(name);
-			boolean opensArguments = this.owner.isPlatformSide(owner)
-					&& (onFile || !PATH_ARITHMETIC_CLASSES.contains(owner));
-			Map<String, Integer> pathText = PATH_TEXT_ARGUMENTS.get(owner);
-			int textArgument = pathText == null ? -1 : pathText.getOrDefault(name, -1);
+			// A call to a final method this class inherits follows the rules of the
+			// platform class it extends
+			String declaring = this.owner.callsInheritedFinalFileMethod(owner, name, descriptor) ? this.originalSuper
+					: owner;
+			boolean opensArguments = this.owner.isPlatformSide(declaring)
+					&& (onFile || !PATH_ARITHMETIC_CLASSES.contains(declaring));
 			Map<String, Integer> systemIds = SYSTEM_ID_ARGUMENTS.get(owner);
 			int systemIdArgument = systemIds == null ? -1 : systemIds.getOrDefault(name + descriptor, -1);
 
@@ -2606,8 +3021,9 @@ public class SemossClassLoader extends ClassLoader {
 			int first = arguments.length;
 			for (int i = arguments.length - 1; i >= 0; i--) {
 				String type = arguments[i].getDescriptor();
-				if (i == textArgument && STRING_DESCRIPTOR.equals(type)) {
-					rules[i] = PATH_TEXT_RULE;
+				ValueRule pathText = pathTextRule(declaring, name, i, type);
+				if (pathText != null) {
+					rules[i] = pathText;
 				} else if (i == systemIdArgument && STRING_DESCRIPTOR.equals(type)) {
 					rules[i] = SYSTEM_ID_RULE;
 				} else if (i == systemIdArgument && URL_DESCRIPTOR.equals(type)) {

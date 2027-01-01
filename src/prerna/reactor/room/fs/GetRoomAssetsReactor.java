@@ -33,8 +33,10 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.FileSystemUtil;
-import prerna.util.Utility;
 
+/**
+ * Reads one file of a room and returns its contents as UTF-8 text.
+ */
 public class GetRoomAssetsReactor extends AbstractRoomAssetsReactor {
 
 	public GetRoomAssetsReactor() {
@@ -51,11 +53,6 @@ public class GetRoomAssetsReactor extends AbstractRoomAssetsReactor {
 		if (filePath == null || (filePath = filePath.trim()).isEmpty()) {
 			throw new IllegalArgumentException("Must pass a filePath for the file to retrieve");
 		}
-		filePath = filePath.replace("\\", "/");
-		if (!filePath.startsWith("/")) {
-			filePath = "/" + filePath;
-		}
-		filePath = Utility.normalizePath(filePath);
 
 		String output = FileSystemUtil.getAssetAsString(roomFolder, filePath);
 		return new NounMetadata(output, PixelDataType.CONST_STRING, PixelOperationType.OPERATION);

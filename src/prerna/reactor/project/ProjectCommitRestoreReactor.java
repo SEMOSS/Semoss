@@ -52,6 +52,7 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
 import prerna.util.Utility;
+import prerna.util.git.GitRepoGuard;
 import prerna.util.git.ProjectSpace;
 
 public class ProjectCommitRestoreReactor extends AbstractReactor {
@@ -92,7 +93,7 @@ public class ProjectCommitRestoreReactor extends AbstractReactor {
 					"Commit " + commitId + " references a nested assets repository that is not available locally");
 		}
 
-		try (Git assetsGit = Git.open(assetsFolder); RevWalk walk = new RevWalk(assetsGit.getRepository())) {
+		try (Git assetsGit = GitRepoGuard.open(assetsFolder); RevWalk walk = new RevWalk(assetsGit.getRepository())) {
 			ObjectId originalAssetsHead = assetsGit.getRepository().resolve("HEAD");
 			if (originalAssetsHead == null) {
 				throw new IllegalArgumentException("Nested assets repository has no HEAD commit");
@@ -146,7 +147,7 @@ public class ProjectCommitRestoreReactor extends AbstractReactor {
 		IProject project = Utility.getProject(projectId);
 		String versionFolder = space.versionFolder();
 
-		try (Git thisGit = Git.open(new File(versionFolder))) {
+		try (Git thisGit = GitRepoGuard.open(new File(versionFolder))) {
 			ObjectId commitObjectId = thisGit.getRepository().resolve(commitId);
 			if (commitObjectId == null) {
 				throw new IllegalArgumentException("Commit id " + commitId + " not found");

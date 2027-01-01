@@ -101,13 +101,13 @@ public class ReplayStepReactor extends AbstractReactor {
 	/**
 	 * Replays steps from a specified recording file.
 	 *
-	 * @param inputs     A map of input values for TYPE steps.
-	 * @param nameOrPath The name or path of the recording file.
-	 * @param tabId      The ID of the tab to replay the steps on.
+	 * @param inputs A map of input values for TYPE steps.
+	 * @param name   The name of the recording file.
+	 * @param tabId  The ID of the tab to replay the steps on.
 	 * @return A {@link ScreenshotResponse} captured after the replay.
 	 */
-	public ScreenshotResponse replayFromFile(Map<String, Object> inputs, String nameOrPath, String tabId) {
-		StepsEnvelope env = PlaywrightUtility.loadStepsFromFile(projectId, nameOrPath);
+	public ScreenshotResponse replayFromFile(Map<String, Object> inputs, String name, String tabId) {
+		StepsEnvelope env = PlaywrightUtility.loadStepsFromFile(projectId, name);
 		return replay(env, inputs, tabId);
 	}
 

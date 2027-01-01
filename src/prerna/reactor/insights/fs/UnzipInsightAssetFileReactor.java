@@ -30,6 +30,7 @@ package prerna.reactor.insights.fs;
 import java.io.File;
 import java.io.IOException;
 import java.util.Map;
+import java.util.zip.ZipException;
 
 import org.json.JSONObject;
 
@@ -43,6 +44,12 @@ import prerna.util.FileSystemUtil.SavedAsset;
 import prerna.util.Utility;
 import prerna.util.ZipUtils;
 
+/**
+ * Extracts a zip file of the insight folder into the folder the zip is in, and
+ * returns the files and folders this adds. A name that is already taken gets a
+ * number, unless the caller asks to override it. In a room, the files are also
+ * pushed to cloud storage in the background.
+ */
 public class UnzipInsightAssetFileReactor extends AbstractReactor {
 
 	public UnzipInsightAssetFileReactor() {
@@ -63,10 +70,9 @@ public class UnzipInsightAssetFileReactor extends AbstractReactor {
 		}
 
 		String insightFolder = this.insight.getInsightFolder().replace("\\", "/");
-		String zipFileLocation = insightFolder + "/" + fileRelativePath;
-
-		File zipFile = new File(zipFileLocation);
-		if (zipFile.exists() && !zipFile.isFile()) {
+		File zipFile = Utility.fileInFolder(insightFolder, fileRelativePath);
+		String zipFileLocation = zipFile.getPath();
+		if (!zipFile.isFile()) {
 			throw new IllegalArgumentException("Cannot find zip file '" + fileRelativePath + "'");
 		}
 
@@ -74,16 +80,19 @@ public class UnzipInsightAssetFileReactor extends AbstractReactor {
 		try {
 			extractedNames = ZipUtils.unzip(zipFileLocation, zipFile.getParent(),
 					getBoolean(ReactorKeysEnum.OVERRIDE.getKey(), false));
+		} catch (ZipException e) {
+			throw new IllegalArgumentException("Unable to unzip '" + fileRelativePath + "': " + e.getMessage(), e);
 		} catch (IOException e) {
-			throw new IllegalArgumentException("Unable to unzip file. Detailed error = " + e.getMessage());
+			throw new IllegalArgumentException("Unable to unzip '" + fileRelativePath + "'", e);
 		}
 
-		// push room to cloud storage
+		// the other nodes get the files of a room from cloud storage
 		if (this.insight.getRoomId() != null) {
 			ClusterUtil.pushRoomAsync(this.insight.getRoomId());
 		}
 
-		return FileSystemUtil.savedAssetsAsNounMetadata(FileSystemUtil.unzippedAssets(fileRelativePath, extractedNames));
+		return FileSystemUtil
+				.savedAssetsAsNounMetadata(FileSystemUtil.unzippedAssets(fileRelativePath, extractedNames));
 	}
 
 	@Override
@@ -95,9 +104,9 @@ public class UnzipInsightAssetFileReactor extends AbstractReactor {
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Unzips a zip file located in the current insight folder").key(
-				ReactorKeysEnum.FILE_PATH,
-				"The relative file path of the zip file within the current insight folder to extract")
+		return super.getReactorDefinition().description("Unzips a zip file located in the current insight folder")
+				.key(ReactorKeysEnum.FILE_PATH,
+						"The relative file path of the zip file within the current insight folder to extract")
 				.key(ReactorKeysEnum.OVERRIDE,
 						key -> key.type(Boolean.class).description(FileSystemUtil.OVERRIDE_UNZIP_DESCRIPTION))
 				.outputList(SavedAsset.class, FileSystemUtil.SAVED_ASSETS_OUTPUT_DESCRIPTION);

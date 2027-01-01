@@ -69,7 +69,7 @@ public final class GitBranchWorkspace {
 	 */
 	public static void restoreIfOnly(File folder, String path, BiPredicate<String, String> committedAndCurrent)
 			throws IOException, GitAPIException {
-		try (Git git = Git.open(folder)) {
+		try (Git git = GitRepoGuard.open(folder)) {
 			if (!git.status().addPath(path).call().getModified().contains(path)) {
 				return;
 			}
@@ -90,7 +90,7 @@ public final class GitBranchWorkspace {
 	/** Puts a folder back to what was last committed, which may be nothing. */
 	public static void discardFolder(File folder, String path) throws IOException, GitAPIException {
 		FileUtils.deleteDirectory(new File(folder, path));
-		try (Git git = Git.open(folder)) {
+		try (Git git = GitRepoGuard.open(folder)) {
 			git.checkout().setStartPoint(Constants.HEAD).addPath(path).call();
 		}
 	}
@@ -100,7 +100,7 @@ public final class GitBranchWorkspace {
 		if (!new File(workspace, Constants.DOT_GIT).exists()) {
 			return false;
 		}
-		try (Git git = Git.open(workspace)) {
+		try (Git git = GitRepoGuard.open(workspace)) {
 			return !git.status().call().isClean();
 		}
 	}
@@ -114,13 +114,13 @@ public final class GitBranchWorkspace {
 				return ref.substring(HEAD_OF_BRANCH.length());
 			}
 		}
-		try (Git git = Git.open(folder)) {
+		try (Git git = GitRepoGuard.open(folder)) {
 			return git.getRepository().getBranch();
 		}
 	}
 
 	public static boolean hasBranch(File mainFolder, String branch) throws IOException {
-		try (Git git = Git.open(mainFolder)) {
+		try (Git git = GitRepoGuard.open(mainFolder)) {
 			return git.getRepository().exactRef(Constants.R_HEADS + branch) != null;
 		}
 	}
@@ -130,7 +130,7 @@ public final class GitBranchWorkspace {
 	 */
 	public static void createBranch(File mainFolder, String branch, String startPoint)
 			throws IOException, GitAPIException {
-		try (Git git = Git.open(mainFolder)) {
+		try (Git git = GitRepoGuard.open(mainFolder)) {
 			git.branchCreate().setName(branch).setStartPoint(startPoint).call();
 		}
 	}
@@ -141,7 +141,7 @@ public final class GitBranchWorkspace {
 	 */
 	public static int commitsOnlyOn(File mainFolder, String branch) throws IOException {
 		String name = Constants.R_HEADS + branch;
-		try (Git git = Git.open(mainFolder); RevWalk walk = new RevWalk(git.getRepository())) {
+		try (Git git = GitRepoGuard.open(mainFolder); RevWalk walk = new RevWalk(git.getRepository())) {
 			Repository repo = git.getRepository();
 			walk.markStart(walk.parseCommit(repo.exactRef(name).getObjectId()));
 			for (Ref ref : repo.getRefDatabase().getRefsByPrefix(Constants.R_HEADS, Constants.R_REMOTES)) {
@@ -163,7 +163,7 @@ public final class GitBranchWorkspace {
 	 * @return the commit it was on, which a new branch can start from to get it back
 	 */
 	public static String deleteBranch(File mainFolder, String branch) throws IOException, GitAPIException {
-		try (Git git = Git.open(mainFolder)) {
+		try (Git git = GitRepoGuard.open(mainFolder)) {
 			ObjectId tip = git.getRepository().resolve(Constants.R_HEADS + branch);
 			git.branchDelete().setBranchNames(branch).setForce(true).call();
 			return tip.name();
@@ -177,7 +177,7 @@ public final class GitBranchWorkspace {
 	public static synchronized void ensure(File mainFolder, File workspace, String branch)
 			throws IOException, GitAPIException {
 		ObjectId tip;
-		try (Git main = Git.open(mainFolder)) {
+		try (Git main = GitRepoGuard.open(mainFolder)) {
 			tip = main.getRepository().resolve(Constants.R_HEADS + branch);
 			if (tip == null) {
 				throw new IllegalArgumentException("Branch '" + branch + "' does not exist");
@@ -190,11 +190,16 @@ public final class GitBranchWorkspace {
 				return;
 			}
 		}
-		try (Git git = Git.open(workspace)) {
+		try (Git git = GitRepoGuard.open(workspace)) {
 			if (tip.equals(git.getRepository().resolve(Constants.HEAD))) {
 				return;
 			}
-			git.fetch().setRemote(Constants.DEFAULT_REMOTE_NAME).call();
+			// not the remote of the settings, which an editor can point at another folder
+			String address = mainFolder.toURI().toString();
+			git.fetch().setRemote(address)
+					.setRefSpecs(new RefSpec("+" + Constants.R_HEADS + "*:" + Constants.R_REMOTES
+							+ Constants.DEFAULT_REMOTE_NAME + "/*"))
+					.setTransportConfigCallback(GitRepoGuard.requireAddress(address)).call();
 			ObjectId fetched = git.getRepository().resolve(tip.name() + "^{commit}");
 			if (fetched != null) {
 				git.merge().include(fetched).setFastForward(FastForwardMode.FF_ONLY).call();
@@ -208,13 +213,16 @@ public final class GitBranchWorkspace {
 	 */
 	public static synchronized void publishBack(File mainFolder, File workspace, String branch)
 			throws IOException, GitAPIException {
-		try (Git main = Git.open(mainFolder)) {
+		try (Git main = GitRepoGuard.open(mainFolder)) {
 			if (branch.equals(main.getRepository().getBranch())) {
 				throw new IllegalStateException("Branch '" + branch + "' is checked out in the main folder");
 			}
+			// refuses a folder whose repository points outside of it
+			GitRepoGuard.open(workspace).close();
 			String ref = Constants.R_HEADS + branch;
-			FetchResult result = main.fetch().setRemote(workspace.toURI().toString())
-					.setRefSpecs(List.of(new RefSpec(ref + ":" + ref))).call();
+			String address = workspace.toURI().toString();
+			FetchResult result = main.fetch().setRemote(address).setRefSpecs(List.of(new RefSpec(ref + ":" + ref)))
+					.setTransportConfigCallback(GitRepoGuard.requireAddress(address)).call();
 			for (TrackingRefUpdate update : result.getTrackingRefUpdates()) {
 				switch (update.getResult()) {
 				case NEW, FAST_FORWARD, NO_CHANGE -> {

@@ -33,9 +33,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.sql.Connection;
-import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.List;
 import java.util.Map;
 
@@ -44,15 +41,16 @@ import org.junit.jupiter.api.Test;
 
 import prerna.auth.AccessToken;
 import prerna.auth.User;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
-import prerna.util.ConnectionUtils;
-import prerna.util.SystemEngineRegistry;
 
-public class SecurityUserAccessKeyUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+/**
+ * The access keys a person makes for programs: making, using, listing and
+ * deleting them.
+ */
+class SecurityUserAccessKeyUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	private static final String SMSS_USER_ACCESS_KEYS_TABLE_NAME = "SMSS_USER_ACCESS_KEYS";
 	private static final String USERID_COL = "USERID";
@@ -65,12 +63,6 @@ public class SecurityUserAccessKeyUtilsUnitTests extends AbstractSecurityUtilsUn
 
 	private static final String TOKEN_NAME_COL = "TOKENNAME";
 	private static final String TOKEN_DESCRIPTION_COL = "TOKENDESCRIPTION";
-
-	private static final String SMSS_USER_TABLE_NAME = "SMSS_USER";
-	private static final String SMSS_USER_USERID_COL = SMSS_USER_TABLE_NAME + "__ID";
-	private static final String NAME_COL = SMSS_USER_TABLE_NAME + "__NAME";
-	private static final String USERNAME_COL = SMSS_USER_TABLE_NAME + "__USERNAME";
-	private static final String EMAIL_COL = SMSS_USER_TABLE_NAME + "__EMAIL";
 
 	private User user;
 	private String id = "test user id";
@@ -87,7 +79,7 @@ public class SecurityUserAccessKeyUtilsUnitTests extends AbstractSecurityUtilsUn
 	AccessToken accessToken = null;
 
 	@BeforeEach
-	void setUp() throws SQLException {
+	void registerTheUser() {
 		user = new User();
 		user.setPrimaryLogin(prerna.auth.AuthProvider.GOOGLE);
 		accessToken = new AccessToken();
@@ -97,31 +89,13 @@ public class SecurityUserAccessKeyUtilsUnitTests extends AbstractSecurityUtilsUn
 		accessToken.setEmail(email);
 		user.setGlobalAccessToken(accessToken);
 
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		// clear the session share table before each test
-		Connection conn = null;
-		Statement s = null;
-		List<String> tables = List.of(SMSS_USER_ACCESS_KEYS_TABLE_NAME, SMSS_USER_TABLE_NAME);
-		try {
-			conn = securityDb.getConnection();
-			s = conn.createStatement();
-			for (String t : tables) {
-				s.addBatch("DELETE FROM " + t);
-			}
-			s.executeBatch();
-			if (!conn.getAutoCommit()) {
-				conn.commit();
-			}
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, conn, s, null);
-		}
 		boolean success = SecurityUpdateUtils.registerUser(null, id, name, email, password, type, phone, phoneextension,
 				countrycode, admin, publisher, exporter, null);
 		assertTrue(success, "Insertion of new user was not successful");
 	}
 
 	@Test
-	void testCreateUserAccessToken() throws Exception {
+	void createUserAccessToken_savesAnUnusedKeyWithItsOwnerNameAndDescription() throws Exception {
 		String tokenName = "test token name";
 		String tokenDescription = "test token description";
 		Map<String, String> accessTokenMap = SecurityUserAccessKeyUtils.createUserAccessToken(accessToken, tokenName,
@@ -146,7 +120,7 @@ public class SecurityUserAccessKeyUtilsUnitTests extends AbstractSecurityUtilsUn
 	}
 
 	@Test
-	void testUpdateAccessTokenLastUsed() throws Exception {
+	void updateAccessTokenLastUsed_setsTheLastUsedDate() throws Exception {
 		String tokenName = "test token name";
 		String tokenDescription = "test token description";
 		// add access token to table
@@ -170,7 +144,7 @@ public class SecurityUserAccessKeyUtilsUnitTests extends AbstractSecurityUtilsUn
 	}
 
 	@Test
-	void testValidateKeysAndReturnUser() throws Exception {
+	void validateKeysAndReturnToken_returnsTheLoginTheKeyBelongsTo() throws Exception {
 		String tokenName = "test token name";
 		String tokenDescription = "test token description";
 		// add access token to table
@@ -205,7 +179,7 @@ public class SecurityUserAccessKeyUtilsUnitTests extends AbstractSecurityUtilsUn
 	}
 
 	@Test
-	void testValidateKeysAndReturnUser_givesTheKeysOwnLoginWhenTheIdHasTwo() throws Exception {
+	void validateKeysAndReturnToken_givesTheKeysOwnLoginWhenTheIdHasTwo() throws Exception {
 		// The same id signs in a second way, as another account with its own name
 		String otherType = prerna.auth.AuthProvider.MICROSOFT.getLabel();
 		String otherName = "Other Login";
@@ -229,7 +203,7 @@ public class SecurityUserAccessKeyUtilsUnitTests extends AbstractSecurityUtilsUn
 	}
 
 	@Test
-	void testDeleteUserAccessToken() throws Exception {
+	void deleteUserAccessToken_removesTheKey() throws Exception {
 		/// add user and create user access token
 		String tokenName = "test token name";
 		String tokenDescription = "test token description";
@@ -259,7 +233,7 @@ public class SecurityUserAccessKeyUtilsUnitTests extends AbstractSecurityUtilsUn
 	}
 
 	@Test
-	void testGetUserAccessKeyInfo() throws Exception {
+	void getUserAccessKeyInfo_returnsTheKeysNameDescriptionAndCreationDate() throws Exception {
 		/// add user and create user access token
 		String tokenName = "test token name";
 		String tokenDescription = "test token description";
@@ -294,7 +268,6 @@ public class SecurityUserAccessKeyUtilsUnitTests extends AbstractSecurityUtilsUn
 	// used to get a wrapper on the table to validate tests
 	// this wrapper needs to be closed after use
 	private IRawSelectWrapper getAccessKeyTableWrapper() throws Exception {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector(SMSS_USER_ACCESS_KEYS_TABLE_NAME + "__" + USERID_COL));
 		qs.addSelector(new QueryColumnSelector(SMSS_USER_ACCESS_KEYS_TABLE_NAME + "__" + TYPE_COL));

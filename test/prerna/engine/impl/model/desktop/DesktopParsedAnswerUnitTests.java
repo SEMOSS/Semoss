@@ -90,6 +90,28 @@ class DesktopParsedAnswerUnitTests {
 		assertThrows(IllegalArgumentException.class, () -> DesktopParsedAnswer.parse(text, true));
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = { "{\"rows\": {\"total\": 12}}", "```json\n{\"rows\": {\"total\": 12}}\n```",
+			"Here you go: {\"rows\": {\"total\": 12}}\nAnything else?" })
+	void aFinalAnswerWithASchemaIsItsObjectAlone(String text) {
+		assertEquals("{\"rows\": {\"total\": 12}}",
+				new DesktopParsedAnswer(text, List.of()).requireJsonMessage().message());
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "There are 12 rows.", "[12]", "{braces} can start a sentence",
+			"{\"rows\": {\"total\": 12}", "} and {" })
+	void aFinalAnswerWithASchemaIsRefusedWhenItHoldsNoObject(String text) {
+		DesktopParsedAnswer answer = new DesktopParsedAnswer(text, List.of());
+
+		assertThrows(IllegalArgumentException.class, answer::requireJsonMessage);
+	}
+
+	@Test
+	void anAnswerThatCallsToolsCanSayAnything() {
+		assertEquals(READ_SALES, READ_SALES.requireJsonMessage());
+	}
+
 	@Test
 	void theCallsAProgramNamesBesideItsTextAreKept() {
 		List<ToolCall> calls = DesktopParsedAnswer.parseCalls(

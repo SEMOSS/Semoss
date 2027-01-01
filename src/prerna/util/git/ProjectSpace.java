@@ -87,6 +87,10 @@ public record ProjectSpace(String projectId, String branch) {
 	/** The folder that stands in for app_root, which holds the version folder. */
 	public String appRoot() {
 		IProject project = Utility.getProject(this.projectId);
+		if (project == null) {
+			throw new IllegalArgumentException(
+					"Project " + this.projectId + " does not exist or cannot be loaded");
+		}
 		String name = project.getProjectName();
 		String appRoot = AssetUtility.getProjectAppRootFolder(name, this.projectId);
 		if (this.branch == null) {

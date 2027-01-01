@@ -30,6 +30,7 @@ package prerna.reactor.engine.fs;
 import java.io.File;
 import java.io.IOException;
 import java.util.Map;
+import java.util.zip.ZipException;
 
 import org.json.JSONObject;
 
@@ -49,6 +50,11 @@ import prerna.util.Utility;
 import prerna.util.ZipUtils;
 import prerna.util.git.GitRepoUtils;
 
+/**
+ * Unzips a file of the assets folder of an engine into the folder the zip file
+ * is in, commits the new files to git and pushes that folder to cloud storage.
+ * The user has to be able to edit the engine.
+ */
 public class UnzipEngineAssetFileReactor extends AbstractReactor {
 
 	public UnzipEngineAssetFileReactor() {
@@ -82,10 +88,9 @@ public class UnzipEngineAssetFileReactor extends AbstractReactor {
 
 		String assetFolder = EngineUtility.getSpecificEngineAssetsFolder(engine.getCatalogType(), engine.getEngineId(),
 				engine.getEngineName());
-		String zipFileLocation = assetFolder.replace("\\", "/") + "/" + fileRelativePath;
-
-		File zipFile = new File(zipFileLocation);
-		if (zipFile.exists() && !zipFile.isFile()) {
+		File zipFile = Utility.fileInFolder(assetFolder, fileRelativePath);
+		String zipFileLocation = zipFile.getPath();
+		if (!zipFile.isFile()) {
 			throw new IllegalArgumentException("Cannot find zip file '" + fileRelativePath + "'");
 		}
 
@@ -93,8 +98,13 @@ public class UnzipEngineAssetFileReactor extends AbstractReactor {
 		try {
 			extractedNames = ZipUtils.unzip(zipFileLocation, zipFile.getParent(),
 					getBoolean(ReactorKeysEnum.OVERRIDE.getKey(), false));
+		} catch (ZipException e) {
+			// the message says what is wrong with the zip itself, such as an entry outside
+			// of the folder or a limit it passes
+			throw new IllegalArgumentException(
+					"Unable to unzip file '" + fileRelativePath + "'. Detailed error = " + e.getMessage(), e);
 		} catch (IOException e) {
-			throw new IllegalArgumentException("Unable to unzip file. Detailed error = " + e.getMessage());
+			throw new IllegalArgumentException("Unable to unzip file '" + fileRelativePath + "'", e);
 		}
 
 		// track unzipped files in git
@@ -109,7 +119,8 @@ public class UnzipEngineAssetFileReactor extends AbstractReactor {
 		// handle synchronization to the cloud
 		ClusterUtil.pushEngineFolder(engine, zipFile.getParent());
 
-		return FileSystemUtil.savedAssetsAsNounMetadata(FileSystemUtil.unzippedAssets(fileRelativePath, extractedNames));
+		return FileSystemUtil
+				.savedAssetsAsNounMetadata(FileSystemUtil.unzippedAssets(fileRelativePath, extractedNames));
 	}
 
 	@Override
@@ -122,7 +133,8 @@ public class UnzipEngineAssetFileReactor extends AbstractReactor {
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description("Unzips a zip file located in the engine's assets folder")
-				.key(ReactorKeysEnum.ENGINE, "The unique id for the engine").key(ReactorKeysEnum.FILE_PATH,
+				.key(ReactorKeysEnum.ENGINE, "The unique id for the engine")
+				.key(ReactorKeysEnum.FILE_PATH,
 						"The relative file path of the zip file within the engine's assets folder to extract")
 				.key(ReactorKeysEnum.OVERRIDE,
 						key -> key.type(Boolean.class).description(FileSystemUtil.OVERRIDE_UNZIP_DESCRIPTION))

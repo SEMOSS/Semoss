@@ -30,13 +30,23 @@ package prerna.engine.impl.owl;
 import java.util.concurrent.locks.ReentrantLock;
 
 import prerna.engine.api.IDatabaseEngine;
-import prerna.engine.impl.rdf.RDFFileSesameEngine;
+import prerna.engine.impl.rdf.RDFFileRDF4JEngine;
 
+/**
+ * Gives access to the OWL metadata of one database. There is one reader, which
+ * needs no lock, and one writer, which only one thread can hold at a time. Both
+ * work on the same triples, so the reader sees what the writer changes.
+ */
 public class OWLEngineFactory {
 
+	/**
+	 * Held by the thread that has the writer. The writer releases it in its close
+	 * method.
+	 */
 	private final ReentrantLock writeLock = new ReentrantLock();
 
-	private RDFFileSesameEngine baseDataEngine = null;
+	/** Holds the triples of the OWL file. The reader and the writer share it. */
+	private RDFFileRDF4JEngine baseDataEngine = null;
 	private IDatabaseEngine.DATABASE_TYPE dbType = IDatabaseEngine.DATABASE_TYPE.RDBMS;
 	private String engineId = null;
 	private String engineName = null;
@@ -44,7 +54,16 @@ public class OWLEngineFactory {
 	private ReadOnlyOWLEngine reader = null;
 	private WriteOWLEngine writer = null;
 
-	public OWLEngineFactory(RDFFileSesameEngine baseDataEngine, IDatabaseEngine.DATABASE_TYPE dbType, String engineId,
+	/**
+	 * Creates the reader and the writer for one database. The writer reads the
+	 * existing concepts, properties and relations at this point.
+	 *
+	 * @param baseDataEngine the engine that holds the triples of the OWL file
+	 * @param dbType         the type of the database that the metadata belongs to
+	 * @param engineId       the id of the database
+	 * @param engineName     the name of the database
+	 */
+	public OWLEngineFactory(RDFFileRDF4JEngine baseDataEngine, IDatabaseEngine.DATABASE_TYPE dbType, String engineId,
 			String engineName) {
 		this.baseDataEngine = baseDataEngine;
 		this.dbType = dbType;
@@ -57,23 +76,27 @@ public class OWLEngineFactory {
 	}
 
 	/**
-	 * 
-	 * @return
+	 * Gets the engine that reads the metadata. It needs no lock and does not have
+	 * to be closed.
+	 *
+	 * @return the shared reader
 	 */
 	public ReadOnlyOWLEngine getReadOWL() {
 		return this.reader;
 	}
 
 	/**
-	 * Provides a construct to allow writes to the OWL Must close the WriteOWLEngine
-	 * to release the lock
-	 * 
-	 * @return
-	 * @throws InterruptedException if interrupted while waiting for the write lock
+	 * Gets the engine that changes the metadata, and waits until no other thread
+	 * holds it. The caller must close the returned engine, best with
+	 * try-with-resources, because that releases the lock.
+	 *
+	 * @return the shared writer
+	 * @throws InterruptedException if the thread is interrupted while it waits for
+	 *                              the write lock
 	 */
 	public WriteOWLEngine getWriteOWL() throws InterruptedException {
-		// lockInterruptibly() preserves the interruptible acquire behavior of the
-		// previous semaphore; the lock is reentrant and tracks its owning thread
+		// a waiting thread can be interrupted, and a thread that already holds the lock
+		// gets it again
 		this.writeLock.lockInterruptibly();
 		return this.writer;
 	}

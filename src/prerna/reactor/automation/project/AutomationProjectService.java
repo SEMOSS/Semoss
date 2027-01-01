@@ -66,6 +66,7 @@ import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.util.AssetUtility;
 import prerna.util.ProjectSyncUtility;
 import prerna.util.Utility;
+import prerna.util.git.GitRepoGuard;
 
 /**
  * Coordinates project-level access, persistence, and derived assets for
@@ -501,7 +502,7 @@ public final class AutomationProjectService {
 	 */
 	static void commitDefinitionAssets(String versionFolder, List<String> files, String commitMessage, User user) {
 		Set<String> ownedPaths = repositoryRelativePaths(versionFolder, files);
-		try (Git git = Git.open(new File(versionFolder))) {
+		try (Git git = GitRepoGuard.open(new File(versionFolder))) {
 			AddCommand add = git.add();
 			ownedPaths.forEach(add::addFilepattern);
 			add.call();

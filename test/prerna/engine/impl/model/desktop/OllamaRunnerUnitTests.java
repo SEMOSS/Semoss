@@ -96,7 +96,7 @@ class OllamaRunnerUnitTests {
 						new DesktopMessage("assistant", "Looking.", List.of(new ToolCall("Count", Map.of("n", 5L))),
 								null, List.of()),
 						new DesktopMessage("tool", "12 rows", List.of(), "Count", List.of())),
-				null, List.of(new DesktopTool("Count", "Counts rows", schema)));
+				null, false, false, List.of(new DesktopTool("Count", "Counts rows", schema)));
 
 		assertEquals(
 				Map.of("model", "gemma4", "stream", true, "truncate", false, "think", "high", "messages", List.of(
@@ -116,10 +116,19 @@ class OllamaRunnerUnitTests {
 
 		assertFalse(body.containsKey("think"));
 		assertFalse(body.containsKey("tools"));
+		assertFalse(body.containsKey("format"));
 		assertEquals(List.of(Map.of("role", "user", "content", "the question")), body.get("messages"));
 		assertEquals(false, OllamaRunner.writeBody(request("none")).get("think"));
 		assertEquals("high", OllamaRunner.writeBody(request("max")).get("think"));
 		assertFalse(OllamaRunner.writeBody(request("sideways")).containsKey("think"));
+	}
+
+	@Test
+	void theSchemaOfTheAnswerIsItsFormat() throws IOException {
+		Map<String, Object> schema = Map.of("type", "object");
+
+		assertEquals(schema, OllamaRunner.writeBody(new DesktopStepRequest(DesktopProgram.OLLAMA, "gemma4", null, "",
+				List.of(DesktopMessage.of("the question")), schema)).get("format"));
 	}
 
 	@Test

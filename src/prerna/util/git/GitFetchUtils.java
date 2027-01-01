@@ -75,7 +75,8 @@ public class GitFetchUtils {
 				FileUtils.deleteDirectory(file);
 			}
 
-			CloneCommand clone = Git.cloneRepository().setURI(remoteRepo).setDirectory(file);
+			CloneCommand clone = Git.cloneRepository().setURI(remoteRepo).setDirectory(file)
+					.setTransportConfigCallback(GitRepoGuard::requireNetworkAddress);
 			try (Git gclone = clone.call()) {
 			}
 		} catch (InvalidRemoteException e) {

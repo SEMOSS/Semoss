@@ -46,11 +46,16 @@ import prerna.engine.api.IStorageEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.vector.VectorDatabaseCSVWriter;
 import prerna.om.Insight;
-import prerna.om.InsightStore;
 import prerna.reactor.export.pdf.PDFUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
 
+/**
+ * Reads the text of a PDF that contains images with AWS Textract, for a vector
+ * database. The text is written to the CSV file the database embeds, with one
+ * row per page. It runs only as the document processor of a vector database, so
+ * calling {@link #execute(Map)} is refused.
+ */
 public class AWSTextractCustomEmbeddingsFunctionEngine extends AWSTextractFunctionEngine
 		implements ICustomEmbeddingsFunctionEngine {
 
@@ -79,7 +84,8 @@ public class AWSTextractCustomEmbeddingsFunctionEngine extends AWSTextractFuncti
 			try {
 				return PDFUtility.pdfContainsImages(fileToProcess.getAbsolutePath());
 			} catch (IOException e) {
-				classLogger.error("Failed to check whether {} contains images", fileToProcess.getName(), e);
+				classLogger.error("Failed to check whether {} contains images",
+						Utility.cleanLogString(fileToProcess.getName()), e);
 			}
 		}
 		return false;
@@ -102,31 +108,39 @@ public class AWSTextractCustomEmbeddingsFunctionEngine extends AWSTextractFuncti
 			if (pdf) {
 
 				Insight insight = (Insight) parameters.get(Constants.INSIGHT);
-				String insightId = insight.getInsightId();
-				Insight in = InsightStore.getInstance().get(insightId);
-				File instanceDir = new File(Utility.normalizePath(in.getInsightFolder()));
-
-				fileDir = instanceDir + DIR_SEPARATOR + documentKeyName;
-				File pdfFilePath = new File(fileDir);
+				// the vector database hands over its own copy of the document, so that copy is
+				// the one to read
+				fileDir = fileToProcess.getPath();
 				if (saveFileToStorage) {
 					if (!SecurityEngineUtils.userCanEditEngine(insight.getUser(), this.storageEngineId)) {
 						throw new IllegalArgumentException("Storage " + this.storageEngineId
 								+ " does not exist or user does not have access to this engine");
 					}
+					// Textract reads a long document from the storage, so it is put there for as
+					// long as that takes
 					Map<String, Object> metadata = new HashMap<>();
 					metadata.put("utility", documentKeyName + "- Textract_functionality");
 					storageeng.copyToStorage(fileDir,
 							this.bucketName + DIR_SEPARATOR + this.objectPath + documentKeyName, metadata);
 					extractedTextFromDoc = getAsyncTextExtraction(folderPath, this.bucketName);
-					storageeng.deleteFromStorage(this.bucketName + DIR_SEPARATOR + this.objectPath + documentKeyName);
+					String storedPath = this.bucketName + DIR_SEPARATOR + this.objectPath + documentKeyName;
+					try {
+						storageeng.deleteFromStorage(storedPath);
+					} catch (Exception e) {
+						// the text is already extracted, so it is still returned
+						classLogger.warn("Failed to delete {} from the storage", Utility.cleanLogString(storedPath), e);
+					}
 				} else {
-					if (hasMoreThanPageLimits(pdfFilePath, this.pageLength)) {
+					// without a storage the document is sent in the request, which only works for a
+					// few pages
+					if (hasMoreThanPageLimits(fileToProcess, this.pageLength)) {
 						throw new IllegalArgumentException(
-								"Unable to process the file because the total number of pages exceeds 5. "
-										+ "The file is expected to be saved in storage before processing. "
-										+ fileToProcess);
+								"Unable to process the file because the total number of pages exceeds "
+										+ this.pageLength
+										+ ". The file is expected to be saved in storage before processing. "
+										+ documentKeyName);
 					} else {
-						extractedTextFromDoc = getSyncTextExtraction(pdfFilePath);
+						extractedTextFromDoc = getSyncTextExtraction(fileToProcess);
 					}
 				}
 
@@ -135,14 +149,20 @@ public class AWSTextractCustomEmbeddingsFunctionEngine extends AWSTextractFuncti
 						"Please provide valid input files using \"FILE_PATH\". File types supported include: pdf");
 			}
 
+			// every page is a row of its own, so a match can name the page
 			for (int i = 0; i < extractedTextFromDoc.size(); i++) {
 				writer.writeRow(documentKeyName, String.valueOf(i + 1), extractedTextFromDoc.get(i));
 			}
 
 			return writer.getRowsInCsv();
+		} catch (IllegalArgumentException e) {
+			// its message is already written for the caller
+			throw e;
 		} catch (Exception e) {
-			classLogger.error("Failed to extract the text of {} with Textract", fileToProcess.getName(), e);
-			throw new IllegalArgumentException(e);
+			classLogger.error("Failed to extract the text of {} with Textract", Utility.cleanLogString(documentKeyName),
+					e);
+			throw new IllegalArgumentException("Failed to extract the text of " + documentKeyName + " with Textract",
+					e);
 		}
 	}
 

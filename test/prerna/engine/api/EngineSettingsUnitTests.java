@@ -165,6 +165,7 @@ class EngineSettingsUnitTests {
 
 	private static IEngine engineAt(String smssFilePath, Properties openSettings) {
 		IEngine engine = engineHolding(IEngine.class, openSettings);
+		doReturn("id").when(engine).getEngineId();
 		doReturn(smssFilePath).when(engine).getSmssFilePath();
 		return engine;
 	}

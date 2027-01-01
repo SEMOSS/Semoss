@@ -44,7 +44,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
-import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.javatuples.Pair;
@@ -1528,39 +1527,6 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Sets the email of the user with this id and login type. The email is trimmed,
-	 * and a blank email is stored as null.
-	 * 
-	 * @param userId   the user's id
-	 * @param userType the user's login type
-	 * @param newEmail the email
-	 * @throws IllegalArgumentException when no account has this id and login type,
-	 *                                  or the update fails
-	 */
-	public void updateUserEmail(String userId, String userType, String newEmail) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		String query = "UPDATE SMSS_USER SET EMAIL=? WHERE ID=? AND TYPE=?";
-		int updated;
-		try {
-			String boundQuery = query;
-			updated = QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
-				int parameterIndex = 1;
-				securityDb.getQueryUtil().setStringEmptyAsNullable(ps, parameterIndex++, StringUtils.trim(newEmail));
-				ps.setString(parameterIndex++, userId);
-				ps.setString(parameterIndex++, userType);
-			});
-		} catch (RuntimeException e) {
-			throw e;
-		} catch (Exception e) {
-			classLogger.error("Failed to update user email", e);
-			throw new IllegalArgumentException("An error occurred updating this user's email");
-		}
-		requireAnAccountMatched(updated, userId, userType);
-		auditUserAdmin(null, AuditEventType.USER_UPDATE, userId, userType, null,
-				Map.of("email", String.valueOf(newEmail)), Map.of("changedFields", List.of("email")));
-	}
-
-	/**
 	 * Sets the publishing rights of the user with this id and login type.
 	 * 
 	 * @param userId      the user's id
@@ -1589,38 +1555,6 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		}
 		requireAnAccountMatched(updated, userId, userType);
 		auditUserAdmin(null, AuditEventType.USER_ROLE_UPDATE, userId, userType, null, Map.of("publisher", isPublisher),
-				null);
-	}
-
-	/**
-	 * Sets the exporting rights of the user with this id and login type.
-	 * 
-	 * @param userId     the user's id
-	 * @param userType   the user's login type
-	 * @param isExporter whether the user can export
-	 * @throws IllegalArgumentException when no account has this id and login type,
-	 *                                  or the update fails
-	 */
-	public void setUserExporter(String userId, String userType, boolean isExporter) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		String query = "UPDATE SMSS_USER SET EXPORTER=? WHERE ID=? AND TYPE=?";
-		int updated;
-		try {
-			String boundQuery = query;
-			updated = QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
-				int parameterIndex = 1;
-				ps.setBoolean(parameterIndex++, isExporter);
-				ps.setString(parameterIndex++, userId);
-				ps.setString(parameterIndex++, userType);
-			});
-		} catch (RuntimeException e) {
-			throw e;
-		} catch (Exception e) {
-			classLogger.error("Failed to update user exporter privilege", e);
-			throw new IllegalArgumentException("An error occurred setting this user as an exporter");
-		}
-		requireAnAccountMatched(updated, userId, userType);
-		auditUserAdmin(null, AuditEventType.USER_ROLE_UPDATE, userId, userType, null, Map.of("exporter", isExporter),
 				null);
 	}
 
@@ -2855,27 +2789,6 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		}
 		UserAuditTrailUtils.recordBulkPermissionChange(user, "GRANT_ALL_PROJECTS", AuditTargetType.PROJECT, null, null,
 				null, null, userId, userType, permission, details);
-	}
-
-	/**
-	 * Lists the engines one login holds a grant on that has not ended.
-	 *
-	 * @param userId      the login's id
-	 * @param userType    the login's type, such as {@code NATIVE}; null reads the
-	 *                    grants of every login of the id
-	 * @param engineTypes the engine types, or null or empty for every type
-	 * @return the engine ids
-	 */
-	public List<String> getEnginesUserHasExplicitAccess(String userId, String userType, List<String> engineTypes) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__ENGINEID"));
-		qs.addExplicitFilter(getLoginGrantsFilter("ENGINEPERMISSION", userId, userType));
-		if (engineTypes != null && !engineTypes.isEmpty()) {
-			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINE__ENGINETYPE", "==", engineTypes));
-			qs.addRelation("ENGINEPERMISSION__ENGINEID", "ENGINE__ENGINEID", "inner.join");
-		}
-		return QueryExecutionUtility.flushToListString(securityDb, qs);
 	}
 
 	/**
@@ -4209,56 +4122,6 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 //		}
 
 		return emailsToSend;
-	}
-
-	/**
-	 * Makes the locks match a number of days without a sign in: every account that
-	 * last signed in at least that long ago is locked, and every account that
-	 * signed in after that is unlocked. An account with no sign in recorded is left
-	 * as it is.
-	 *
-	 * @param numDaysSinceLastLogin the days without a sign in after which an
-	 *                              account is locked
-	 * @return the number of accounts set to unlocked, which is the count of the
-	 *         second of the two updates
-	 */
-	public int setLockAccountsAndRecalculate(int numDaysSinceLastLogin) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		int numUpdated = 0;
-
-		ZonedDateTime dateToFilter = ZonedDateTime.now(ZoneId.of("UTC"));
-		dateToFilter = dateToFilter.minusDays(numDaysSinceLastLogin);
-		java.sql.Timestamp sqlTimestamp = Utility.getSqlTimestampUTC(dateToFilter);
-
-		// Lock every account whose last login is on or before the cutoff, then unlock
-		// every account that signed in after it; each update commits on its own
-		String[] queries = new String[] { "UPDATE SMSS_USER SET LOCKED=? WHERE LASTLOGIN<=?",
-				"UPDATE SMSS_USER SET LOCKED=? WHERE LASTLOGIN>?" };
-		boolean[] queryUpdateBool = new boolean[] { true, false };
-
-		for (int i = 0; i < queries.length; i++) {
-			String query = queries[i];
-			boolean updateBool = queryUpdateBool[i];
-			try {
-				String boundQuery = query;
-				numUpdated = QueryExecutionUtility.write(securityDb, connection -> {
-					return QueryExecutionUtility.executeUpdate(connection, boundQuery, ps -> {
-						int parameterIndex = 1;
-						ps.setBoolean(parameterIndex++, updateBool);
-						ps.setTimestamp(parameterIndex++, sqlTimestamp);
-					});
-				});
-			} catch (RuntimeException e) {
-				throw e;
-			} catch (Exception e) {
-				classLogger.error("Failed to apply account lock settings and recalculate lock status", e);
-				throw new IllegalArgumentException("An error occurred recalculating which user accounts are locked");
-			}
-		}
-
-		classLogger.info("Number of accounts set to unlocked = {}", numUpdated);
-		auditAccountLock("RECALCULATE_ACCOUNT_LOCKS", numDaysSinceLastLogin, numUpdated);
-		return numUpdated;
 	}
 
 	/**

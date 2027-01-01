@@ -84,11 +84,13 @@ The insight space has the same read/browse family (`GetInsightAssets`, `BrowseIn
 
 ## The space argument on generic file pixels
 
-Generic file pixels (`FileRead`, `SendEmail` attachments, `GzipFile`, `UnzipFile`, `WriteObjectToFile`, ...) take an optional `space`:
+Generic file pixels (`FileRead`, `GzipFile`, `UnzipFile`, `WriteObjectToFile`, ...) take an optional `space`:
 
 - omitted -> the current insight folder (ephemeral)
 - `space=["user"]` -> the user's durable space
 - `space=["<projectId>"]` -> that project's folder, permission-checked
+
+`SendEmail` attachments are always files of the insight folder. Copy a project or user file there first with `CopyAppAssetsToInsight` or `CopyUserAssetsToInsight`.
 
 **Path convention trap:** `space` resolves to the project's `app_root/` folder, so paths need the `version/assets/` prefix - e.g. `FileRead(filePath=["version/assets/public/data.csv"], space=["${APP_ID}"])`. The `*AppAssets` pixels above resolve to `app_root/version/assets/` and must NOT have that prefix. Mixing up the two conventions is a frequent bug.
 

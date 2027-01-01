@@ -28,6 +28,7 @@
 package prerna.reactor.playwright;
 
 import java.io.File;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 
@@ -45,6 +46,7 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.FileSystemUtil;
+import prerna.util.Utility;
 
 /**
  * Generates room scoped Playwright playback tools.
@@ -95,7 +97,7 @@ public class MakeRoomPlaywrightMCPReactor extends AbstractReactor {
 				Room room = RoomUtils.getOrLoadRoom(roomId, this.insight);
 				this.insight.setRoomForInsight(room);
 			} catch (Exception e) {
-				classLogger.warn("MakeRoomPlaywrightMCP: could not bind to room {}: {}", roomId, e.getMessage());
+				classLogger.warn("MakeRoomPlaywrightMCP: could not bind to room {}", Utility.cleanLogString(roomId), e);
 			}
 		}
 
@@ -104,10 +106,13 @@ public class MakeRoomPlaywrightMCPReactor extends AbstractReactor {
 			throw new IllegalStateException("No insight asset folder is available for this session.");
 		}
 
-		// Every .json recording in the room folder becomes one playback tool.
-		File recordingsDir = new File(assetFolder + RECORDINGS_REL);
+		// Every .json recording in the room folder becomes one playback tool. A link
+		// that leads out of the room folder is not a recording of the room.
+		Path roomFolder = Path.of(assetFolder);
+		File recordingsDir = Utility.fileInFolder(assetFolder, RECORDINGS_REL);
 		File[] files = recordingsDir.exists()
-				? recordingsDir.listFiles((d, name) -> name.toLowerCase().endsWith(".json"))
+				? recordingsDir.listFiles(found -> found.getName().toLowerCase().endsWith(".json")
+						&& !Utility.isLinkOutOfFolder(roomFolder, found.toPath()))
 				: null;
 
 		if (files == null || files.length == 0) {
@@ -125,7 +130,7 @@ public class MakeRoomPlaywrightMCPReactor extends AbstractReactor {
 				StepsEnvelope envelope = PlaywrightUtility.readStepsEnvelope(file);
 				toolsArray.put(PlaywrightMCPToolBuilder.buildRoomPlaybackTool(envelope, file.getName()));
 			} catch (Exception e) {
-				classLogger.warn("Skipping recording file {} - could not parse: {}", file.getName(), e.getMessage());
+				classLogger.warn("Skipping recording file {} - could not parse", file.getName(), e);
 			}
 		}
 

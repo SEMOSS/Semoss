@@ -30,7 +30,6 @@ package prerna.io.connector.github;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
@@ -44,7 +43,9 @@ import prerna.auth.utils.SecurityExternalConnectorsUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.reactor.project.git.ProjectGitTarget;
 import prerna.util.Constants;
+import prerna.util.FileSystemUtil;
 import prerna.util.ProjectSyncUtility;
+import prerna.util.Utility;
 import prerna.util.ValueUtils;
 import prerna.util.git.GitBranchWorkspace;
 import prerna.util.git.GitRemoteSync;
@@ -183,12 +184,12 @@ public class GitHubProjectSync {
 		File stagingDir = Files.createTempDirectory(STAGING_DIR_PREFIX).toFile();
 		try {
 			newHead = GitRepoUtils.cloneToDir(stagingDir, remote.url(), branch, remote.credentials());
-			File source = new File(stagingDir, link.subdir());
+			File source = Utility.fileInFolder(stagingDir.getPath(), link.subdir());
 			if (!source.isDirectory()) {
 				throw new IllegalArgumentException(
 						"Subdirectory '" + link.subdir() + "' not found in repo " + link.name());
 			}
-			swapAssets(source, new File(folder, Constants.ASSETS_FOLDER));
+			swapAssets(source, stagingDir, new File(folder, Constants.ASSETS_FOLDER));
 			GitRemoteSync.commitWork(folder,
 					"sync: " + link.name() + "/" + branch + "/" + link.subdir() + " @ " + newHead,
 					GitRemoteSync.author(null));
@@ -215,15 +216,17 @@ public class GitHubProjectSync {
 
 	/**
 	 * Builds the new assets next to the old ones, then swaps them, so a failure
-	 * never leaves the app empty. The app's own settings stay.
+	 * never leaves the app empty. The app's own settings stay. A link in the
+	 * repository can lead to any file of the server, so only what is in the clone
+	 * itself is copied.
 	 */
-	private static void swapAssets(File source, File assets) throws IOException {
+	private static void swapAssets(File source, File clone, File assets) throws IOException {
 		File staged = new File(assets.getParentFile(), assets.getName() + ".sync-tmp");
 		File backup = new File(assets.getParentFile(), assets.getName() + ".sync-bak");
 		// left over from an interrupted sync
 		FileUtils.deleteDirectory(staged);
 		FileUtils.deleteDirectory(backup);
-		FileUtils.copyDirectory(source, staged);
+		FileSystemUtil.copyDirectory(source, staged, clone.getPath());
 		File settings = new File(assets, ADMIN_FOLDER);
 		if (settings.isDirectory()) {
 			FileUtils.deleteDirectory(new File(staged, ADMIN_FOLDER));

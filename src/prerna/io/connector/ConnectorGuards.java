@@ -27,21 +27,17 @@
  *******************************************************************************/
 package prerna.io.connector;
 
-import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
-import java.nio.file.Path;
 import java.util.Locale;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 /**
- * Checks for urls and local paths that are built from what a connector's remote
- * service sent back, or from an id a caller passed in.
+ * Checks for urls that are built from what a connector's remote service sent
+ * back, or from an id a caller passed in.
  */
 public final class ConnectorGuards {
 
@@ -129,61 +125,6 @@ public final class ConnectorGuards {
 			}
 		}
 		return out.toString();
-	}
-
-	/**
-	 * Joins a relative path, as a remote listing names it, to a local folder and
-	 * checks that the result is still inside that folder.
-	 *
-	 * @param root     the folder everything has to stay in
-	 * @param relative the path below it
-	 * @return the resolved path
-	 * @throws IllegalArgumentException when the path would leave the folder
-	 */
-	public static Path resolveWithin(Path root, String relative) {
-		if (relative == null || relative.isBlank()) {
-			throw new IllegalArgumentException("Not a file name inside the destination: " + relative);
-		}
-		Path base = root.toAbsolutePath().normalize();
-		try {
-			// real path of the nearest existing part, so a
-			// root that is not created yet still compares true
-			Path existingRoot = base;
-			while (existingRoot != null && !Files.exists(existingRoot)) {
-				existingRoot = existingRoot.getParent();
-			}
-			if (existingRoot != null) {
-				base = existingRoot.toRealPath().resolve(existingRoot.relativize(base)).normalize();
-			}
-		} catch (IOException e) {
-			throw new IllegalArgumentException("The destination cannot be resolved: " + root, e);
-		}
-		Path target = base.resolve(relative.replace('\\', '/')).normalize();
-		if (!target.startsWith(base) || target.equals(base) || escapesThroughLink(base, target)) {
-			classLogger.warn("Refused a remote file name that leaves {}", base);
-			throw new IllegalArgumentException("Not a file name inside the destination: " + relative);
-		}
-		return target;
-	}
-
-	// a symlink below the root must not carry the write outside it
-	private static boolean escapesThroughLink(Path base, Path target) {
-		Path existing = target;
-		while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
-			existing = existing.getParent();
-		}
-		if (existing == null) {
-			return true;
-		}
-		if (!existing.startsWith(base)) {
-			// nothing under the root exists yet
-			return false;
-		}
-		try {
-			return !existing.toRealPath().startsWith(base);
-		} catch (IOException e) {
-			return true;
-		}
 	}
 
 	private static int effectivePort(URI uri) {

@@ -82,7 +82,7 @@ public final class GitBranchMerge {
 	public static Prepared prepare(File main, String branch, String generatedFolder, boolean useBranch,
 			PersonIdent author) throws IOException, GitAPIException {
 		String target;
-		try (Git git = Git.open(main); RevWalk walk = new RevWalk(git.getRepository())) {
+		try (Git git = GitRepoGuard.open(main); RevWalk walk = new RevWalk(git.getRepository())) {
 			Repository repo = git.getRepository();
 			ObjectId tip = repo.resolve(Constants.R_HEADS + branch);
 			if (tip == null) {
@@ -101,8 +101,10 @@ public final class GitBranchMerge {
 					.setBranch(Constants.R_HEADS + target).call()) {
 				prepared = merge(git, branch, target, generatedFolder, useBranch, author);
 			}
-			try (Git git = Git.open(main)) {
-				git.fetch().setRemote(copy.toURI().toString()).setRefSpecs(new RefSpec(Constants.R_HEADS + target)).call();
+			try (Git git = GitRepoGuard.open(main)) {
+				String address = copy.toURI().toString();
+				git.fetch().setRemote(address).setRefSpecs(new RefSpec(Constants.R_HEADS + target))
+						.setTransportConfigCallback(GitRepoGuard.requireAddress(address)).call();
 			}
 			return prepared;
 		} finally {
@@ -112,7 +114,7 @@ public final class GitBranchMerge {
 
 	/** Moves the main folder to a merge from {@link #prepare}. */
 	public static void finish(File main, Prepared merge) throws IOException, GitAPIException {
-		try (Git git = Git.open(main)) {
+		try (Git git = GitRepoGuard.open(main)) {
 			MergeResult result = git.merge().include(ObjectId.fromString(merge.commit()))
 					.setFastForward(FastForwardMode.FF_ONLY).call();
 			if (!result.getMergeStatus().isSuccessful()) {

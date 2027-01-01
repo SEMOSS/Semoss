@@ -40,8 +40,11 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
 import prerna.util.FileSystemUtil;
-import prerna.util.Utility;
 
+/**
+ * Lists the files and folders directly inside a folder of the signed in user's
+ * assets. Without a path it lists the top of the assets folder.
+ */
 public class BrowseUserAssetsReactor extends AbstractReactor {
 
 	public BrowseUserAssetsReactor() {
@@ -60,24 +63,9 @@ public class BrowseUserAssetsReactor extends AbstractReactor {
 		}
 
 		String relativeFilePath = this.keyValue.get(this.keysToGet[0]);
-		if (relativeFilePath != null) {
-			relativeFilePath = Utility.normalizePath(relativeFilePath.trim());
-			if (!relativeFilePath.isEmpty()) {
-				relativeFilePath = relativeFilePath.replace('\\', '/');
-				if (!relativeFilePath.startsWith("/")) {
-					relativeFilePath = "/" + relativeFilePath;
-				}
-			}
-		}
 
-		String filePath = AssetUtility.getUserAssetFolder(project.getProjectName(), project.getProjectId());
-		int pathSubstringIndex = filePath.length();
-		if (relativeFilePath != null && !relativeFilePath.isEmpty()) {
-			filePath += relativeFilePath;
-		}
-
-		List<Map<String, Object>> retObj = FileSystemUtil.browseFileSystem(user, filePath, relativeFilePath,
-				pathSubstringIndex);
+		String assetFolder = AssetUtility.getUserAssetFolder(project.getProjectName(), project.getProjectId());
+		List<Map<String, Object>> retObj = FileSystemUtil.browseFileSystem(user, assetFolder, relativeFilePath);
 
 		return new NounMetadata(retObj, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 	}

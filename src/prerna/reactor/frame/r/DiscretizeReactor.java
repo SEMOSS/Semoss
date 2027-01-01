@@ -35,47 +35,57 @@ import java.util.Map;
 import prerna.ds.OwlTemporalEngineMeta;
 import prerna.ds.r.RDataTable;
 import prerna.ds.r.RSyntaxHelper;
+import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
+/**
+ * Splits numeric columns of an R frame into ranges. The ranges of each column
+ * are added to the frame as a new column of the type FACTOR.
+ *
+ * <p>
+ * Examples:
+ * </p>
+ *
+ * <p>
+ * Discretize([{"column":"PetalLength"}, {"column":"SepalLength",
+ * "breaks":"(4.3, 5.5, 6.7, 7.9)", "labels":"(Short,Medium,Long)"},
+ * {"column":"PetalWidth", "breaks":"0:5*.5"}])
+ * </p>
+ *
+ * <p>
+ * Discretize({"column":"MovieBudget", "numDigits":"10"})
+ * </p>
+ *
+ * <p>
+ * Input keys:
+ * </p>
+ * <ul>
+ * <li>column (required)</li>
+ * <li>breaks (conditionally required; required only if labels specified) - can
+ * be one of three types: integer, breakpoints as a list, or mathematical
+ * notation of range. Breakpoints as a list or mathematical notation of range
+ * must be specified in ascending order</li>
+ * <li>labels (optional)</li>
+ * <li>numDigits (optional) - specifies number of digits used in formatting the
+ * break/range numbers</li>
+ * </ul>
+ *
+ * <p>
+ * Return format: if labels is not specified, then the discretized ranges are
+ * wrapped with [ ] (inclusive), () (exclusive), or a combination and contain
+ * the lower and upper range comma-separated, for example [0, 100) which means
+ * {@code 0 <= x < 100}.
+ * </p>
+ */
 public class DiscretizeReactor extends AbstractRFrameReactor {
 
-	/**
-	 * <p>
-	 * Discretize([{"column":"PetalLength"}, {"column":"SepalLength",
-	 * "breaks":"(4.3, 5.5, 6.7, 7.9)", "labels":"(Short,Medium,Long)"},
-	 * {"column":"PetalWidth", "breaks":"0:5*.5"}])
-	 * </p>
-	 *
-	 * <p>
-	 * Discretize({"column":"MovieBudget", "numDigits":"10"})
-	 * </p>
-	 *
-	 * <p>
-	 * Input keys:
-	 * </p>
-	 * <ul>
-	 * <li>column (required)</li>
-	 * <li>breaks (conditionally required; required only if labels specified) - can
-	 * be one of three types: integer, breakpoints as a list, or mathematical
-	 * notation of range. Breakpoints as a list or mathematical notation of range
-	 * must be specified in ascending order</li>
-	 * <li>labels (optional)</li>
-	 * <li>numDigits (optional) - specifies number of digits used in formatting the
-	 * break/range numbers</li>
-	 * </ul>
-	 *
-	 * <p>
-	 * Return format: if labels is not specified, then the discretized ranges are
-	 * wrapped with [ ] (inclusive), () (exclusive), or a combination and contain
-	 * the lower and upper range comma-separated, for example [0, 100) which means 0
-	 * =< x < 100.
-	 * </p>
-	 */
-
 	private static final String requestMap = "requestMap";
+	/** Numbers and ranges of R, such as {@code 4.3, 5.5} or {@code 0:5*.5}. */
+	private static final String BREAKS_PATTERN = "[0-9eE.,:*/+\\-\\s]*";
 
 	public DiscretizeReactor() {
 		this.keysToGet = new String[] { requestMap };
@@ -91,14 +101,18 @@ public class DiscretizeReactor extends AbstractRFrameReactor {
 
 		String dtName = frame.getName();
 		List<String> colNames = Arrays.asList(frame.getColumnNames());
-		List<Object> reqList = this.curRow.getValuesOfType(PixelDataType.MAP);
+		GenRowStruct requestGrs = this.store.getGenRowStruct(requestMap);
+		if (requestGrs == null || requestGrs.isEmpty()) {
+			requestGrs = this.curRow;
+		}
+		List<Object> reqList = requestGrs.getValuesOfType(PixelDataType.MAP);
 
 		StringBuilder inputListSB = new StringBuilder();
 		for (int i = 0; i < reqList.size(); i++) {
 			StringBuilder listSB = new StringBuilder();
 			Map<String, Object> parsedMap = (Map<String, Object>) reqList.get(i);
 			String name = (String) parsedMap.get("column");
-			if (name == null || name == "") {
+			if (name == null || name.isEmpty()) {
 				throw new IllegalArgumentException("Column name needs to be specified.");
 			} else if (!colNames.contains(name)) {
 				throw new IllegalArgumentException(
@@ -115,18 +129,18 @@ public class DiscretizeReactor extends AbstractRFrameReactor {
 				throw new IllegalArgumentException("Specified column name, " + name + ", must be a numeric type");
 			}
 
-			String breaks = (String) parsedMap.get("breaks");
-			String labels = (String) parsedMap.get("labels");
-			String numDigitsStr = (String) parsedMap.get("numDigits");
+			// a number can come as a number or as text
+			String breaks = ValueUtils.toStringOrNull(parsedMap.get("breaks"));
+			String labels = ValueUtils.toStringOrNull(parsedMap.get("labels"));
+			String numDigitsStr = ValueUtils.toStringOrNull(parsedMap.get("numDigits"));
 
-			// validate that if breaks specified, then it doesn't contain
-			// any alpahbetical characters
+			// validate that if breaks specified, then it only holds numbers and ranges
 			if (breaks == null || breaks.isEmpty()) {
 				// breaks var was not specified
 				listSB.append("list(");
 			} else {
 				breaks = breaks.replaceAll("[()]", "").trim();
-				if (breaks != null && !breaks.isEmpty() && breaks.matches(".*[a-zA-z]+.*") == true) {
+				if (!breaks.matches(BREAKS_PATTERN)) {
 					throw new IllegalArgumentException("Breaks should be either a numerical integer or a "
 							+ "numerical vector. No alphabetical characters allowed.");
 				} else {
@@ -139,18 +153,19 @@ public class DiscretizeReactor extends AbstractRFrameReactor {
 			// is available also
 			boolean isValidLabels = false;
 			if (labels != null && !labels.isEmpty()) {
-				if (breaks == null || breaks.isEmpty() || breaks.matches(".*[a-zA-z]+.*") == true) {
+				if (breaks == null || breaks.isEmpty()) {
 					throw new IllegalArgumentException("Please specify breaks (cannot contain "
 							+ "alphabetical characters) - breaks are required if labels are provided.");
 				} else {
-					// check if labels contains whitespaces, then replace with
-					// underscore
+					// whitespace becomes an underscore, and quotes and backslashes are left out,
+					// since the R function writes the labels between double quotes itself
 					labels = labels.replaceAll("[()]", "").trim();
 					String[] labelsSplit = labels.split(",");
 					List<String> labelsList = Arrays.asList(labelsSplit);
 					for (int j = 0; j < labelsList.size(); j++) {
-						String jLabel = "'" + labelsList.get(j).replace("\"", "").trim().replaceAll("\\s", "_") + "'";
-						labelsList.set(j, jLabel);
+						String jLabel = labelsList.get(j).replace("\"", "").replace("\\", "").trim().replaceAll("\\s",
+								"_");
+						labelsList.set(j, RSyntaxHelper.quote(jLabel));
 					}
 					labels = String.join(",", labelsList);
 					listSB.append(", labels=c(" + labels + ")");
@@ -163,19 +178,19 @@ public class DiscretizeReactor extends AbstractRFrameReactor {
 			if (numDigitsStr == null || numDigitsStr.isEmpty() || isValidLabels == true) {
 				listSB.append(")");
 			} else {
+				Integer numDigits;
 				try {
-					int numDigits = Integer.parseInt(numDigitsStr);
-					if (numDigitsStr.replaceAll("[\\D]", "").matches("^[0-9]*[1-9][0-9]*$")) {
-						if (listSB.indexOf("(") == listSB.length() - 1) {
-							listSB.append("dig.lab=" + numDigits + ")");
-						} else {
-							listSB.append(", dig.lab=" + numDigits + ")");
-						}
-					} else {
-						throw new IllegalArgumentException("Number of digits specified must be a positive integer.");
-					}
+					numDigits = ValueUtils.parseWholeNumber(numDigitsStr);
 				} catch (NumberFormatException e) {
-					throw new IllegalArgumentException("Number of digits specified must be an integer.");
+					throw new IllegalArgumentException("Number of digits specified must be an integer.", e);
+				}
+				if (numDigits == null || numDigits <= 0) {
+					throw new IllegalArgumentException("Number of digits specified must be a positive integer.");
+				}
+				if (listSB.indexOf("(") == listSB.length() - 1) {
+					listSB.append("dig.lab=" + numDigits + ")");
+				} else {
+					listSB.append(", dig.lab=" + numDigits + ")");
 				}
 			}
 
@@ -237,8 +252,8 @@ public class DiscretizeReactor extends AbstractRFrameReactor {
 
 		NounMetadata noun = new NounMetadata(frame, PixelDataType.FRAME, PixelOperationType.FRAME_HEADERS_CHANGE,
 				PixelOperationType.FRAME_DATA_CHANGE);
-		noun.addAdditionalReturn(NounMetadata
-				.getSuccessNounMessage("Successfully added discretized column: " + updatedDtColumns.get(0)));
+		noun.addAdditionalReturn(NounMetadata.getSuccessNounMessage(
+				"Successfully added discretized column: " + String.join(", ", updatedDtColumns)));
 		return noun;
 	}
 }

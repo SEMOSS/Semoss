@@ -41,19 +41,20 @@ import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipOutputStream;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -65,6 +66,13 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
+/**
+ * Works with the files of an asset folder, such as the folder of a room or the
+ * assets of a project, an engine or a user: lists, searches, reads, saves,
+ * copies, renames, deletes and downloads them. Every path a caller sends is
+ * relative to that folder and has to stay inside it, also through a symbolic
+ * link.
+ */
 public final class FileSystemUtil {
 
 	private static final Logger classLogger = LogManager.getLogger(FileSystemUtil.class);
@@ -80,8 +88,8 @@ public final class FileSystemUtil {
 			Defaults to true.""";
 
 	/**
-	 * Describes the override key of the reactors that create, copy or rename a
-	 * file or directory.
+	 * Describes the override key of the reactors that create, copy or rename a file
+	 * or directory.
 	 */
 	public static final String OVERRIDE_KEEP_DESCRIPTION = """
 			Whether to replace a file or directory that already exists at the destination. When false, the \
@@ -104,6 +112,9 @@ public final class FileSystemUtil {
 			top level file or directory of the zip whose name is taken is extracted beside it under the next \
 			copy number, such as 'data (2)', and nothing already there is touched. Defaults to false.""";
 
+	/** The largest file one room may copy from another. */
+	public static final long CROSS_ROOM_COPY_MAX_BYTES = 10L * 1024 * 1024;
+
 	/**
 	 * Describes the output of the reactors that write assets, one entry per
 	 * {@link SavedAsset}.
@@ -117,28 +128,32 @@ public final class FileSystemUtil {
 	private static final int MAX_COPY_NUMBERS = 10_000;
 
 	/**
+	 * Sorts the entries of a listing: directories first, then files, each group by
+	 * name without regard to case.
+	 */
+	private static final Comparator<Map<String, Object>> DIRECTORIES_THEN_NAME = Comparator
+			.comparing((Map<String, Object> entry) -> !"directory".equals(entry.get("type")))
+			.thenComparing(entry -> (String) entry.get("name"), String.CASE_INSENSITIVE_ORDER);
+
+	/**
 	 * Where an asset write landed, as paths relative to the asset folder without a
-	 * leading slash. The two differ when something already existed at the
-	 * requested path and the write was kept beside it under a copy number, such as
+	 * leading slash. The two differ when something already existed at the requested
+	 * path and the write was kept beside it under a copy number, such as
 	 * {@code notes (2).md}. Its components are the keys of each entry reactors
 	 * return (see {@link #savedAssetsAsNounMetadata(List)}).
 	 *
 	 * @param requestedPath the path asked for
 	 * @param savedPath     the path written
-	 * @param renamed       whether the saved path carries a copy number because
-	 *                      the requested path was taken
+	 * @param renamed       whether the saved path carries a copy number because the
+	 *                      requested path was taken
 	 */
 	public record SavedAsset(
-			@Schema(description = "The path asked for, relative to the asset folder",
-					requiredMode = REQUIRED) String requestedPath,
-			@Schema(description = "The path written, relative to the asset folder",
-					requiredMode = REQUIRED) String savedPath,
-			@Schema(description = "Whether savedPath carries a copy number because requestedPath was taken",
-					requiredMode = REQUIRED) boolean renamed) {
+			@Schema(description = "The path asked for, relative to the asset folder", requiredMode = REQUIRED) String requestedPath,
+			@Schema(description = "The path written, relative to the asset folder", requiredMode = REQUIRED) String savedPath,
+			@Schema(description = "Whether savedPath carries a copy number because requestedPath was taken", requiredMode = REQUIRED) boolean renamed) {
 
 		/**
-		 * Records a write, renamed when the saved path differs from the requested
-		 * path.
+		 * Records a write, renamed when the saved path differs from the requested path.
 		 *
 		 * @param requestedPath the path asked for
 		 * @param savedPath     the path written
@@ -166,13 +181,19 @@ public final class FileSystemUtil {
 	 */
 	@FunctionalInterface
 	private interface AssetWriter {
+		/**
+		 * Writes the contents.
+		 *
+		 * @param file the file to write, which can already exist
+		 * @throws IOException when the file cannot be written
+		 */
 		void write(File file) throws IOException;
 	}
 
 	/**
-	 * A name split for copy numbering, such as {@code report (2).pdf} into the
-	 * stem {@code report} and the extension {@code .pdf}, with the first copy
-	 * number to try.
+	 * A name split for copy numbering, such as {@code report (2).pdf} into the stem
+	 * {@code report} and the extension {@code .pdf}, with the first copy number to
+	 * try.
 	 *
 	 * @param stem        the name without its extension or copy number
 	 * @param extension   the extension with its dot, or empty
@@ -193,65 +214,105 @@ public final class FileSystemUtil {
 	}
 
 	/**
-	 * Lists the immediate (non-recursive) contents of an asset directory. Hidden
-	 * assets (see {@link #isHiddenAsset(File)}) are excluded; if the requested
-	 * directory itself is hidden, the access is logged and an empty list is
-	 * returned. Results are sorted with directories first, then files, each group
-	 * ordered case-insensitively by name.
+	 * Lists the immediate (non-recursive) contents of a folder. Hidden assets (see
+	 * {@link #isHiddenAsset(File)}) are excluded; if the requested folder itself is
+	 * hidden, the access is logged and an empty list is returned. A symbolic link
+	 * that leads out of the root folder is left out. Results are sorted with
+	 * directories first, then files, each group ordered case-insensitively by name.
 	 *
-	 * @param user               the user performing the browse, used for the time
-	 *                           zone of the {@code lastModified} field and for
-	 *                           logging unauthorized access attempts
-	 * @param filePath           the absolute path of the directory to list
-	 * @param relativeFilePath   the assets-relative path of the directory, used for
-	 *                           error/log messages
-	 * @param pathSubstringIndex the index at which to trim each entry's absolute
-	 *                           path down to its assets-relative {@code path} value
+	 * @param user             the user performing the browse, used for the time
+	 *                         zone of the {@code lastModified} field and for
+	 *                         logging unauthorized access attempts
+	 * @param rootFolder       the folder everything has to stay in, such as the
+	 *                         folder of a room or the assets folder of a project
+	 * @param relativeFilePath the path of the folder to list as the caller sent it,
+	 *                         below the root folder; null or blank for the root
+	 *                         folder itself
 	 * @return a sorted list of maps, one per visible entry, each containing
-	 *         {@code name}, {@code path} (directories end with a trailing
-	 *         {@code "/"}), {@code type} ({@code "directory"} or the file
-	 *         extension), and {@code lastModified}
+	 *         {@code name}, {@code path} below the root folder (directories end
+	 *         with a trailing {@code "/"}), {@code type} ({@code "directory"} or
+	 *         the file extension), and {@code lastModified}
+	 * @throws IllegalArgumentException when the path does not name a folder, or
+	 *                                  leads out of the root folder, also through a
+	 *                                  symbolic link
 	 */
-	public static List<Map<String, Object>> browseFileSystem(User user, String filePath, String relativeFilePath,
-			int pathSubstringIndex) {
-		return browseFileSystem(user, filePath, relativeFilePath, pathSubstringIndex, false);
+	public static List<Map<String, Object>> browseFileSystem(User user, String rootFolder, String relativeFilePath) {
+		return browseFileSystem(user, rootFolder, relativeFilePath, false);
 	}
 
 	/**
-	 * Same as {@link #browseFileSystem(User, String, String, int)} but, when
+	 * Same as {@link #browseFileSystem(User, String, String)} but, when
 	 * {@code publicFolderOnly} is true, the only entry returned is the public
 	 * assets folder (see {@link Constants#PUBLIC_ASSETS_FOLDER}). This is used to
 	 * list the assets root for view-only users, who may see the public folder as a
 	 * node they can traverse into but may not see any other top-level asset.
 	 *
+	 * @param user             the user performing the browse, used for the time
+	 *                         zone of the {@code lastModified} field and for
+	 *                         logging unauthorized access attempts
+	 * @param rootFolder       the folder everything has to stay in
+	 * @param relativeFilePath the path of the folder to list as the caller sent it,
+	 *                         below the root folder; null or blank for the root
+	 *                         folder itself
 	 * @param publicFolderOnly when true, restrict the listing to only the public
 	 *                         assets folder directory entry
+	 * @return a sorted list of maps, one per visible entry
+	 * @throws IllegalArgumentException when the path does not name a folder, or
+	 *                                  leads out of the root folder, also through a
+	 *                                  symbolic link
 	 */
-	public static List<Map<String, Object>> browseFileSystem(User user, String filePath, String relativeFilePath,
-			int pathSubstringIndex, boolean publicFolderOnly) {
+	public static List<Map<String, Object>> browseFileSystem(User user, String rootFolder, String relativeFilePath,
+			boolean publicFolderOnly) {
+		return browseCleanedPath(user, rootFolder, cleanRelativePath(relativeFilePath), publicFolderOnly);
+	}
+
+	/**
+	 * Lists a folder for {@link #browseFileSystem(User, String, String, boolean)}.
+	 *
+	 * @param user             the user performing the browse
+	 * @param rootFolder       the folder everything has to stay in
+	 * @param relativeFilePath the path from {@link #cleanRelativePath(String)}, or
+	 *                         null for the root folder itself
+	 * @param publicFolderOnly when true, restrict the listing to only the public
+	 *                         assets folder directory entry
+	 * @return a sorted list of maps, one per visible entry, empty when the folder
+	 *         is hidden or the server cannot read it
+	 * @throws IllegalArgumentException when the path does not name a folder, or
+	 *                                  leads out of the root folder
+	 */
+	private static List<Map<String, Object>> browseCleanedPath(User user, String rootFolder, String relativeFilePath,
+			boolean publicFolderOnly) {
+		String filePath = Utility.fileInFolder(rootFolder, relativeFilePath).getPath();
+		int pathSubstringIndex = rootFolderLength(rootFolder);
 		File directory = new File(filePath);
 		if (!directory.exists()) {
-			throw new IllegalArgumentException(
-					"The directory " + relativeFilePath + " does not exist within the assets folder");
+			throw new IllegalArgumentException("The directory " + pathForMessage(relativeFilePath) + " does not exist");
 		}
 		if (!directory.isDirectory()) {
 			throw new IllegalArgumentException(
-					"The path " + relativeFilePath + " exists within the assets folder but is not a directory");
+					"The path " + pathForMessage(relativeFilePath) + " exists but is not a directory");
 		}
 		if (isWithinHiddenAsset(directory, pathSubstringIndex)) {
 			// user is trying to access from a starting point that is hidden
 			AccessToken token = user == null ? null : user.getPrimaryLoginToken();
 			classLogger.warn("User id={} provider={} is trying to access hidden asset {}",
-					token == null ? null : token.getId(), token == null ? null : token.getProvider(), relativeFilePath);
+					token == null ? null : token.getId(), token == null ? null : token.getProvider(),
+					Utility.cleanLogString(pathForMessage(relativeFilePath)));
 			return new ArrayList<>();
 		}
 		DateTimeFormatter dateTimeFormatter = DateTimeFormatter.ofPattern("MM/dd/yyyy HH:mm:ss")
 				.withZone(user.getZoneId());
 
+		Path root = Path.of(rootFolder);
 		List<Map<String, Object>> retObj = new ArrayList<>();
 		File[] allFiles = directory.listFiles();
+		if (allFiles == null) {
+			classLogger.warn("The server cannot read the folder {}",
+					Utility.cleanLogString(pathForMessage(relativeFilePath)));
+			return retObj;
+		}
 		for (File f : allFiles) {
-			if (isHiddenAsset(f)) {
+			if (isHiddenAsset(f) || Utility.isLinkOutOfFolder(root, f.toPath())) {
 				continue;
 			}
 			// view-only users listing the assets root may only see the public folder node
@@ -262,51 +323,131 @@ public final class FileSystemUtil {
 			retObj.add(createMeta(f, path, f.isDirectory(), dateTimeFormatter));
 		}
 
-		// Sort directories first, then files, each group sorted by name
-		// case-insensitively
-		Collections.sort(retObj, new Comparator<Map<String, Object>>() {
-			@Override
-			public int compare(Map<String, Object> o1, Map<String, Object> o2) {
-				boolean d1 = "directory".equals(o1.get("type"));
-				boolean d2 = "directory".equals(o2.get("type"));
-				if (d1 != d2) {
-					return d1 ? -1 : 1;
-				}
-				return ((String) o1.get("name")).compareToIgnoreCase((String) o2.get("name"));
-			}
-		});
-
+		retObj.sort(DIRECTORIES_THEN_NAME);
 		return retObj;
 	}
 
 	/**
-	 * Recursively searches an asset directory for entries whose name matches the
-	 * given pattern and returns a sorted list of results. Hidden assets (see
+	 * Recursively searches a folder for entries whose name matches the given
+	 * pattern and returns a sorted list of results. Hidden assets (see
 	 * {@link #isHiddenAsset(File)}) are skipped and not descended into; if the
-	 * starting directory itself is hidden, the access is logged and an empty list
-	 * is returned. Results are sorted with directories first, then files, each
-	 * group ordered case-insensitively by name.
+	 * starting folder itself is hidden, the access is logged and an empty list is
+	 * returned. A symbolic link that leads out of the root folder is left out, and
+	 * one to a folder inside it is matched by its name and not descended into.
+	 * Results are sorted with directories first, then files, each group ordered
+	 * case-insensitively by name.
 	 *
-	 * @param user    the user performing the search, used for the time zone of the
-	 *                {@code lastModified} field and for logging unauthorized access
-	 *                attempts
-	 * @param dir     the directory to start the search from
-	 * @param pattern the pattern matched (via
-	 *                {@link java.util.regex.Matcher#find()}) against each entry's
-	 *                name
-	 * @param baseLen the absolute-path prefix length to trim when building each
-	 *                entry's relative {@code path} value
+	 * @param user             the user performing the search, used for the time
+	 *                         zone of the {@code lastModified} field and for
+	 *                         logging unauthorized access attempts
+	 * @param rootFolder       the folder everything has to stay in, such as the
+	 *                         folder of a room or the assets folder of a project
+	 * @param relativeFilePath the path of the folder to start from as the caller
+	 *                         sent it, below the root folder; null or blank for the
+	 *                         root folder itself
+	 * @param pattern          the pattern matched (via
+	 *                         {@link java.util.regex.Matcher#find()}) against each
+	 *                         entry's name
 	 * @return a sorted list of maps, one per matching entry, each containing
-	 *         {@code name}, {@code path} (directories end with a trailing
-	 *         {@code "/"}), {@code type} ({@code "directory"} or the file
-	 *         extension), and {@code lastModified}
+	 *         {@code name}, {@code path} below the root folder (directories end
+	 *         with a trailing {@code "/"}), {@code type} ({@code "directory"} or
+	 *         the file extension), and {@code lastModified}
+	 * @throws IllegalArgumentException when the path does not name a folder, or
+	 *                                  leads out of the root folder, also through a
+	 *                                  symbolic link
 	 */
-	public static List<Map<String, Object>> search(User user, File dir, Pattern pattern, int baseLen) {
+	public static List<Map<String, Object>> search(User user, String rootFolder, String relativeFilePath,
+			Pattern pattern) {
+		return searchCleanedPath(user, rootFolder, cleanRelativePath(relativeFilePath), pattern.asPredicate());
+	}
+
+	/**
+	 * Searches a folder for the entries whose name holds a term that a user typed.
+	 * What is searched and how the results look is the same as in
+	 * {@link #search(User, String, String, Pattern)}.
+	 *
+	 * @param user             the user performing the search
+	 * @param rootFolder       the folder everything has to stay in
+	 * @param relativeFilePath the path of the folder to start from as the caller
+	 *                         sent it, or null for the root folder itself
+	 * @param term             the text to find in the name of an entry
+	 * @param options          how to read the term, or empty: {@code case} finds it
+	 *                         only in the same case, {@code word} finds whole
+	 *                         words, and {@code regex} reads it as a regular
+	 *                         expression, which {@code word} does not apply to
+	 * @return a sorted list of maps, one per matching entry
+	 * @throws IllegalArgumentException when the regular expression is not valid,
+	 *                                  the path does not name a folder, or it leads
+	 *                                  out of the root folder
+	 */
+	public static List<Map<String, Object>> search(User user, String rootFolder, String relativeFilePath, String term,
+			List<String> options) {
+		return searchCleanedPath(user, rootFolder, cleanRelativePath(relativeFilePath), nameMatcher(term, options));
+	}
+
+	/**
+	 * Builds the test for the name of an entry from a term that a user typed.
+	 *
+	 * @param term    the text or the regular expression
+	 * @param options {@code case}, {@code word} and {@code regex}, in any case
+	 * @return the test, which is true for a name that holds the term
+	 * @throws IllegalArgumentException when the regular expression is not valid
+	 */
+	private static Predicate<String> nameMatcher(String term, List<String> options) {
+		String expression = term;
+		if (!hasOption(options, "regex")) {
+			expression = com.google.re2j.Pattern.quote(term);
+			if (hasOption(options, "word")) {
+				expression = "\\b" + expression + "\\b";
+			}
+		}
+		int flags = hasOption(options, "case") ? 0 : com.google.re2j.Pattern.CASE_INSENSITIVE;
+		try {
+			// RE2/J reads each name once, whatever expression the user typed
+			com.google.re2j.Pattern pattern = com.google.re2j.Pattern.compile(expression, flags);
+			return name -> pattern.matcher(name).find();
+		} catch (com.google.re2j.PatternSyntaxException e) {
+			throw new IllegalArgumentException("Invalid search pattern: " + e.getDescription(), e);
+		}
+	}
+
+	/**
+	 * Tells whether the options of a search hold one of them.
+	 *
+	 * @param options the options as the caller sent them
+	 * @param option  the option to look for
+	 * @return whether it is there, in any case
+	 */
+	private static boolean hasOption(List<String> options, String option) {
+		return options.stream().anyMatch(option::equalsIgnoreCase);
+	}
+
+	/**
+	 * Searches a folder for {@link #search(User, String, String, Pattern)}.
+	 *
+	 * @param user             the user performing the search
+	 * @param rootFolder       the folder everything has to stay in
+	 * @param relativeFilePath the path from {@link #cleanRelativePath(String)}, or
+	 *                         null for the root folder itself
+	 * @param nameMatches      the test for the name of an entry
+	 * @return a sorted list of maps, one per matching entry, empty when the folder
+	 *         is hidden
+	 * @throws IllegalArgumentException when the path does not name a folder, or
+	 *                                  leads out of the root folder
+	 */
+	private static List<Map<String, Object>> searchCleanedPath(User user, String rootFolder, String relativeFilePath,
+			Predicate<String> nameMatches) {
+		File dir = Utility.fileInFolder(rootFolder, relativeFilePath);
+		int baseLen = rootFolderLength(rootFolder);
+		if (!dir.isDirectory()) {
+			throw new IllegalArgumentException("The path " + pathForMessage(relativeFilePath) + " is not a directory");
+		}
 		if (isWithinHiddenAsset(dir, baseLen)) {
 			// user is trying to access from a starting point that is hidden
 			AccessToken token = user == null ? null : user.getPrimaryLoginToken();
 			classLogger.warn("User id={} provider={} is trying to access hidden asset {}",
-					token == null ? null : token.getId(), token == null ? null : token.getProvider(), dir.getName());
+					token == null ? null : token.getId(), token == null ? null : token.getProvider(),
+					Utility.cleanLogString(dir.getName()));
 			return new ArrayList<>();
 		}
 
@@ -314,31 +455,22 @@ public final class FileSystemUtil {
 				.withZone(user.getZoneId());
 
 		List<Map<String, Object>> results = new ArrayList<>();
-		searchRecursive(dir, pattern, baseLen, results, dateTimeFormatter);
+		searchRecursive(dir, nameMatches, baseLen, results, dateTimeFormatter);
 
-		// Sort directories first, then files, each group sorted by name
-		// case-insensitively
-		Collections.sort(results, new Comparator<Map<String, Object>>() {
-			@Override
-			public int compare(Map<String, Object> o1, Map<String, Object> o2) {
-				boolean d1 = "directory".equals(o1.get("type"));
-				boolean d2 = "directory".equals(o2.get("type"));
-				if (d1 != d2) {
-					return d1 ? -1 : 1;
-				}
-				return ((String) o1.get("name")).compareToIgnoreCase((String) o2.get("name"));
-			}
-		});
+		results.sort(DIRECTORIES_THEN_NAME);
 		return results;
 	}
 
 	/**
 	 * Walks {@code dir} depth-first, appending a metadata map for every entry whose
 	 * name matches {@code pattern} into {@code results}. Hidden assets (see
-	 * {@link #isHiddenAsset(File)}) are skipped and not descended into. Unreadable
-	 * directories (those for which {@link File#listFiles()} returns {@code null})
-	 * are silently ignored. The {@code results} list is mutated in place and is
-	 * left unsorted; callers are responsible for any ordering.
+	 * {@link #isHiddenAsset(File)}) and symbolic links that lead out of the assets
+	 * folder are skipped and not descended into. Any other symbolic link to a
+	 * folder is matched by its name and not descended into, so each folder is
+	 * walked once. Unreadable directories (those for which {@link File#listFiles()}
+	 * returns {@code null}) are silently ignored. The {@code results} list is
+	 * mutated in place and is left unsorted; callers are responsible for any
+	 * ordering.
 	 *
 	 * @param dir               the directory to recurse into
 	 * @param pattern           the pattern matched against each entry's name
@@ -350,27 +482,49 @@ public final class FileSystemUtil {
 	 */
 	public static void searchRecursive(File dir, Pattern pattern, int baseLen, List<Map<String, Object>> results,
 			DateTimeFormatter dateTimeFormatter) {
+		searchRecursive(dir, pattern.asPredicate(), baseLen, results, dateTimeFormatter);
+	}
+
+	/**
+	 * Walks a folder for
+	 * {@link #searchRecursive(File, Pattern, int, List, DateTimeFormatter)}.
+	 *
+	 * @param dir               the directory to recurse into
+	 * @param nameMatches       the test for the name of an entry
+	 * @param baseLen           the absolute-path prefix length to trim when
+	 *                          building each entry's relative {@code path} value
+	 * @param results           the accumulator that matching entries are added to
+	 * @param dateTimeFormatter the formatter used to render each entry's
+	 *                          {@code lastModified} value
+	 */
+	private static void searchRecursive(File dir, Predicate<String> nameMatches, int baseLen,
+			List<Map<String, Object>> results, DateTimeFormatter dateTimeFormatter) {
 		File[] entries = dir.listFiles();
 		if (entries == null) {
 			return;
 		}
 
+		// the prefix can be one longer than the path of the starting folder, when it
+		// counts the slash after it
+		String folder = dir.getAbsolutePath();
+		Path assets = Path.of(folder.substring(0, Math.min(baseLen, folder.length())));
 		for (File f : entries) {
 			String name = f.getName();
-			// hide .git directory and .admin directory
-			if (isHiddenAsset(f)) {
+			// hide .git directory and .admin directory, and what a link shows from
+			// outside the assets folder
+			if (isHiddenAsset(f) || Utility.isLinkOutOfFolder(assets, f.toPath())) {
 				continue;
 			}
 			// build relative path
 			String rel = f.getAbsolutePath().substring(baseLen).replace('\\', '/');
 			// match
-			if (pattern.matcher(name).find()) {
+			if (nameMatches.test(name)) {
 				Map<String, Object> meta = createMeta(f, rel, f.isDirectory(), dateTimeFormatter);
 				results.add(meta);
 			}
-			// recurse
-			if (f.isDirectory()) {
-				searchRecursive(f, pattern, baseLen, results, dateTimeFormatter);
+			// recurse, except into a link, whose folder is walked where it really is
+			if (f.isDirectory() && !Files.isSymbolicLink(f.toPath())) {
+				searchRecursive(f, nameMatches, baseLen, results, dateTimeFormatter);
 			}
 		}
 	}
@@ -420,9 +574,9 @@ public final class FileSystemUtil {
 	 * Determine whether a file or directory sits at or beneath a hidden asset
 	 * (".git" or ".admin") by inspecting every segment of its assets-relative path.
 	 * Unlike {@link #isHiddenAsset(File)}, which only looks at the leaf name, this
-	 * also blocks access when an <em>ancestor</em> segment is hidden — e.g. a
-	 * caller targeting ".git/hooks" or ".admin/secrets" as the starting point of a
-	 * browse or search.
+	 * also blocks access when an <em>ancestor</em> segment is hidden, e.g. a caller
+	 * targeting ".git/hooks" or ".admin/secrets" as the starting point of a browse
+	 * or search.
 	 *
 	 * @param f       the file or directory being considered
 	 * @param baseLen the absolute-path prefix length marking where the
@@ -441,48 +595,27 @@ public final class FileSystemUtil {
 	}
 
 	/**
+	 * Whether a name is one of the hidden asset directories, ".git" or ".admin".
+	 *
 	 * @param name a single path-segment name
-	 * @return true if the name is one of the hidden asset directories (".git" or
-	 *         ".admin")
+	 * @return true when the name is hidden
 	 */
 	private static boolean isHiddenName(String name) {
 		return name.equals(".git") || name.equals(".admin");
 	}
 
 	/**
-	 * Strips leading/trailing slashes (and normalizes back-slashes) from an
-	 * assets-relative path so it can be compared segment-by-segment. Assumes the
-	 * input has already been run through {@link Utility#normalizePath(String)} so
-	 * that any ".." segments have been resolved away.
-	 *
-	 * @param relativeFilePath the assets-relative path (may be null)
-	 * @return the path without any leading or trailing slash ("" for the root)
-	 */
-	private static String stripAssetPathSlashes(String relativeFilePath) {
-		if (relativeFilePath == null) {
-			return "";
-		}
-		String p = relativeFilePath.replace('\\', '/').trim();
-		while (p.startsWith("/")) {
-			p = p.substring(1);
-		}
-		while (p.endsWith("/")) {
-			p = p.substring(0, p.length() - 1);
-		}
-		return p;
-	}
-
-	/**
 	 * Determines whether an assets-relative path targets the public assets folder
 	 * (see {@link Constants#PUBLIC_ASSETS_FOLDER}) or something inside it. The path
-	 * is expected to already be normalized (see {@link Utility#normalizePath}) so
-	 * that ".." traversal cannot be used to escape the public folder.
+	 * is cleaned up first, so ".." cannot be used to leave the public folder.
 	 *
-	 * @param relativeFilePath the assets-relative path to test (may be null)
+	 * @param relativeFilePath the assets-relative path to test, as the caller sent
+	 *                         it (may be null)
 	 * @return true if the path is the public folder itself or lives beneath it
+	 * @throws IllegalArgumentException if the path climbs above the assets folder
 	 */
 	public static boolean isWithinPublicAssetFolder(String relativeFilePath) {
-		String p = stripAssetPathSlashes(relativeFilePath);
+		String p = assetRelativePath(relativeFilePath);
 		return p.equals(Constants.PUBLIC_ASSETS_FOLDER) || p.startsWith(Constants.PUBLIC_ASSETS_FOLDER + "/");
 	}
 
@@ -492,33 +625,33 @@ public final class FileSystemUtil {
 	 * verified that the user can at least view the app/engine.
 	 *
 	 * <p>
-	 * Users who can edit have unrestricted access and their path is returned
-	 * unchanged. View-only users are confined to the public assets folder: a
-	 * request for the assets root is scoped down to the public folder, a request
-	 * already within the public folder is allowed, and any other request is
-	 * rejected.
+	 * Users who can edit have unrestricted access and their path is only cleaned
+	 * up. View-only users are confined to the public assets folder: a request for
+	 * the assets root is scoped down to the public folder, a request already within
+	 * the public folder is allowed, and any other request is rejected.
 	 *
 	 * @param canEdit          whether the user can edit the app/engine assets
 	 *                         (unrestricted access)
-	 * @param relativeFilePath the requested assets-relative path (already
-	 *                         normalized); null/empty means the assets root
-	 * @return the assets-relative path to operate on: unchanged for editors,
-	 *         confined to the public folder (with a leading slash, no trailing
-	 *         slash) for view-only users
-	 * @throws IllegalArgumentException if a view-only user requests a path outside
+	 * @param relativeFilePath the requested assets-relative path, as the caller
+	 *                         sent it; null/empty means the assets root
+	 * @return the assets-relative path to operate on, with a leading slash and no
+	 *         trailing slash, or null for the assets root, which only an editor
+	 *         gets
+	 * @throws IllegalArgumentException if the path climbs above the assets folder,
+	 *                                  or a view-only user requests a path outside
 	 *                                  the public folder
 	 */
 	public static String resolveReadableAssetPath(boolean canEdit, String relativeFilePath) {
+		String cleanedPath = cleanRelativePath(relativeFilePath);
 		if (canEdit) {
-			return relativeFilePath;
+			return cleanedPath;
 		}
-		String p = stripAssetPathSlashes(relativeFilePath);
-		if (p.isEmpty()) {
+		if (cleanedPath == null) {
 			// scope the assets root down to the public folder for view-only users
 			return "/" + Constants.PUBLIC_ASSETS_FOLDER;
 		}
-		if (p.equals(Constants.PUBLIC_ASSETS_FOLDER) || p.startsWith(Constants.PUBLIC_ASSETS_FOLDER + "/")) {
-			return "/" + p;
+		if (isWithinPublicAssetFolder(cleanedPath)) {
+			return cleanedPath;
 		}
 		throw new IllegalArgumentException("User only has read access to the '" + Constants.PUBLIC_ASSETS_FOLDER
 				+ "' folder within the assets folder.");
@@ -536,8 +669,8 @@ public final class FileSystemUtil {
 	 * other browse request by a view-only user is rejected.
 	 *
 	 * @param canEdit          whether the user can edit the app/engine assets
-	 * @param relativeFilePath the requested assets-relative path (already
-	 *                         normalized); null/empty means the assets root
+	 * @param relativeFilePath the requested assets-relative path, as the caller
+	 *                         sent it; null/empty means the assets root
 	 * @return true if the browse listing should be restricted to only the public
 	 *         folder node; false for an unrestricted listing
 	 * @throws IllegalArgumentException if a view-only user browses a path outside
@@ -547,12 +680,12 @@ public final class FileSystemUtil {
 		if (canEdit) {
 			return false;
 		}
-		String p = stripAssetPathSlashes(relativeFilePath);
-		if (p.isEmpty()) {
+		String cleanedPath = cleanRelativePath(relativeFilePath);
+		if (cleanedPath == null) {
 			// view-only user at the assets root: only show the public folder node
 			return true;
 		}
-		if (p.equals(Constants.PUBLIC_ASSETS_FOLDER) || p.startsWith(Constants.PUBLIC_ASSETS_FOLDER + "/")) {
+		if (isWithinPublicAssetFolder(cleanedPath)) {
 			return false;
 		}
 		throw new IllegalArgumentException("User only has read access to the '" + Constants.PUBLIC_ASSETS_FOLDER
@@ -561,7 +694,8 @@ public final class FileSystemUtil {
 
 	/**
 	 * Deletes a list of asset files or directories. Missing paths, and paths that
-	 * name the asset folder itself, are skipped.
+	 * name the asset folder itself, are skipped. For a symbolic link, the link is
+	 * deleted and what it points to is kept.
 	 *
 	 * @param assetFolder          The base folder for the assets.
 	 * @param filePaths            A list of relative paths to the files/directories
@@ -570,6 +704,9 @@ public final class FileSystemUtil {
 	 *                             paths of the deleted items.
 	 * @param deletedFiles         A list to be populated with the File objects of
 	 *                             the deleted items.
+	 * @throws IllegalArgumentException when a path leads out of the asset folder,
+	 *                                  or an entry cannot be deleted. What comes
+	 *                                  before it in the list is already deleted
 	 */
 	public static void deleteAssetFiles(String assetFolder, List<String> filePaths, List<String> gitRelativeFilePaths,
 			List<File> deletedFiles) {
@@ -579,19 +716,30 @@ public final class FileSystemUtil {
 				continue;
 			}
 
-			String realFilePath = assetFolder + "/" + inputFilePath;
-			realFilePath = realFilePath.replace("\\", "/");
-			File realFile = new File(realFilePath);
-			if (!realFile.exists()) {
-				classLogger.warn("Cannot find the folder/file at path {}. Skipping.", inputFilePath);
+			// the folder the entry is in has to be inside the asset folder, while the
+			// entry itself can be a link that leads out, since only the link is deleted
+			int slash = inputFilePath.lastIndexOf('/');
+			File parent = Utility.fileInFolder(assetFolder, inputFilePath.substring(0, Math.max(slash, 0)));
+			File realFile = new File(parent, inputFilePath.substring(slash + 1));
+			boolean link = Files.isSymbolicLink(realFile.toPath());
+			if (!link && !realFile.exists()) {
+				classLogger.warn("Cannot find the folder/file at path {}. Skipping.",
+						Utility.cleanLogString(inputFilePath));
 				continue;
 			}
 
-			if (realFile.isDirectory()) {
+			if (link) {
+				try {
+					Files.delete(realFile.toPath());
+				} catch (IOException e) {
+					classLogger.error("Error deleting link at path {}", Utility.cleanLogString(inputFilePath), e);
+					throw new IllegalArgumentException("Error occurred trying to delete file at path " + inputFilePath);
+				}
+			} else if (realFile.isDirectory()) {
 				try {
 					FileUtils.deleteDirectory(realFile);
 				} catch (IOException e) {
-					classLogger.error("Error deleting directory at path {}", inputFilePath, e);
+					classLogger.error("Error deleting directory at path {}", Utility.cleanLogString(inputFilePath), e);
 					throw new IllegalArgumentException(
 							"Error occurred trying to delete folder at path " + inputFilePath);
 				}
@@ -599,7 +747,7 @@ public final class FileSystemUtil {
 				try {
 					FileUtils.forceDelete(realFile);
 				} catch (IOException e) {
-					classLogger.error("Error deleting file at path {}", inputFilePath, e);
+					classLogger.error("Error deleting file at path {}", Utility.cleanLogString(inputFilePath), e);
 					throw new IllegalArgumentException("Error occurred trying to delete file at path " + inputFilePath);
 				}
 			}
@@ -611,25 +759,68 @@ public final class FileSystemUtil {
 	}
 
 	/**
-	 * Prepares an asset for download. If it's a directory, it will be zipped.
-	 * 
-	 * @param toDownloadF      The file or directory to be downloaded.
-	 * @param relativeFilePath The relative path of the asset, used for error
-	 *                         messages.
-	 * @param insightFolder    The folder of the current insight, used to store the
-	 *                         zip file.
-	 * @return The absolute path to the file ready for download.
+	 * Prepares a file or folder for download. A folder is zipped.
+	 *
+	 * @param rootFolder       the folder everything has to stay in, such as the
+	 *                         folder of a room or the assets folder of a project
+	 * @param relativeFilePath the path to download as the caller sent it, below the
+	 *                         root folder; null or blank for the root folder itself
+	 * @param insightFolder    the folder of the current insight, used to store the
+	 *                         zip file
+	 * @return the absolute path to the file ready for download
+	 * @throws IllegalArgumentException when nothing exists at the path, or it leads
+	 *                                  out of the root folder, also through a
+	 *                                  symbolic link
 	 */
-	public static String prepareAssetForDownload(File toDownloadF, String relativeFilePath, String insightFolder) {
+	public static String prepareAssetForDownload(String rootFolder, String relativeFilePath, String insightFolder) {
+		return prepareCleanedPath(rootFolder, cleanRelativePath(relativeFilePath), insightFolder, false);
+	}
+
+	/**
+	 * Prepares a file or folder for download as
+	 * {@link #prepareAssetForDownload(String, String, String)} does, where the zip
+	 * of a project's folder leaves out its git data. That holds every branch and
+	 * the whole history, while the folder is open to viewers.
+	 *
+	 * @param rootFolder       the folder everything has to stay in
+	 * @param relativeFilePath the path to download as the caller sent it
+	 * @param insightFolder    the folder the zip file of a folder is made in
+	 * @return the absolute path to the file ready for download
+	 */
+	public static String prepareAssetForDownloadWithoutGit(String rootFolder, String relativeFilePath,
+			String insightFolder) {
+		return prepareCleanedPath(rootFolder, cleanRelativePath(relativeFilePath), insightFolder, true);
+	}
+
+	/**
+	 * Prepares a download for
+	 * {@link #prepareAssetForDownload(String, String, String)}.
+	 *
+	 * @param rootFolder       the folder everything has to stay in
+	 * @param relativeFilePath the path from {@link #cleanRelativePath(String)}, or
+	 *                         null for the root folder itself
+	 * @param insightFolder    the folder the zip file of a folder is made in
+	 * @param withoutGit       whether the zip leaves out the git data
+	 * @return the absolute path to the file ready for download
+	 * @throws IllegalArgumentException when nothing exists at the path, it leads
+	 *                                  out of the root folder, or the folder cannot
+	 *                                  be zipped
+	 */
+	private static String prepareCleanedPath(String rootFolder, String relativeFilePath, String insightFolder,
+			boolean withoutGit) {
+		File toDownloadF = Utility.fileInFolder(rootFolder, relativeFilePath);
 		if (!toDownloadF.exists()) {
 			throw new IllegalArgumentException(
-					"The file/directory " + relativeFilePath + " does not exist within the assets folder");
+					"The file/directory " + pathForMessage(relativeFilePath) + " does not exist");
 		}
 
 		String downloadFileLocation = null;
 		if (toDownloadF.isDirectory()) {
 			String zipFileLocation = Utility.getUniqueFilePath(insightFolder, toDownloadF.getName() + ".zip");
-			zipFolder(toDownloadF.getAbsolutePath(), zipFileLocation);
+			String name = toDownloadF.getName();
+			zipFolder(toDownloadF.getAbsolutePath(), zipFileLocation, withoutGit
+					? List.of(name + "/.git", name + "/" + Constants.VERSION_FOLDER + "/.git")
+					: null);
 			downloadFileLocation = zipFileLocation;
 		} else {
 			downloadFileLocation = toDownloadF.getAbsolutePath();
@@ -639,16 +830,20 @@ public final class FileSystemUtil {
 
 	/**
 	 * Zips a folder.
-	 * 
+	 *
 	 * @param folder       The absolute path to the folder to zip.
 	 * @param downloadPath The path where the output zip file will be saved.
+	 * @param ignoreDirs   the folders to leave out, starting with the name of the
+	 *                     zipped folder, or null for none
+	 * @throws IllegalArgumentException when the zip file cannot be written
 	 */
-	private static void zipFolder(String folder, String downloadPath) {
+	private static void zipFolder(String folder, String downloadPath, List<String> ignoreDirs) {
 		ZipOutputStream zos = null;
 		try {
-			zos = ZipUtils.zipFolder(folder, downloadPath);
+			zos = ZipUtils.zipFolder(folder, downloadPath, ignoreDirs, null);
 		} catch (IOException e) {
-			classLogger.error("Error zipping folder {} to {}", folder, downloadPath, e);
+			classLogger.error("Error zipping folder {} to {}", Utility.cleanLogString(folder),
+					Utility.cleanLogString(downloadPath), e);
 			throw new IllegalArgumentException("Unable to zip and download directory");
 		} finally {
 			try {
@@ -657,7 +852,8 @@ public final class FileSystemUtil {
 					zos.close();
 				}
 			} catch (IOException e) {
-				classLogger.error("Could not flush or close Zip Output Stream for {}", downloadPath, e);
+				classLogger.error("Could not flush or close Zip Output Stream for {}",
+						Utility.cleanLogString(downloadPath), e);
 				throw new IllegalArgumentException("Could not flush or close Zip Output Stream.");
 			}
 		}
@@ -665,51 +861,67 @@ public final class FileSystemUtil {
 
 	/**
 	 * Reads an asset file and returns its content as a Base64 encoded string.
-	 * 
+	 *
 	 * @param assetFolder The base folder for the assets.
 	 * @param filePath    The relative path to the file.
 	 * @return The Base64 encoded content of the file.
+	 * @throws IllegalArgumentException when the path does not name a file, leads
+	 *                                  out of the asset folder, or the file cannot
+	 *                                  be read
 	 */
 	public static String getAssetAsBase64(String assetFolder, String filePath) {
-		String assetFilePath = assetFolder + filePath;
-		File assetFile = new File(assetFilePath);
-		if (!assetFile.exists()) {
-			throw new IllegalArgumentException("The filePath " + filePath + " does not exist");
-		}
-		if (!assetFile.isFile()) {
-			throw new IllegalArgumentException("The filePath " + filePath + " exists but is not a file");
-		}
+		File assetFile = assetFileToRead(assetFolder, cleanRelativePath(filePath));
 		try {
-			byte[] bytes = Files.readAllBytes(Paths.get(assetFilePath));
+			byte[] bytes = Files.readAllBytes(assetFile.toPath());
 			return Base64.getEncoder().encodeToString(bytes);
 		} catch (IOException e) {
-			classLogger.error("Error reading file {} for Base64 encoding", assetFilePath, e);
+			classLogger.error("Error reading file {} for Base64 encoding", Utility.cleanLogString(assetFile.getPath()),
+					e);
 			throw new IllegalArgumentException("Unable to read file " + filePath);
 		}
 	}
 
 	/**
-	 * Reads an asset file and returns its content as a string.
-	 * 
+	 * Reads an asset file as UTF-8 and returns its content as a string.
+	 *
 	 * @param assetFolder The base folder for the assets.
 	 * @param filePath    The relative path to the file.
 	 * @return The content of the file as a string.
+	 * @throws IllegalArgumentException when the path does not name a file, leads
+	 *                                  out of the asset folder, or the file cannot
+	 *                                  be read
 	 */
 	public static String getAssetAsString(String assetFolder, String filePath) {
-		String assetFilePath = assetFolder + filePath;
-		File assetFile = new File(assetFilePath);
-		if (!assetFile.exists()) {
-			throw new IllegalArgumentException("The filePath " + filePath + " does not exist");
-		}
-		if (!assetFile.isFile()) {
-			throw new IllegalArgumentException("The filePath " + filePath + " exists but is not a file");
-		}
+		File assetFile = assetFileToRead(assetFolder, cleanRelativePath(filePath));
 		try {
-			return FileUtils.readFileToString(new File(assetFilePath), StandardCharsets.UTF_8);
+			return FileUtils.readFileToString(assetFile, StandardCharsets.UTF_8);
 		} catch (IOException e) {
-			classLogger.error("Error reading file {} as string", assetFilePath, e);
+			classLogger.error("Error reading file {} as string", Utility.cleanLogString(assetFile.getPath()), e);
 			throw new IllegalArgumentException("Unable to read file " + filePath);
 		}
+	}
+
+	/**
+	 * Finds the file that a caller reads.
+	 *
+	 * @param rootFolder       the folder the file has to be in
+	 * @param relativeFilePath the path from {@link #cleanRelativePath(String)}, or
+	 *                         null for the root folder itself
+	 * @return the file
+	 * @throws IllegalArgumentException when the path does not name a file, or leads
+	 *                                  out of the root folder, also through a
+	 *                                  symbolic link
+	 */
+	private static File assetFileToRead(String rootFolder, String relativeFilePath) {
+		File file = Utility.fileInFolder(rootFolder, relativeFilePath);
+		if (!file.exists()) {
+			throw new IllegalArgumentException("The filePath " + pathForMessage(relativeFilePath) + " does not exist");
+		}
+		if (!file.isFile()) {
+			throw new IllegalArgumentException(
+					"The filePath " + pathForMessage(relativeFilePath) + " exists but is not a file");
+		}
+		return file;
 	}
 
 	/**
@@ -731,7 +943,7 @@ public final class FileSystemUtil {
 		if (directoryName.isEmpty()) {
 			throw new IllegalArgumentException("Must provide a valid filePath");
 		}
-		File requested = new File(assetFolder + "/" + directoryName);
+		File requested = Utility.fileInFolder(assetFolder, directoryName);
 		if (override && requested.isDirectory()) {
 			return new SavedAsset(directoryName, directoryName);
 		}
@@ -740,13 +952,14 @@ public final class FileSystemUtil {
 		}
 
 		try {
+			// git does not keep an empty folder, so the new one gets a file
 			File directory = override ? requested : reserveAvailableFile(requested, true);
 			FileUtils.forceMkdir(directory);
 			File placeholder = new File(directory, "placeholder.txt");
 			FileUtils.writeStringToFile(placeholder, "placeholder", StandardCharsets.UTF_8);
 			return new SavedAsset(directoryName, siblingPath(directoryName, directory.getName()));
 		} catch (IOException e) {
-			classLogger.error("Error creating new asset directory {}", directoryName, e);
+			classLogger.error("Error creating new asset directory {}", Utility.cleanLogString(directoryName), e);
 			NounMetadata error = NounMetadata.getErrorNounMessage("Unable to create directory: " + directoryName);
 			SemossPixelException exception = new SemossPixelException(error);
 			exception.setContinueThreadOfExecution(false);
@@ -776,6 +989,15 @@ public final class FileSystemUtil {
 				file -> FileUtils.writeStringToFile(file, content, StandardCharsets.UTF_8));
 	}
 
+	/**
+	 * The starter content of a new file, picked by its name: an empty pipeline for
+	 * pipeline.json, an empty tool list for a name that ends with _mcp.json, an
+	 * empty object for other JSON files, a notebook with one cell for
+	 * {@code .ipynb}, and the words "new file" for everything else.
+	 *
+	 * @param filePath the path of the new file, or null
+	 * @return the content
+	 */
 	private static String getDefaultAssetFileContent(String filePath) {
 		String normalizedPath = filePath == null ? "" : filePath.replace('\\', '/').toLowerCase();
 
@@ -831,6 +1053,7 @@ public final class FileSystemUtil {
 	/**
 	 * Id for the cell in a newly created notebook.
 	 *
+	 * <p>
 	 * nbformat 4.5 onward wants an id on every cell, unique within the notebook,
 	 * matching [a-zA-Z0-9-_] and no longer than 64 characters. A fixed value would
 	 * give every notebook the same one, which Jupyter tolerates but which makes
@@ -852,20 +1075,22 @@ public final class FileSystemUtil {
 	 * @param assetFolder     The base folder for the assets.
 	 * @param currentFileName The current relative path of the file/directory.
 	 * @param newFileName     The new relative path for the file/directory.
-	 * @param override        Whether an existing entry at the new path is
-	 *                        replaced.
+	 * @param override        Whether an existing entry at the new path is replaced.
 	 * @return where the entry was moved to
-	 * @throws IllegalArgumentException if the entry is missing, the new path is the
-	 *                                  entry itself, or the move would put a
-	 *                                  directory inside itself or replace a
-	 *                                  directory holding the entry
+	 * @throws IllegalArgumentException if the entry is missing, the new path names
+	 *                                  nothing or the entry itself, or the move
+	 *                                  would put a directory inside itself or
+	 *                                  replace a directory holding the entry
 	 */
 	public static SavedAsset renameAsset(String assetFolder, String currentFileName, String newFileName,
 			boolean override) {
 		String currentName = assetRelativePath(currentFileName);
 		String newName = assetRelativePath(newFileName);
-		File oldFile = new File(assetFolder + "/" + currentName);
-		File newFile = new File(assetFolder + "/" + newName);
+		if (newName.isEmpty()) {
+			throw new IllegalArgumentException("Pass the new path of " + currentName);
+		}
+		File oldFile = Utility.fileInFolder(assetFolder, currentName);
+		File newFile = Utility.fileInFolder(assetFolder, newName);
 
 		if (!oldFile.exists()) {
 			throw new IllegalArgumentException("Cannot find file/folder to rename: " + currentName);
@@ -876,6 +1101,8 @@ public final class FileSystemUtil {
 			throw new IllegalArgumentException("Cannot move the directory " + currentName + " inside itself");
 		}
 
+		// something at the new path is replaced or kept, but it can be neither the
+		// entry itself nor a folder that holds it
 		File target = newFile;
 		if (newFile.exists()) {
 			if (isSameFile(oldPath, newPath)) {
@@ -889,7 +1116,8 @@ public final class FileSystemUtil {
 				try {
 					FileUtils.forceDelete(newFile);
 				} catch (IOException e) {
-					classLogger.error("Error deleting existing rename destination {}", newName, e);
+					classLogger.error("Error deleting existing rename destination {}", Utility.cleanLogString(newName),
+							e);
 					throw new SemossPixelException(
 							NounMetadata.getErrorNounMessage("Unable to replace existing destination " + newName));
 				}
@@ -901,7 +1129,8 @@ public final class FileSystemUtil {
 		try {
 			FileUtils.forceMkdirParent(target);
 		} catch (IOException e) {
-			classLogger.error("Error creating parent directory for new asset name {}", newName, e);
+			classLogger.error("Error creating parent directory for new asset name {}", Utility.cleanLogString(newName),
+					e);
 			throw new SemossPixelException(
 					NounMetadata.getErrorNounMessage("Unable to create parent directory for " + newName));
 		}
@@ -913,7 +1142,8 @@ public final class FileSystemUtil {
 				FileUtils.moveFile(oldFile, target);
 			}
 		} catch (IOException e) {
-			classLogger.error("Error renaming asset from {} to {}", currentName, newName, e);
+			classLogger.error("Error renaming asset from {} to {}", Utility.cleanLogString(currentName),
+					Utility.cleanLogString(newName), e);
 			SemossPixelException ex = new SemossPixelException(
 					NounMetadata.getErrorNounMessage("Failed to rename " + currentName));
 			ex.setContinueThreadOfExecution(false);
@@ -935,6 +1165,9 @@ public final class FileSystemUtil {
 	 * @param override           replace an existing destination file
 	 * @return the file written, which is {@code targetAbsolutePath} unless that
 	 *         path was taken and {@code override} is false
+	 * @throws IllegalArgumentException if the source is missing or a directory, or
+	 *                                  {@code override} is true and the destination
+	 *                                  is the source itself or a directory
 	 */
 	public static File copyResolvedFile(String sourceAbsolutePath, String targetAbsolutePath, boolean override) {
 		File source = new File(sourceAbsolutePath);
@@ -969,7 +1202,8 @@ public final class FileSystemUtil {
 			if (claimed) {
 				FileUtils.deleteQuietly(target);
 			}
-			classLogger.error("Error copying file {} to {}", sourceAbsolutePath, target.getAbsolutePath(), e);
+			classLogger.error("Error copying file {} to {}", Utility.cleanLogString(sourceAbsolutePath),
+					Utility.cleanLogString(target.getAbsolutePath()), e);
 			SemossPixelException ex = new SemossPixelException(
 					NounMetadata.getErrorNounMessage("Failed to copy " + source.getName()));
 			ex.setContinueThreadOfExecution(false);
@@ -992,21 +1226,27 @@ public final class FileSystemUtil {
 	 * @param override       Whether an existing entry at the destination is
 	 *                       replaced.
 	 * @return where the copy was written
-	 * @throws IllegalArgumentException if the source is missing or the source and
-	 *                                  destination contain one another
+	 * @throws IllegalArgumentException if the source is missing, the destination
+	 *                                  names nothing, or the source and destination
+	 *                                  are the same entry or contain one another
 	 */
 	public static SavedAsset copyAsset(String assetFolder, String sourceFileName, String destFileName,
 			boolean override) {
 		String sourceName = assetRelativePath(sourceFileName);
 		String destName = assetRelativePath(destFileName);
-		File sourceFile = new File(assetFolder + "/" + sourceName);
-		File destFile = new File(assetFolder + "/" + destName);
+		if (destName.isEmpty()) {
+			throw new IllegalArgumentException("Pass where to copy " + sourceName);
+		}
+		File sourceFile = Utility.fileInFolder(assetFolder, sourceName);
+		File destFile = Utility.fileInFolder(assetFolder, destName);
 
 		if (!sourceFile.exists()) {
 			throw new IllegalArgumentException("Cannot find file/folder to copy: " + sourceName);
 		}
 		boolean directory = sourceFile.isDirectory();
 
+		// the paths are compared for the place where the copy will really go, so that
+		// an entry can be copied next to itself under a new number
 		File checkedTarget = override ? destFile : nextAvailableFile(destFile, directory);
 		Path sourcePath = sourceFile.toPath().toAbsolutePath().normalize();
 		Path destPath = checkedTarget.toPath().toAbsolutePath().normalize();
@@ -1016,16 +1256,23 @@ public final class FileSystemUtil {
 		}
 
 		if (override && destFile.exists()) {
+			// two paths can name one entry, through a
+			// link or on a file system that ignores case
+			if (isSameFile(sourcePath, destPath)) {
+				throw new IllegalArgumentException("Source and destination are the same file or directory");
+			}
 			try {
 				FileUtils.forceDelete(destFile);
 			} catch (IOException e) {
-				classLogger.error("Error deleting existing copy destination {}", destName, e);
+				classLogger.error("Error deleting existing copy destination {}", Utility.cleanLogString(destName), e);
 				throw new SemossPixelException(
 						NounMetadata.getErrorNounMessage("Unable to replace existing destination " + destName));
 			}
 		}
 
 		File target = destFile;
+		// a free name is taken by making the file right away, so that two copies at the
+		// same time cannot get the same one
 		boolean claimed = false;
 		try {
 			if (override) {
@@ -1035,22 +1282,25 @@ public final class FileSystemUtil {
 				claimed = true;
 			}
 		} catch (IOException e) {
-			classLogger.error("Error creating parent directory for copy destination {}", destName, e);
+			classLogger.error("Error creating parent directory for copy destination {}",
+					Utility.cleanLogString(destName), e);
 			throw new SemossPixelException(
 					NounMetadata.getErrorNounMessage("Unable to create parent directory for " + destName));
 		}
 
 		try {
 			if (directory) {
-				FileUtils.copyDirectory(sourceFile, target);
+				copyDirectory(sourceFile, target, assetFolder);
 			} else {
 				FileUtils.copyFile(sourceFile, target);
 			}
 		} catch (IOException e) {
+			// what was made to take the name goes away again
 			if (claimed) {
 				FileUtils.deleteQuietly(target);
 			}
-			classLogger.error("Error copying asset from {} to {}", sourceName, destName, e);
+			classLogger.error("Error copying asset from {} to {}", Utility.cleanLogString(sourceName),
+					Utility.cleanLogString(destName), e);
 			SemossPixelException ex = new SemossPixelException(
 					NounMetadata.getErrorNounMessage("Failed to copy " + sourceName));
 			ex.setContinueThreadOfExecution(false);
@@ -1059,8 +1309,41 @@ public final class FileSystemUtil {
 		return new SavedAsset(destName, siblingPath(destName, target.getName()));
 	}
 
-	/** The largest file one room may copy from another. */
-	public static final long CROSS_ROOM_COPY_MAX_BYTES = 10L * 1024 * 1024;
+	/**
+	 * Copies a directory with everything in it, where the copied files keep their
+	 * modified time. A symbolic link that leads out of the folder is left out, so
+	 * the copy cannot hold a file from elsewhere on the server.
+	 *
+	 * @param source the directory to copy
+	 * @param target the directory to copy it to
+	 * @param folder the folder everything that is copied has to be in, which is the
+	 *               directory itself or one above it
+	 * @throws IOException if something cannot be copied
+	 */
+	public static void copyDirectory(File source, File target, String folder) throws IOException {
+		copyDirectory(source, target, folder, true);
+	}
+
+	/**
+	 * Copies a directory with everything in it. A symbolic link that leads out of
+	 * the folder is left out, so the copy cannot hold a file from elsewhere on the
+	 * server.
+	 *
+	 * @param source           the directory to copy
+	 * @param target           the directory to copy it to
+	 * @param folder           the folder everything that is copied has to be in,
+	 *                         which is the directory itself or one above it
+	 * @param keepModifiedTime whether the copied files keep their modified time.
+	 *                         With false they get the time of the copy, which a
+	 *                         sandbox needs to see that they are newer than its own
+	 * @throws IOException if something cannot be copied
+	 */
+	public static void copyDirectory(File source, File target, String folder, boolean keepModifiedTime)
+			throws IOException {
+		Path allowed = Path.of(folder);
+		FileUtils.copyDirectory(source, target, found -> !Utility.isLinkOutOfFolder(allowed, found.toPath()),
+				keepModifiedTime);
+	}
 
 	/**
 	 * Copies one file from another room's folder into this one. Stricter than
@@ -1076,6 +1359,9 @@ public final class FileSystemUtil {
 	 *                       file's name when null or blank
 	 * @param override       replace a file already at the destination, rather than
 	 *                       saving under a numbered name
+	 * @return where the copy was written
+	 * @throws IllegalArgumentException if the source is not such a file, or the
+	 *                                  destination leads out of this room's folder
 	 */
 	public static SavedAsset copyAssetBetweenRooms(String sourceFolder, String sourceFileName, String destFolder,
 			String destFileName, boolean override) {
@@ -1088,16 +1374,18 @@ public final class FileSystemUtil {
 		if (!source.startsWith(root) || source.equals(root)) {
 			throw new IllegalArgumentException("The file must be inside the other room's folder: " + sourceName);
 		}
+		// a link anywhere on the way could lead out of the other room
 		for (Path step = source; step != null && !step.equals(root); step = step.getParent()) {
 			if (Files.isSymbolicLink(step)) {
 				throw new IllegalArgumentException("Cannot copy through a link: " + sourceName);
 			}
 		}
 		if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) {
-			throw new IllegalArgumentException("No file at " + sourceName
-					+ " in the other room's folder; folders cannot be copied between rooms");
+			throw new IllegalArgumentException(
+					"No file at " + sourceName + " in the other room's folder; folders cannot be copied between rooms");
 		}
 		try {
+			// the real path is checked too, since it is what will be read
 			if (!source.toRealPath().startsWith(root.toRealPath())) {
 				throw new IllegalArgumentException("The file must be inside the other room's folder: " + sourceName);
 			}
@@ -1106,7 +1394,7 @@ public final class FileSystemUtil {
 						+ (CROSS_ROOM_COPY_MAX_BYTES / (1024 * 1024)) + " MB, the most one room can copy from another");
 			}
 		} catch (IOException e) {
-			throw new IllegalArgumentException("Cannot read " + sourceName + " in the other room's folder");
+			throw new IllegalArgumentException("Cannot read " + sourceName + " in the other room's folder", e);
 		}
 
 		String destName = destFileName == null || destFileName.isBlank() ? source.getFileName().toString()
@@ -1114,7 +1402,7 @@ public final class FileSystemUtil {
 		if (destName.isEmpty()) {
 			throw new IllegalArgumentException("Pass where to save the file");
 		}
-		File destFile = new File(destFolder + "/" + destName);
+		File destFile = Utility.fileInFolder(destFolder, destName);
 		File target = destFile;
 		boolean claimed = false;
 		try {
@@ -1126,10 +1414,12 @@ public final class FileSystemUtil {
 			}
 			Files.copy(source, target.toPath(), StandardCopyOption.REPLACE_EXISTING, LinkOption.NOFOLLOW_LINKS);
 		} catch (IOException e) {
+			// what was made to take the name goes away again
 			if (claimed) {
 				FileUtils.deleteQuietly(target);
 			}
-			classLogger.error("Error copying {} from another room to {}", sourceName, destName, e);
+			classLogger.error("Error copying {} from another room to {}", Utility.cleanLogString(sourceName),
+					Utility.cleanLogString(destName), e);
 			SemossPixelException ex = new SemossPixelException(
 					NounMetadata.getErrorNounMessage("Failed to copy " + sourceName));
 			ex.setContinueThreadOfExecution(false);
@@ -1139,10 +1429,12 @@ public final class FileSystemUtil {
 	}
 
 	/**
-	 * Validates a list of file paths against a set of rules.
-	 * 
+	 * Checks that files with these paths may be saved.
+	 *
 	 * @param filePaths          A list of file paths to validate.
 	 * @param strictScriptSource If true, disallows saving of .py and .R files.
+	 * @throws IllegalArgumentException if a path names a file that may not be
+	 *                                  saved, or is not a valid path
 	 */
 	public static void validateAssetFiles(List<String> filePaths, boolean strictScriptSource) {
 		for (String rawFileName : filePaths) {
@@ -1177,7 +1469,7 @@ public final class FileSystemUtil {
 				continue;
 			}
 			// content is written as-is: the Pixel translation layer already decodes
-			// <encode> blocks (PR #2510); decoding again corrupts literal "%xx" (e.g. %02x)
+			// <encode> blocks, and decoding again corrupts a literal "%xx" (e.g. %02x)
 			String content = contents.get(i);
 			saved.add(writeAssetFile(assetFolder, fileName, override,
 					file -> FileUtils.writeStringToFile(file, content, StandardCharsets.UTF_8)));
@@ -1240,11 +1532,10 @@ public final class FileSystemUtil {
 	}
 
 	/**
-	 * Writes one asset file. With {@code override} the file at the path is
-	 * written, replacing what is there. Without it the path, or the first free
-	 * numbered sibling, is claimed first (see
-	 * {@link #reserveAvailableFile(File, boolean)}) and removed again when the
-	 * write fails.
+	 * Writes one asset file. With {@code override} the file at the path is written,
+	 * replacing what is there. Without it the path, or the first free numbered
+	 * sibling, is claimed first (see {@link #reserveAvailableFile(File, boolean)})
+	 * and removed again when the write fails.
 	 *
 	 * @param assetFolder the base folder for the assets
 	 * @param fileName    the file's path relative to the asset folder
@@ -1254,7 +1545,7 @@ public final class FileSystemUtil {
 	 */
 	private static SavedAsset writeAssetFile(String assetFolder, String fileName, boolean override,
 			AssetWriter writer) {
-		File target = new File(assetFolder + "/" + fileName);
+		File target = Utility.fileInFolder(assetFolder, fileName);
 		boolean claimed = false;
 		try {
 			if (!override) {
@@ -1266,7 +1557,7 @@ public final class FileSystemUtil {
 			if (claimed) {
 				FileUtils.deleteQuietly(target);
 			}
-			classLogger.error("Error saving asset file {}", fileName, e);
+			classLogger.error("Error saving asset file {}", Utility.cleanLogString(fileName), e);
 			NounMetadata error = NounMetadata.getErrorNounMessage("Unable to save file: " + fileName);
 			SemossPixelException exception = new SemossPixelException(error);
 			exception.setContinueThreadOfExecution(false);
@@ -1289,8 +1580,7 @@ public final class FileSystemUtil {
 		for (SavedAsset savedAsset : savedAssets) {
 			output.add(savedAsset.toMap());
 		}
-		NounMetadata noun = new NounMetadata(output, PixelDataType.CUSTOM_DATA_STRUCTURE,
-				PixelOperationType.OPERATION);
+		NounMetadata noun = new NounMetadata(output, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 		for (SavedAsset savedAsset : savedAssets) {
 			if (savedAsset.renamed()) {
 				noun.addAdditionalReturn(NounMetadata.getSuccessNounMessage("'" + savedAsset.requestedPath()
@@ -1301,8 +1591,8 @@ public final class FileSystemUtil {
 	}
 
 	/**
-	 * Where the top level entries of an unzipped file landed, relative to the
-	 * asset folder.
+	 * Where the top level entries of an unzipped file landed, relative to the asset
+	 * folder.
 	 *
 	 * @param zipRelativePath the zip file's path relative to the asset folder
 	 * @param extractedNames  each top level name in the zip mapped to the name it
@@ -1352,16 +1642,17 @@ public final class FileSystemUtil {
 
 	/**
 	 * Claims the path to write: the requested path when it is free, otherwise its
-	 * first free numbered sibling, named as {@link #nextAvailableFile(File, boolean)}
-	 * describes. Claiming creates the entry, an empty file or directory, in one
-	 * step that fails when the name is taken, so two writes at the same time never
-	 * get the same name. Missing parent directories are created.
+	 * first free numbered sibling, named as
+	 * {@link #nextAvailableFile(File, boolean)} describes. Claiming creates the
+	 * entry, an empty file or directory, in one step that fails when the name is
+	 * taken, so two writes at the same time never get the same name. Missing parent
+	 * directories are created.
 	 *
 	 * @param requested the path asked for
 	 * @param directory whether to claim a directory instead of a file
 	 * @return the claimed file or directory, now existing and empty
-	 * @throws IOException              if the parent or the entry cannot be
-	 *                                  created for a reason other than a taken name
+	 * @throws IOException              if the parent or the entry cannot be created
+	 *                                  for a reason other than a taken name
 	 * @throws IllegalArgumentException if every copy number tried is taken
 	 */
 	static File reserveAvailableFile(File requested, boolean directory) throws IOException {
@@ -1427,6 +1718,12 @@ public final class FileSystemUtil {
 		return new CopyName(stem, extension, firstNumber);
 	}
 
+	/**
+	 * Makes the exception for a name whose copy numbers are all taken.
+	 *
+	 * @param requested the path asked for
+	 * @return the exception, for the caller to throw
+	 */
 	private static IllegalArgumentException noFreeName(File requested) {
 		return new IllegalArgumentException("Unable to find a free name for " + requested.getName());
 	}
@@ -1445,18 +1742,61 @@ public final class FileSystemUtil {
 	}
 
 	/**
-	 * Normalizes a requested asset path for writing: back-slashes become slashes,
-	 * ".." segments are resolved (see {@link Utility#normalizePath(String)}), and
-	 * leading and trailing slashes are removed.
+	 * Cleans up the path a caller sent for something below a root folder, as
+	 * {@link #assetRelativePath(String)} does.
+	 *
+	 * @param relativeFilePath the path from the request, may be null
+	 * @return the path with a leading slash and no trailing slash, or null for the
+	 *         root folder itself
+	 * @throws IllegalArgumentException when the path climbs above the root folder
+	 */
+	private static String cleanRelativePath(String relativeFilePath) {
+		String path = assetRelativePath(relativeFilePath);
+		return path.isEmpty() ? null : "/" + path;
+	}
+
+	/**
+	 * Normalizes a requested asset path: back-slashes become slashes, ".." segments
+	 * are resolved (see {@link Utility#normalizePath(String)}), and the spaces and
+	 * slashes around it are removed.
 	 *
 	 * @param rawPath the path from the request, may be null
 	 * @return the relative path, or an empty string for none
+	 * @throws IllegalArgumentException when the path climbs above its root
 	 */
 	private static String assetRelativePath(String rawPath) {
-		if (rawPath == null) {
-			return "";
-		}
-		return stripAssetPathSlashes(Utility.normalizePath(rawPath.trim()));
+		String path = rawPath == null ? "" : rawPath;
+		String before;
+		do {
+			before = path;
+			// normalizing turns a wide space at the end into a plain one, and a last
+			// segment of ".." only counts as one once that space is gone, so this goes on
+			// until nothing changes
+			path = StringUtils.strip(Utility.normalizePath(path.trim()), "/");
+		} while (!path.equals(before));
+		return path;
+	}
+
+	/**
+	 * The path to name in an error or a log line.
+	 *
+	 * @param relativeFilePath the path from {@link #cleanRelativePath(String)}, or
+	 *                         null for the root folder itself
+	 * @return the path, which is a slash for the root folder
+	 */
+	private static String pathForMessage(String relativeFilePath) {
+		return relativeFilePath == null ? "/" : relativeFilePath;
+	}
+
+	/**
+	 * How much of the absolute path of an entry names its root folder. The rest is
+	 * the path of the entry below that folder, with a leading slash.
+	 *
+	 * @param rootFolder the root folder, which can end with a slash
+	 * @return the length to cut off
+	 */
+	private static int rootFolderLength(String rootFolder) {
+		return new File(rootFolder).getAbsolutePath().length();
 	}
 
 	/**
@@ -1476,8 +1816,9 @@ public final class FileSystemUtil {
 	}
 
 	/**
-	 * Deletes a folder and all its sub-directories
-	 * 
+	 * Deletes a folder with everything in it, as
+	 * {@link #deleteFolderIfExists(File)} does.
+	 *
 	 * @param folderLocation The location of the folder
 	 */
 	public static void deleteFolderIfExists(String folderLocation) {
@@ -1485,8 +1826,9 @@ public final class FileSystemUtil {
 	}
 
 	/**
-	 * Deletes a folder and all its sub-directories
-	 * 
+	 * Deletes a folder with everything in it. Nothing happens when there is no
+	 * folder at the path. A folder that cannot be deleted is logged and not thrown.
+	 *
 	 * @param folder The folder to delete
 	 */
 	public static void deleteFolderIfExists(File folder) {
@@ -1494,14 +1836,14 @@ public final class FileSystemUtil {
 			try {
 				FileUtils.forceDelete(folder);
 			} catch (IOException e) {
-				classLogger.error("Error deleting folder {}", folder.getAbsolutePath(), e);
+				classLogger.error("Error deleting folder {}", Utility.cleanLogString(folder.getAbsolutePath()), e);
 			}
 		}
 	}
 
 	/**
-	 * Deletes a file
-	 * 
+	 * Deletes a file, as {@link #deleteFileIfExists(File)} does.
+	 *
 	 * @param fileLocation The location of the file
 	 */
 	public static void deleteFileIfExists(String fileLocation) {
@@ -1509,8 +1851,9 @@ public final class FileSystemUtil {
 	}
 
 	/**
-	 * Deletes a file
-	 * 
+	 * Deletes a file. Nothing happens when there is no file at the path. A file
+	 * that cannot be deleted is logged and not thrown.
+	 *
 	 * @param file The File object to delete
 	 */
 	public static void deleteFileIfExists(File file) {
@@ -1518,7 +1861,7 @@ public final class FileSystemUtil {
 			try {
 				FileUtils.forceDelete(file);
 			} catch (IOException e) {
-				classLogger.error("Error deleting file {}", file.getAbsolutePath(), e);
+				classLogger.error("Error deleting file {}", Utility.cleanLogString(file.getAbsolutePath()), e);
 			}
 		}
 	}

@@ -56,7 +56,11 @@ import prerna.engine.impl.function.mail.engine.SMTPFunctionEngine;
 import prerna.util.SocialPropertiesUtil;
 import prerna.util.Utility;
 
-public class UserRegistrationEmailServiceUnitTests extends SemossUnitTest {
+/**
+ * The emails sent when a person asks for a new password and when they have set
+ * it.
+ */
+class UserRegistrationEmailServiceUnitTests extends SemossUnitTest {
 
 	private static UserRegistrationEmailService instance;
 
@@ -100,7 +104,7 @@ public class UserRegistrationEmailServiceUnitTests extends SemossUnitTest {
 	}
 
 	@Test
-	void testSendPasswordResetRequestEmail() {
+	void thePasswordResetRequestEmailCarriesTheResetLink() {
 		try (MockedStatic<SocialPropertiesUtil> sputils = Mockito.mockStatic(SocialPropertiesUtil.class)) {
 
 			UserRegistrationEmailService instance = UserRegistrationEmailService.getInstance();
@@ -126,7 +130,7 @@ public class UserRegistrationEmailServiceUnitTests extends SemossUnitTest {
 	}
 
 	@Test
-	void testSendPasswordResetSuccessEmail() {
+	void thePasswordResetSuccessEmailIsSentFromItsTemplate() {
 		try (MockedStatic<SocialPropertiesUtil> sputils = Mockito.mockStatic(SocialPropertiesUtil.class)) {
 
 			UserRegistrationEmailService instance = UserRegistrationEmailService.getInstance();

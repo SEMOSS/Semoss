@@ -123,7 +123,8 @@ public class MicrosoftOneDriveListSharedFilesReactor extends AbstractMicrosoftOn
 				.description("List the OneDrive and SharePoint files other people have shared with the signed in user.")
 				.key(ReactorKeysEnum.SEARCH,
 						"Optional text the file has to match. Everything shared with the signed in user is returned when omitted.")
-				.key(ReactorKeysEnum.LIMIT, "Optional maximum number of files to return. Defaults to " + DEFAULT_LIMIT
-						+ " and is capped at " + MAX_LIMIT + ".");
+				.key(ReactorKeysEnum.LIMIT,
+						key -> key.minimum(1).description("Optional maximum number of files to return. Defaults to "
+								+ DEFAULT_LIMIT + " and is capped at " + MAX_LIMIT + "."));
 	}
 }

@@ -30,6 +30,7 @@ package prerna.io.connector.github;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
@@ -44,6 +45,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.lib.StoredConfig;
 import org.eclipse.jgit.revwalk.RevCommit;
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
 import org.junit.jupiter.api.AfterEach;
@@ -59,9 +61,10 @@ import prerna.util.AssetUtility;
 import prerna.util.Utility;
 import prerna.util.git.GitBranchWorkspace;
 import prerna.util.git.GitRemoteSync.Remote;
+import prerna.util.git.LocalGitServer;
 import prerna.util.git.ProjectSpace;
 
-/** An app linked to a repository, which is a bare one on disk here. */
+/** An app linked to a repository, which a git server on this machine has. */
 class GitHubProjectSyncTest {
 
 	private static final String PAGE = "assets/portals/index.html";
@@ -72,6 +75,7 @@ class GitHubProjectSyncTest {
 
 	private File main;
 	private File server;
+	private LocalGitServer host;
 	private File laptop;
 	private IProject project;
 	private MockedStatic<Utility> utility;
@@ -110,6 +114,7 @@ class GitHubProjectSyncTest {
 			git.push().setRemote(this.server.toURI().toString()).add("refs/heads/main").call();
 		}
 		Git.cloneRepository().setURI(this.server.toURI().toString()).setDirectory(this.laptop).call().close();
+		this.host = new LocalGitServer(this.server.toPath());
 		this.links = mockStatic(GitHubProjectSync.class, CALLS_REAL_METHODS);
 		linkTo(null, null);
 	}
@@ -117,6 +122,7 @@ class GitHubProjectSyncTest {
 	@AfterEach
 	void tearDown() {
 		this.links.close();
+		this.host.close();
 		this.cluster.close();
 		this.security.close();
 		this.assets.close();
@@ -216,8 +222,24 @@ class GitHubProjectSyncTest {
 				parent(this.main, "main").getFullMessage());
 	}
 
+	@Test
+	void theSettingsOfAnAppCannotSendTheSignInToAnotherServer() throws Exception {
+		fromLaptop("main", PAGE, "from the laptop");
+		try (LocalGitServer other = new LocalGitServer(this.server.toPath())) {
+			other.requireLogin("bot", "s3cret");
+			try (Git git = Git.open(this.main)) {
+				StoredConfig settings = git.getRepository().getConfig();
+				settings.setString("url", other.address(), "insteadOf", this.host.address());
+				settings.save();
+			}
+			assertThrows(IllegalArgumentException.class, () -> sync("main"));
+			assertFalse(other.wasAsked());
+		}
+		assertEquals("one", read(this.main, PAGE));
+	}
+
 	private void linkTo(String tracked, String subdir) {
-		Remote server = new Remote(this.server.toURI().toString(),
+		Remote server = new Remote(this.host.address(),
 				new UsernamePasswordCredentialsProvider("bot", "s3cret"));
 		this.links.when(() -> GitHubProjectSync.findLink("p1"))
 				.thenReturn(new GitHubProjectSync.Link("team/app", tracked, subdir, () -> server));

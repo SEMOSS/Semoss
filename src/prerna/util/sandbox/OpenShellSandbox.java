@@ -131,6 +131,6 @@ public final class OpenShellSandbox extends AbstractSandbox {
 		}
 		// the runner tracks cd, pwd and reset itself and applies its own time limit
 		OpenShellShellRunner.Result result = OpenShellShellRunner.execute(user, workingDir, command);
-		return new ExecResult(true, result.getOutput(), result.getWorkingDir());
+		return new ExecResult(result.isSuccess(), result.getOutput(), result.getWorkingDir());
 	}
 }

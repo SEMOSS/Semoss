@@ -60,15 +60,24 @@ import prerna.util.Utility;
 import prerna.util.ZipUtils;
 import prerna.util.git.ProjectSpace;
 
+/**
+ * Exports a project as a zip file to download, with its folder, its smss file,
+ * its metadata and its dependencies. The git history is left out unless the
+ * caller asks for it. On a cluster the insights database in the zip is made
+ * from the insights in the security database. The user has to be an owner of
+ * the project.
+ */
 public class ExportProjectReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(ExportProjectReactor.class);
 
 	private static final String CLASS_NAME = ExportProjectReactor.class.getName();
-	private String keepGit = "keepGit";
+
+	/** Whether the archive keeps the project's version history */
+	private static final String KEEP_GIT_KEY = "keepGit";
 
 	public ExportProjectReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), keepGit };
+		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), KEEP_GIT_KEY };
 	}
 
 	@Override
@@ -83,7 +92,7 @@ public class ExportProjectReactor extends AbstractReactor {
 		boolean isOwner = SecurityProjectUtils.userIsOwner(user, projectId);
 		if (!isOwner) {
 			throw new IllegalArgumentException(
-					"Project " + projectId + "does not exist or user does not have access to export.");
+					"Project " + projectId + " does not exist or user does not have access to export.");
 		}
 
 		logger.info("Exporting project now...");
@@ -98,127 +107,90 @@ public class ExportProjectReactor extends AbstractReactor {
 		String thisProjectDir = baseProjectDir + "/" + projectNameAndId;
 
 		String outputDir = this.insight.getInsightFolder();
-		String zipFilePath = outputDir + "/" + projectNameAndId + "_project.zip";
+		String zipFilePath = getExportFile(projectNameAndId + "_project.zip").getPath();
 
-		// since we do not include the insights database and it is auto generated
-		// we dont need to lock anymore
-
-		// ReentrantLock lock = null;
-		// if(project.holdsFileLocks()) {
-		// lock = ProjectSyncUtility.getProjectLock(projectId);
-		// lock.lock();
-		// }
-		// boolean closed = false;
+		// the project stays open during the export
 		try {
-			// zip project
-			try {
-				// if(lock != null) {
-				// logger.info("Stopping the engine... ");
-				// DIHelper.getInstance().removeProjectProperty(projectId);
-				// try {
-				// project.close();
-				// closed = true;
-				// } catch (IOException e) {
-				// classLogger.error("Failed to close project {} before export", projectId, e);
-				// }
-				// } else {
-				logger.info("Can export this project w/o closing... ");
-				// }
+			logger.info("Can export this project w/o closing... ");
 
-				// determine if we keep or ignore the git
-				List<String> ignoreDirs = new ArrayList<>();
-				// a branch folder is made again from the git data when the branch is opened
-				ignoreDirs.add(projectNameAndId + "/" + ProjectSpace.BRANCHES_FOLDER);
-				if (!keepGit) {
-					ignoreDirs.add(projectNameAndId + "/" + Constants.APP_ROOT_FOLDER + "/" + Constants.VERSION_FOLDER
-							+ "/.git");
-				}
-
-				// the metadata files are zipped fresh below, so their copies on disk are left
-				// out
-				List<String> ignoreFiles = new ArrayList<>(
-						Arrays.asList(projectNameAndId + "/" + projectName + IEngine.METADATA_FILE_SUFFIX,
-								projectNameAndId + "/" + projectName + IEngine.DEPENDENCIES_FILE_SUFFIX,
-								projectNameAndId + "/" + projectName + AgentProjectArchiveUtils.FILE_SUFFIX));
-
-				File insightsFile = null;
-				if (ClusterUtil.IS_CLUSTER && project.getProjectType().holdsInsights()) {
-					logger.info("Creating insight database ...");
-					try {
-						insightsFile = SecurityProjectUtils.createInsightsDatabase(user, projectId, outputDir);
-					} catch (Exception e) {
-						classLogger.error("Failed to generate the insights database for project {} during export",
-								projectId, e);
-						throw new IllegalArgumentException(
-								"Error occurred attemping to generate the insights database for this project");
-					}
-					logger.info("Done creating insight database ...");
-					// ignore the current insights database
-					ignoreFiles.add(projectNameAndId + "/" + FilenameUtils.getName(insightsFile.getAbsolutePath()));
-				}
-
-				logger.info("Zipping project files...");
-				try (ZipOutputStream zos = ZipUtils.zipFolder(thisProjectDir, zipFilePath, ignoreDirs, ignoreFiles)) {
-					logger.info("Done zipping project files...");
-
-					if (insightsFile != null) {
-						logger.info("Zipping insight database ...");
-						ZipUtils.addToZipFile(insightsFile, zos, projectNameAndId);
-						logger.info("Done zipping insight database...");
-					}
-
-					// zip up the project metadata
-					{
-						logger.info("Grabbing project metadata to write to temporary file to zip...");
-						Map<String, Object> projectMeta = SecurityProjectUtils.getAggregateProjectMetadata(projectId,
-								null, false);
-						ZipUtils.zipObjectToFile(zos, projectNameAndId,
-								outputDir + "/" + projectName + IEngine.METADATA_FILE_SUFFIX, projectMeta);
-						logger.info("Done zipping project metadata...");
-					}
-
-					// zip up the project dependencies
-					{
-						logger.info("Grabbing project dependencies to write to temporary file to zip...");
-						List<Map<String, Object>> projectDependencies = SecurityCatalogDependencyUtils
-								.getDependencyDetails(projectId, false);
-						ZipUtils.zipObjectToFile(zos, projectNameAndId,
-								outputDir + "/" + projectName + IEngine.DEPENDENCIES_FILE_SUFFIX, projectDependencies);
-						logger.info("Done zipping project dependencies...");
-					}
-
-					AgentProjectArchiveUtils.exportAgent(zos, project, projectNameAndId);
-
-					// add smss file
-					logger.info("Zipping project smss...");
-					File smss = new File(baseProjectDir + "/" + projectNameAndId + ".smss");
-					ZipUtils.addToZipFile(smss, zos);
-					logger.info("Done zipping project smss files...");
-					logger.info("Zipping Complete");
-				}
-			} catch (Exception e) {
-				classLogger.error("Failed to export project {} to archive {}", projectId, zipFilePath, e);
-				throw new SemossPixelException(
-						"Error occurred generating zip file. Detailed message = " + e.getMessage());
+			// determine if we keep or ignore the git
+			List<String> ignoreDirs = new ArrayList<>();
+			// a branch folder is made again from the git data when the branch is opened
+			ignoreDirs.add(projectNameAndId + "/" + ProjectSpace.BRANCHES_FOLDER);
+			if (!keepGit) {
+				ignoreDirs.add(
+						projectNameAndId + "/" + Constants.APP_ROOT_FOLDER + "/" + Constants.VERSION_FOLDER + "/.git");
 			}
-		} finally {
-			// since we do not include the insights database and it is auto generated
-			// we dont need to lock anymore
 
-			// lock.unlock();
-			// // open it back up
-			// try {
-			// if(closed) {
-			// logger.info("Opening the project again ... ");
-			// Utility.getProject(projectId);
-			// logger.info("Opened the project");
-			// }
-			// } finally {
-			// if(lock != null) {
-			// // in case opening up causing an issue - we always want to unlock
-			// lock.unlock();
-			// }
-			// }
+			// the metadata files are zipped fresh below, so their copies on disk are left
+			// out
+			List<String> ignoreFiles = new ArrayList<>(
+					Arrays.asList(projectNameAndId + "/" + projectName + IEngine.METADATA_FILE_SUFFIX,
+							projectNameAndId + "/" + projectName + IEngine.DEPENDENCIES_FILE_SUFFIX,
+							projectNameAndId + "/" + projectName + AgentProjectArchiveUtils.FILE_SUFFIX));
+
+			File insightsFile = null;
+			if (ClusterUtil.IS_CLUSTER && project.getProjectType().holdsInsights()) {
+				logger.info("Creating insight database ...");
+				try {
+					insightsFile = SecurityProjectUtils.createInsightsDatabase(user, projectId, outputDir);
+				} catch (Exception e) {
+					classLogger.error("Failed to generate the insights database for project {} during export",
+							projectId, e);
+					throw new IllegalArgumentException(
+							"Error occurred attempting to generate the insights database for this project", e);
+				}
+				logger.info("Done creating insight database ...");
+				// ignore the current insights database
+				ignoreFiles.add(projectNameAndId + "/" + FilenameUtils.getName(insightsFile.getAbsolutePath()));
+			}
+
+			logger.info("Zipping project files...");
+			try (ZipOutputStream zos = ZipUtils.zipFolder(thisProjectDir, zipFilePath, ignoreDirs, ignoreFiles)) {
+				logger.info("Done zipping project files...");
+
+				if (insightsFile != null) {
+					logger.info("Zipping insight database ...");
+					ZipUtils.addToZipFile(insightsFile, zos, projectNameAndId);
+					logger.info("Done zipping insight database...");
+				}
+
+				// zip up the project metadata
+				{
+					logger.info("Grabbing project metadata to write to temporary file to zip...");
+					Map<String, Object> projectMeta = SecurityProjectUtils.getAggregateProjectMetadata(projectId, null,
+							false);
+					ZipUtils.zipObjectToFile(zos, projectNameAndId,
+							getExportFile(projectName + IEngine.METADATA_FILE_SUFFIX).getPath(), projectMeta);
+					logger.info("Done zipping project metadata...");
+				}
+
+				// zip up the project dependencies
+				{
+					logger.info("Grabbing project dependencies to write to temporary file to zip...");
+					List<Map<String, Object>> projectDependencies = SecurityCatalogDependencyUtils
+							.getDependencyDetails(projectId, false);
+					ZipUtils.zipObjectToFile(zos, projectNameAndId,
+							getExportFile(projectName + IEngine.DEPENDENCIES_FILE_SUFFIX).getPath(),
+							projectDependencies);
+					logger.info("Done zipping project dependencies...");
+				}
+
+				AgentProjectArchiveUtils.exportAgent(zos, project, projectNameAndId);
+
+				// add smss file
+				logger.info("Zipping project smss...");
+				File smss = new File(baseProjectDir + "/" + projectNameAndId + ".smss");
+				ZipUtils.addToZipFile(smss, zos);
+				logger.info("Done zipping project smss files...");
+				logger.info("Zipping Complete");
+			}
+		} catch (SemossPixelException | IllegalArgumentException e) {
+			// the message is already written for the user
+			throw e;
+		} catch (Exception e) {
+			classLogger.error("Failed to export project {} to archive {}", projectId, zipFilePath, e);
+			throw new SemossPixelException("Error occurred generating zip file for project " + projectId, e);
 		}
 
 		// recorded once the archive is built, so an export that fails records only its

@@ -27,22 +27,38 @@
  *******************************************************************************/
 package prerna.engine.impl.owl;
 
-import prerna.engine.impl.rdf.RDFFileSesameEngine;
+import prerna.engine.impl.rdf.RDFFileRDF4JEngine;
 
+/**
+ * Reads the OWL metadata of a database and does not give out the engine that
+ * holds the triples. Get it from {@link OWLEngineFactory#getReadOWL()}.
+ */
 public class ReadOnlyOWLEngine extends AbstractOWLEngine {
 
-	public ReadOnlyOWLEngine(RDFFileSesameEngine baseDataEngine, String engineId, String engineName) {
+	/**
+	 * Creates a reader for the metadata of one database.
+	 *
+	 * @param baseDataEngine the engine that holds the triples of the OWL file
+	 * @param engineId       the id of the database that the metadata belongs to
+	 * @param engineName     the name of the database that the metadata belongs to
+	 */
+	public ReadOnlyOWLEngine(RDFFileRDF4JEngine baseDataEngine, String engineId, String engineName) {
 		super(baseDataEngine, engineId, engineName);
 	}
 
+	/**
+	 * Returns null, so that a caller cannot change the triples through the reader.
+	 */
 	@Override
-	public RDFFileSesameEngine getBaseDataEngine() {
+	public RDFFileRDF4JEngine getBaseDataEngine() {
 		return null;
 	}
 
+	/**
+	 * Does nothing, because the reader keeps the engine that it was created with.
+	 */
 	@Override
-	public void setBaseDataEngine(RDFFileSesameEngine baseDataEngine) {
-		
+	public void setBaseDataEngine(RDFFileRDF4JEngine baseDataEngine) {
+
 	}
 }
-

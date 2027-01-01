@@ -5,7 +5,7 @@ A client answers the calls of a [`DESKTOP_CLI` model](../../engines/model_engine
 | Client | The reply in the chat | Read it for |
 | --- | --- | --- |
 | [simple_client.py](./simple_client.py) | Appears in one piece when it is done | The four calls every client makes, in about 150 lines |
-| [streaming_client.py](./streaming_client.py) | Appears while the model writes it | How the text is read from each program and sent on as it comes |
+| [streaming_client.py](./streaming_client.py) | Appears while the model writes it | How the text is read from each program and sent on as it comes, and how a stopped chat ends the program |
 
 Both work the same with a server on your computer and with one somewhere else. The client asks the server for work, so nothing has to be opened on your side.
 
@@ -116,7 +116,7 @@ sent to SEMOSS, as answer:
 }
 ```
 
-A step for `claude` has `systemPrompt`, `messages` and `responseSchema` in place of `chat`. Each step holds everything the model reads, so an agent's step also shows its instructions and tools, and an attached file shows as base64 text.
+A step for `claude` has `systemPrompt`, `messages` and `responseSchema` in place of `chat`. `responseSchema` is there when the reply has to be JSON: the model may ask for tools, or the call wants an answer of a certain shape, such as the follow-up suggestions of a chat. Each step holds everything the model reads, so an agent's step also shows its instructions and tools, and an attached file shows as base64 text.
 
 ## What to try
 
@@ -126,7 +126,7 @@ A step for `claude` has `systemPrompt`, `messages` and `responseSchema` in place
 | An agent with a tool | One step for each round. The first ends with the tool call, SEMOSS runs the tool, and the next step has its result |
 | An image, with an Ollama model that reads images | The answer uses it |
 | A long answer | With `streaming_client.py`, the text grows in the chat as the model writes it |
-| Stopping the chat while the model answers | The chat ends at once, and the client prints that its reply was not taken. With `streaming_client.py`, the model stops writing too |
+| Stopping the chat while the model answers | The chat ends at once. `streaming_client.py` ends the program within two seconds and says so, also when the model has not written anything yet. `simple_client.py` lets the program finish and prints that its reply was not taken |
 | A model name Ollama does not have | The chat shows what Ollama said |
 | A question after stopping the client | The chat says that no client is running. It says so 20 seconds after the question, once the client has been quiet for 90 seconds |
 
@@ -136,9 +136,9 @@ A client makes these calls, each a `POST` to `/Monolith/api/desktop/steps/`:
 
 | Call | In the code | What it does |
 | --- | --- | --- |
-| `poll` | `main` | Asks for the steps that wait, and is answered at once. This also shows the server that the client is open, so it goes on while a step is answered |
+| `poll` | `main` | Asks for the steps that wait, and is answered at once. This also shows the server that the client is open, so it goes on while a step is answered. `active` in the reply names the steps this client has, which is how `streaming_client.py` finds the ones that were stopped |
 | `start` | `main` | Takes one step and gets everything the program is asked |
-| `progress` | `Progress.add`, in `streaming_client.py` | Sends the part of the reply that was written since the last one, a few times a second |
+| `progress` | `Work.add`, in `streaming_client.py` | Sends the part of the reply that was written since the last one, a few times a second |
 | `answer` | `answer` | Sends the whole reply, the tool calls and the token counts |
 | `fail` | `answer` | Sends what went wrong, which the person sees in the chat |
 
@@ -171,13 +171,14 @@ The server cannot reach your computer, so the client asks for its work again and
 - **It reads the reply line by line.** Ollama gets the step's `chat` as it is, which asks for a stream, and `claude` runs with `--output-format stream-json`. Both then write one JSON object on each line, and the examples in the code show them.
 - **It sends each part with where it belongs.** `from` is how many characters came before the part, counted as Java counts them, so an emoji is two. A part that is sent twice counts once.
 - **It still sends the whole reply at the end.** `answer` is what SEMOSS keeps, and the parts are what the person sees until then.
-- **It ends the program when the chat is stopped.** SEMOSS refuses the next part, so the client closes the call to Ollama or ends `claude`.
+- **It ends the program when the chat is stopped.** The server cannot call the client, so the client finds out from its own calls, whichever comes first:
+    - `poll` leaves the step out of `active`. This works while the model still thinks or Ollama loads it, when there is no text to send.
+    - `progress` is refused, which comes sooner while the model writes.
+
+  `Work.stop` then ends `claude`, or closes the call to Ollama, which stops the model.
 
 ## Building a client of your own
 
-Start from `streaming_client.py`. A client for everyday use adds:
-
-- **Ending a stopped chat before the first text.** `poll` also returns `active`, the steps this client has. When one is missing from it, end the program.
-- **Files for `claude`.** Each message of the step has `files`, the images and PDF files that go with it.
+Start from `streaming_client.py`. A client for everyday use adds **files for `claude`**: each message of the step has `files`, the images and PDF files that go with it.
 
 The [Monolith endpoint list](https://github.com/SEMOSS/Monolith/blob/dev/docs/endpoints.md#steps-answered-on-a-persons-computer) has every field, and the [client plan](../desktop_model_client_plan.md) describes the client that runs in the SEMOSS page.

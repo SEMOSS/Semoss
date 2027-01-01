@@ -77,6 +77,7 @@ import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
+import prerna.util.git.GitRepoGuard;
 import prerna.util.git.GitRepoUtils;
 import prerna.util.git.ProjectSpace;
 
@@ -250,7 +251,7 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 	private void commitPages(ProjectSpace space) throws IOException, GitAPIException {
 		String pages = Constants.ASSETS_FOLDER + "/" + Constants.PORTALS_FOLDER;
 		String versionFolder = space.versionFolder();
-		try (Git git = Git.open(new File(versionFolder))) {
+		try (Git git = GitRepoGuard.open(new File(versionFolder))) {
 			git.add().addFilepattern(pages).call();
 			// takes in the files the build no longer makes
 			git.add().addFilepattern(pages).setUpdate(true).call();
@@ -307,7 +308,9 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 	private void zipDirectory(Path dir, Path destZip) throws IOException {
 		try (ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(destZip)))) {
 			try (Stream<Path> stream = Files.walk(dir)) {
-				stream.filter(p -> !Files.isDirectory(p)).forEach(p -> {
+				// a link that leads out of the folder is left out, so the build service only
+				// gets files of the project
+				stream.filter(p -> !Files.isDirectory(p) && !Utility.isLinkOutOfFolder(dir, p)).forEach(p -> {
 					String entryName = dir.relativize(p).toString().replace('\\', '/');
 					try {
 						zos.putNextEntry(new ZipEntry(entryName));
@@ -338,11 +341,7 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 				if (name.startsWith(prefix)) {
 					name = name.substring(prefix.length());
 				}
-				Path target = destDir.resolve(name).normalize();
-				// Zip-slip guard
-				if (!target.startsWith(destDir)) {
-					throw new IOException("Zip slip detected: " + entry.getName());
-				}
+				Path target = Utility.resolveWithin(destDir, name);
 				Files.createDirectories(target.getParent());
 				Files.copy(zis, target, StandardCopyOption.REPLACE_EXISTING);
 				zis.closeEntry();

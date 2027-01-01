@@ -52,6 +52,7 @@ import prerna.engine.impl.SmssUtilities;
 import prerna.project.api.IProject;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
+import prerna.util.FileSystemUtil;
 import prerna.util.Settings;
 import prerna.util.Utility;
 import prerna.util.git.ProjectSpace;
@@ -111,6 +112,9 @@ public class ProjectPortalsHelper {
 	private boolean portalPublishTimestampInitAttempted = false;
 
 	/**
+	 * Manages the portal of one project, which starts out as not published by this
+	 * container.
+	 *
 	 * @param project             project whose portal this manages
 	 * @param projectPortalFolder the project's assets/portals folder, null for a
 	 *                            project that has no portal such as a user's asset
@@ -134,20 +138,30 @@ public class ProjectPortalsHelper {
 	 */
 	public boolean requirePublish(boolean pullFromCloud) {
 		boolean outOfDate = portalIsOutOfDate();
+		if (pullFromCloud) {
+			pullPortalsFolder(outOfDate);
+		}
+
+		// whether the folder was pulled above does not change the answer
+		return this.republishPortal || outOfDate || !this.publishedPortal;
+	}
+
+	/**
+	 * Pulls the portals folder from central storage when this container's copy may
+	 * be behind, which also holds when this container has never published the
+	 * portal.
+	 *
+	 * @param outOfDate whether the copy this container publishes is behind
+	 */
+	private void pullPortalsFolder(boolean outOfDate) {
 		if (outOfDate || this.lastPortalPublishDate == null) {
 			// just pull to make sure we have the latest in case project was loaded
 			// but not published
-			if (pullFromCloud) {
-				classLogger.info(
-						"Pulling Portals folder for project {}. Current portal out of date = {}. Last portal publish date = {}",
-						this.project.getProjectId(), outOfDate, this.lastPortalPublishDate);
-				ClusterUtil.pullProjectFolder(this.project, this.projectPortalFolder);
-			}
+			classLogger.info(
+					"Pulling Portals folder for project {}. Current portal out of date = {}. Last portal publish date = {}",
+					this.project.getProjectId(), outOfDate, this.lastPortalPublishDate);
+			ClusterUtil.pullProjectFolder(this.project, this.projectPortalFolder);
 		}
-
-		// if this are true we want to republish
-		// we just add the additional logic above if we have to pull from cloud
-		return this.republishPortal || outOfDate || !this.publishedPortal;
 	}
 
 	/**
@@ -161,6 +175,9 @@ public class ProjectPortalsHelper {
 	 * settles this container and reads as a change to any container whose local
 	 * timestamp is older, resyncing those. Every later call takes the comparison
 	 * above.
+	 *
+	 * @return true when the copy is behind, or when the first cluster timestamp was
+	 *         just recorded
 	 */
 	private boolean portalIsOutOfDate() {
 		String projectId = this.project.getProjectId();
@@ -185,9 +202,14 @@ public class ProjectPortalsHelper {
 	}
 
 	/**
-	 * Publish the portals folder to public_home
+	 * Publishes the portals folder to public_home when that is needed, as a copy or
+	 * as a symbolic link depending on the COPY_PROJECT setting. A publish that
+	 * fails is logged and leaves the portal marked as not published, so the next
+	 * request tries again. A change that is reported while the portal is published
+	 * is published by the next request.
 	 *
-	 * @param publicHomeFilePath this container's public_home directory
+	 * @param publicHomeFilePath this container's public_home directory, or null to
+	 *                           publish nothing
 	 * @param pullFromCloud      whether to pull the portals folder first
 	 * @return whether a published portal is in place afterwards
 	 */
@@ -199,30 +221,35 @@ public class ProjectPortalsHelper {
 		String projectId = this.project.getProjectId();
 		String uniqueName = SmssUtilities.getUniqueName(this.project.getProjectName(), projectId);
 
-		// find what is the final URL
-		// this is the base url plus manipulations
-		// find what the tomcat deploy directory is
-		// no easy way to find other than may be find the classpath ? - will instrument
-		// this through RDF Map
-		boolean requirePublish = requirePublish(pullFromCloud);
+		// a portal that was marked counts as not published until its copy is in place,
+		// and a mark that arrives from here on is kept for the next request
+		if (this.republishPortal) {
+			this.republishPortal = false;
+			this.publishedPortal = false;
+		}
+		boolean outOfDate = portalIsOutOfDate();
+		// the time before the pull, so a change that is reported while this publishes
+		// is newer than it
+		SemossDate publishDate = new SemossDate(Utility.getCurrentZonedDateTimeUTC());
+		if (pullFromCloud) {
+			pullPortalsFolder(outOfDate);
+		}
 		try {
-			if (requirePublish) {
+			if (outOfDate || !this.publishedPortal) {
 				Path sourcePortalsProjectPath = Paths.get(this.projectPortalFolder);
 				Path targetPublicHomeProjectPortalsPath = Paths
 						.get(publicHomeFilePath + DIR_SEPARATOR + projectId + DIR_SEPARATOR + Constants.PORTALS_FOLDER);
 
 				File targetPublicHomeProjectPortalsDir = targetPublicHomeProjectPortalsPath.toFile();
-				// if the target directory exists
-				// we have to delete it before
+				// start from an empty target, so a file deleted from the project is not served
 				if (targetPublicHomeProjectPortalsDir.exists() && targetPublicHomeProjectPortalsDir.isDirectory()) {
 					FileUtils.deleteDirectory(targetPublicHomeProjectPortalsDir);
 				}
 
-				rewritePortalIndexHtml(this.projectPortalFolder + DIR_SEPARATOR + "index.html");
+				rewritePortalIndexHtml(Utility.fileInFolder(this.projectPortalFolder, "index.html").getPath());
 
-				// do we physically copy of link?
-				// first smss file
-				// second rdf map
+				// copy unless COPY_PROJECT says to link, read from the smss file of the
+				// project and otherwise from RDF_Map
 				boolean copy = true;
 				if (this.smssProp != null && this.smssProp.getProperty(Settings.COPY_PROJECT) != null) {
 					copy = Boolean.parseBoolean(this.smssProp.getProperty(Settings.COPY_PROJECT) + "");
@@ -233,20 +260,19 @@ public class ProjectPortalsHelper {
 				// this is purely for testing purposes - this is because when eclipse publishes
 				// it wipes the directory and removes the actual db
 				if (copy) {
-					if (!targetPublicHomeProjectPortalsDir.exists()) {
-						targetPublicHomeProjectPortalsDir.mkdir();
-					}
-					FileUtils.copyDirectory(sourcePortalsProjectPath.toFile(), targetPublicHomeProjectPortalsDir);
+					// what is copied here can be opened in a browser
+					FileSystemUtil.copyDirectory(sourcePortalsProjectPath.toFile(), targetPublicHomeProjectPortalsDir,
+							this.projectPortalFolder);
 				}
 				// this is where we create symbolic link
 				else if (!targetPublicHomeProjectPortalsDir.exists()
 						&& !Files.isSymbolicLink(targetPublicHomeProjectPortalsPath)) {
+					Files.createDirectories(targetPublicHomeProjectPortalsPath.getParent());
 					Files.createSymbolicLink(targetPublicHomeProjectPortalsPath, sourcePortalsProjectPath);
 				}
 				targetPublicHomeProjectPortalsDir.deleteOnExit();
 				this.publishedPortal = true;
-				this.republishPortal = false;
-				this.lastPortalPublishDate = new SemossDate(Utility.getCurrentZonedDateTimeUTC());
+				this.lastPortalPublishDate = publishDate;
 				classLogger.info("Project '{}' has new last portal published date {}", uniqueName,
 						this.lastPortalPublishDate);
 			}
@@ -295,7 +321,10 @@ public class ProjectPortalsHelper {
 	 * The import map lets a portal built without a bundler write
 	 * {@code import { Insight } from "@semoss/sdk"} in a module script, and the env
 	 * script carries the app id and backend module the SDK reads on initialize.
-	 * Both are keyed by element id so republishing updates them in place.
+	 * Both are keyed by element id so republishing updates them in place. Does
+	 * nothing when the file does not exist or has no head, and logs a failure.
+	 *
+	 * @param indexHtmlPath the full path of the portal's index.html
 	 */
 	private void rewritePortalIndexHtml(String indexHtmlPath) {
 		File indexHtmlF = new File(indexHtmlPath);
@@ -369,6 +398,9 @@ public class ProjectPortalsHelper {
 	 * A document may only carry one import map, so a portal that ships its own
 	 * (anything built through a bundler) is left alone and resolves
 	 * {@code @semoss/sdk} through its own build instead.
+	 *
+	 * @param document the parsed index.html
+	 * @param head     the head element of the document
 	 */
 	private static void writeSdkImportMap(org.jsoup.nodes.Document document, Element head) {
 		String importMap = "{\"imports\":{\"@semoss/sdk\":\"" + resolveSdkEntryUrl() + "\"}}";
@@ -388,6 +420,8 @@ public class ProjectPortalsHelper {
 	 * Points at the built SDK inside the FE webapp, which the war packages and
 	 * serves as static content on the same origin as the portal, so the module and
 	 * the page it is imported from always come from the same deployment.
+	 *
+	 * @return the path of the SDK entry file on this server, starting with a slash
 	 */
 	private static String resolveSdkEntryUrl() {
 		String route = Utility.getApplicationOptionalRoutePath();
@@ -398,12 +432,16 @@ public class ProjectPortalsHelper {
 	/**
 	 * Marks the portal for publishing the next time it is served, without deciding
 	 * anything about the other containers.
+	 *
+	 * @param republish true to publish it again, false to take an earlier mark back
 	 */
 	public void setRepublish(boolean republish) {
 		this.republishPortal = republish;
 	}
 
 	/**
+	 * Whether the last publish on this container succeeded.
+	 *
 	 * @return whether this container has a published portal in place
 	 */
 	public boolean isPublished() {
@@ -411,8 +449,10 @@ public class ProjectPortalsHelper {
 	}
 
 	/**
-	 * @return the local timestamp, when this container last copied the portal
-	 *         content into public_home, null when it never has
+	 * When this container last published the portal.
+	 *
+	 * @return the local timestamp, when this container started the last publish
+	 *         that succeeded, null when it has none
 	 */
 	public SemossDate getLastPublishDate() {
 		return this.lastPortalPublishDate;
@@ -437,9 +477,11 @@ public class ProjectPortalsHelper {
 
 	/**
 	 * Records that a project's portal content changed, moving the cluster timestamp
-	 * so every other container refreshes the portal copy it publishes.
+	 * so every other container refreshes the portal copy it publishes. Does nothing
+	 * without a user or a project id.
 	 *
-	 * @param user      user performing the write
+	 * @param user      user performing the write, who needs to be able to edit the
+	 *                  project
 	 * @param projectId project that was written to
 	 */
 	public static void notePortalChange(User user, String projectId) {

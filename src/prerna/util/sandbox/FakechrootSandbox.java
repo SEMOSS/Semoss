@@ -38,9 +38,10 @@ import prerna.util.SymlinkHelper;
 import prerna.util.Utility;
 
 /**
- * The fakechroot jail: the worker or command runs in the user's chroot folder, which holds symlinks
- * to what the user may see. The default when jailing is on. Also what the Java worker uses in every
- * jail mode, because it has no other backend.
+ * The fakechroot jail: the worker or command runs in the user's chroot folder,
+ * which holds symlinks to what the user may see. The default when jailing is
+ * on. Also what the Java worker uses in every jail mode, because it has no
+ * other backend.
  */
 public final class FakechrootSandbox extends AbstractSandbox {
 
@@ -63,13 +64,16 @@ public final class FakechrootSandbox extends AbstractSandbox {
 	@Override
 	public WorkerHandle spawnWorker(WorkerSpec spec) throws IOException {
 		String chrootFolder = helper.getUserChrootFolder();
-		// the chroot holds a copy of py/, brought up to date here so a new worker runs the current code
+		// the chroot holds a copy of py/, brought up to
+		// date here so a new worker runs the current code
 		grantFolder(Utility.getBaseFolder() + "/" + Constants.PY_BASE_FOLDER);
-		// a fake semoss home lives in the chroot, so the worker starts in a temp folder under it
+		// a fake semoss home lives in the chroot, so
+		// the worker starts in a temp folder under it
 		Path chrootPath = Paths.get(chrootFolder);
 		Path chrootBaseFolderPath = Paths.get(chrootPath + Utility.getBaseFolder());
 		Path serverDirectoryPath = Files.createTempDirectory(chrootBaseFolderPath, "a");
-		// the log4j file is replaced as the worker starts in the chroot, so it needs the chroot-relative path
+		// the log4j file is replaced as the worker starts in the chroot, so it needs
+		// the chroot-relative path
 		String relative = chrootPath.relativize(serverDirectoryPath).toString();
 		if (!relative.startsWith("/")) {
 			relative = "/" + relative;
@@ -94,6 +98,7 @@ public final class FakechrootSandbox extends AbstractSandbox {
 
 	@Override
 	public ExecResult exec(String workingDir, String command, int timeoutSeconds) {
-		return ShellExecutor.runInChroot(helper.getUserChrootFolder(), workingDir, command, timeoutSeconds);
+		return ShellExecutor.runInChroot(helper.getUser(), helper.getUserChrootFolder(), workingDir, command,
+				timeoutSeconds);
 	}
 }

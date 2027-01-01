@@ -45,11 +45,17 @@ import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.SymlinkHelper;
 import prerna.util.UploadInputUtility;
+import prerna.util.Utility;
 import prerna.util.git.ProjectSpace;
 import prerna.util.sandbox.ISandbox;
 import prerna.util.sandbox.SandboxSettings;
 import prerna.util.sandbox.SandboxTransporter;
 
+/**
+ * Loads a python file as a module into the user's python process and sets it as
+ * a variable there. With a project as the space, the file finds its imports in
+ * the project's py folder.
+ */
 public class LoadPyFromFileReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(LoadPyFromFileReactor.class);
@@ -69,7 +75,7 @@ public class LoadPyFromFileReactor extends AbstractReactor {
 		String appFolder = null;
 		if (keyValue.containsKey(keysToGet[2])) {
 			String space = keyValue.get(keysToGet[2]);
-			if (space != AssetUtility.INSIGHT_SPACE_KEY && space != AssetUtility.USER_SPACE_KEY) {
+			if (AssetUtility.isProject(space)) {
 				ProjectSpace projectSpace = ProjectSpace.parse(space);
 				appFolder = (projectSpace.branch() == null ? AssetUtility.getProjectAssetsFolder(space)
 						: projectSpace.assetsFolder()) + "/" + Constants.PY_BASE_FOLDER;
@@ -108,19 +114,15 @@ public class LoadPyFromFileReactor extends AbstractReactor {
 					}
 				}
 			}
-			if (appFolder != null) {
-				String script = alias + " = smssutil.load_module_from_file(module_name='" + alias + "', file_path='"
-						+ filePath + "', search='" + appFolder + "')";
-				pyTranslator.runScript(script);
-			} else {
-				String script = alias + " = smssutil.load_module_from_file(module_name='" + alias + "', file_path='"
-						+ filePath + "', search=None)";
-				pyTranslator.runScript(script);
-			}
+			// without a project there is no folder to search, which pyQuote writes as None
+			String script = alias + " = smssutil.load_module_from_file(module_name='" + alias + "', file_path="
+					+ PyUtils.pyQuote(filePath) + ", search=" + PyUtils.pyQuote(appFolder) + ")";
+			pyTranslator.runScript(script);
 
 			return new NounMetadata("Variable set " + alias, PixelDataType.CONST_STRING);
 		} catch (Exception e) {
-			classLogger.error("Unable to load python file as module. Error: " + e.getMessage(), e);
+			classLogger.error("Unable to load the python file {} as module {}", Utility.cleanLogString(filePath), alias,
+					e);
 			throw new SemossPixelException("Unable to load python file as module. Error: " + e.getMessage(), e);
 		}
 	}

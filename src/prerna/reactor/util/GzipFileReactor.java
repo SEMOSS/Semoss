@@ -29,10 +29,12 @@ package prerna.reactor.util;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.Map;
 
-import org.apache.commons.io.FilenameUtils;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import prerna.util.git.ProjectSpace;
 import prerna.auth.AuthProvider;
@@ -48,7 +50,15 @@ import prerna.util.AssetUtility;
 import prerna.util.Utility;
 import prerna.util.ZipUtils;
 
+/**
+ * Compresses one file of a space, such as the insight or a project, with gzip.
+ * The gzip file goes next to the file, under the name the caller sends or else
+ * the name of the file followed by {@code .gz}. A file already there is
+ * replaced, except the file itself.
+ */
 public class GzipFileReactor extends AbstractReactor {
+
+	private static final Logger classLogger = LogManager.getLogger(GzipFileReactor.class);
 
 	public GzipFileReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FILE_PATH.getKey(), ReactorKeysEnum.SPACE.getKey(),
@@ -62,28 +72,31 @@ public class GzipFileReactor extends AbstractReactor {
 		User user = this.insight.getUser();
 
 		// specify the folder from the base
-		String fileRelativePath = Utility.normalizePath(keyValue.get(keysToGet[0]));
+		String fileRelativePath = keyValue.get(keysToGet[0]);
 		String space = this.keyValue.get(this.keysToGet[1]);
-		String outputFileName = this.keyValue.get(this.keysToGet[1]);
-		// if security enables, you need proper permissions
-		// this takes in the insight and does a user check that the user has access to
-		// perform the operations
-		String baseFolder = AssetUtility.getRootFolderPath(this.insight, space, true);
-		String fileToGzip = (baseFolder + "/" + fileRelativePath).replace('\\', '/');
-		File fileToGzipF = new File(fileToGzip);
-		if (fileToGzipF.exists() && !fileToGzipF.isFile()) {
-			throw new IllegalArgumentException("Cannot find zip file '" + fileRelativePath + "')");
+		String outputFileName = this.keyValue.get(this.keysToGet[2]);
+		// a new file is saved in the space, so the user has to be able to change it
+		File fileToGzipF = getSpaceFile(fileRelativePath, space, true);
+		if (!fileToGzipF.isFile()) {
+			throw new IllegalArgumentException("Cannot find the file '" + fileRelativePath + "' to gzip");
 		}
 
 		if (outputFileName == null || (outputFileName = outputFileName.trim()).isEmpty()) {
-			outputFileName = FilenameUtils.getName(fileToGzip) + ".gz";
+			outputFileName = fileToGzipF.getName() + ".gz";
 		}
 
-		File gzipFile = new File(fileToGzipF.getParent(), outputFileName);
+		// the gzip file goes next to the file, so
+		// its name cannot lead to another folder
+		File gzipFile = Utility.fileInFolder(fileToGzipF.getParent(), Utility.baseName(outputFileName));
 		try {
-			ZipUtils.compressGzipFile(fileToGzip, gzipFile.getAbsolutePath());
+			if (gzipFile.exists() && Files.isSameFile(gzipFile.toPath(), fileToGzipF.toPath())) {
+				throw new IllegalArgumentException(
+						"The gzip file cannot have the name of the file '" + fileRelativePath + "' it is made from");
+			}
+			ZipUtils.compressGzipFile(fileToGzipF.getAbsolutePath(), gzipFile.getAbsolutePath());
 		} catch (IOException e) {
-			throw new IllegalArgumentException("Unable to gzip file. Detailed error = " + e.getMessage());
+			classLogger.error("Failed to gzip {}", Utility.cleanLogString(fileRelativePath), e);
+			throw new IllegalArgumentException("Unable to gzip file '" + fileRelativePath + "'", e);
 		}
 
 		if (ClusterUtil.IS_CLUSTER) {
@@ -94,9 +107,11 @@ public class GzipFileReactor extends AbstractReactor {
 				if (projectId != null && !(projectId.isEmpty())) {
 					ClusterUtil.pushUserAsset(projectId);
 				}
-				// is it in the insight space of a saved insight?
-			} else if (space == null || space.trim().isEmpty() || space.equals(AssetUtility.INSIGHT_SPACE_KEY)) {
-				if (this.insight.isSavedInsight()) {
+				// is it in the insight space of a room or a saved insight?
+			} else if (!AssetUtility.isProject(space)) {
+				if (this.insight.getRoomId() != null) {
+					ClusterUtil.pushRoomAsync(this.insight.getRoomId());
+				} else if (this.insight.isSavedInsight()) {
 					IProject project = Utility.getProject(this.insight.getProjectId());
 					ClusterUtil.pushProjectFolder(project, gzipFile.getParent());
 				}

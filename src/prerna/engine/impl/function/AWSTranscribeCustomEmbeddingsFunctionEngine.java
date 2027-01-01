@@ -55,6 +55,13 @@ import prerna.util.Constants;
 import prerna.util.Utility;
 import software.amazon.awssdk.services.transcribe.model.TranscriptionJobStatus;
 
+/**
+ * Transcribes an audio or video file with AWS Transcribe, for a vector
+ * database. The transcript is written to the CSV file the database embeds, with
+ * one row per segment and the start and end time of the segment in place of a
+ * page. It runs only as the document processor of a vector database, so calling
+ * {@link #execute(Map)} is refused.
+ */
 public class AWSTranscribeCustomEmbeddingsFunctionEngine extends AWSTranscribeFunctionEngine
 		implements ICustomEmbeddingsFunctionEngine {
 
@@ -65,7 +72,7 @@ public class AWSTranscribeCustomEmbeddingsFunctionEngine extends AWSTranscribeFu
 		// preset these - don't need user to define
 		smssProp.putIfAbsent(IFunctionEngine.NAME_KEY,
 				"AWS Transcribe Custom Embeddings - For Use With Vector Database Engines");
-		smssProp.putIfAbsent(IFunctionEngine.DESCRIPTION_KEY, "Execute Azure Document Intelligence");
+		smssProp.putIfAbsent(IFunctionEngine.DESCRIPTION_KEY, "Execute AWS Transcribe");
 
 		super.openEngine(smssProp);
 	}
@@ -79,13 +86,13 @@ public class AWSTranscribeCustomEmbeddingsFunctionEngine extends AWSTranscribeFu
 	@Override
 	public boolean canProcessDocument(File fileToProcess) {
 		int lastDotIndex = fileToProcess.getName().lastIndexOf('.');
-		if (lastDotIndex > 0 && lastDotIndex < fileToProcess.length() - 1) {
+		if (lastDotIndex > 0 && lastDotIndex < fileToProcess.getName().length() - 1) {
 			String extension = fileToProcess.getName().substring(lastDotIndex + 1);
 			return extension.equalsIgnoreCase("mp3") || extension.equalsIgnoreCase("wav")
 					|| extension.equalsIgnoreCase("flac") || extension.equalsIgnoreCase("ogg")
 					|| extension.equalsIgnoreCase("amr") || extension.equalsIgnoreCase("webm")
-					|| extension.equalsIgnoreCase("mp4") || extension.equalsIgnoreCase("webm")
-					|| extension.equalsIgnoreCase("mov") || extension.equalsIgnoreCase("avi");
+					|| extension.equalsIgnoreCase("mp4") || extension.equalsIgnoreCase("mov")
+					|| extension.equalsIgnoreCase("avi");
 		}
 		return false;
 	}
@@ -106,20 +113,29 @@ public class AWSTranscribeCustomEmbeddingsFunctionEngine extends AWSTranscribeFu
 			Insight insight = (Insight) parameters.get(Constants.INSIGHT);
 			String insightId = insight.getInsightId();
 			Insight in = InsightStore.getInstance().get(insightId);
-			File instanceDir = new File(Utility.normalizePath(in.getInsightFolder()));
-
-			fileDir = instanceDir + DIR_SEPARATOR + audioFileName;
+			// the recording is read from the insight by its name, and a link to another
+			// file of the server is refused
+			fileDir = Utility.resolveContainedFile(in.getInsightFolder(), audioFileName).toString();
 
 			folderPath = this.objectPath + DIR_SEPARATOR + audioFileName;
 			IStorageEngine storageEng = Utility.getStorage(this.storageEngineId);
+			// Transcribe reads the recording from the storage, so it is put there for as
+			// long as that takes
 			Map<String, Object> metadata = new HashMap<>();
 			metadata.put("utility", audioFileName + "- Transcribe Custom Enbeddings Functionality");
 			storageEng.copyToStorage(fileDir,
 					this.bucketName + DIR_SEPARATOR + this.objectPath + fileToProcess.getName(), metadata);
 			output = transcriptionTextFromAudio(folderPath);
-			storageEng.deleteFromStorage(this.bucketName + DIR_SEPARATOR + this.objectPath + fileToProcess.getName());
+			String storedPath = this.bucketName + DIR_SEPARATOR + this.objectPath + fileToProcess.getName();
+			try {
+				storageEng.deleteFromStorage(storedPath);
+			} catch (Exception e) {
+				// the text is already extracted, so it is still returned
+				classLogger.warn("Failed to delete {} from the storage", Utility.cleanLogString(storedPath), e);
+			}
 
 			if (output == TranscriptionJobStatus.COMPLETED) {
+				// the job writes its result to the storage as JSON
 				String filePathInBucket = this.objectPath + DIR_SEPARATOR + this.jobName + JSON_EXT;
 				tempFile = Files.createTempFile("file-temp-", JSON_EXT);
 				storageEng.copyToLocal(tempFile.toString(), filePathInBucket);
@@ -132,6 +148,8 @@ public class AWSTranscribeCustomEmbeddingsFunctionEngine extends AWSTranscribeFu
 					}
 					JSONObject jsonobj = new JSONObject(stringBuilder.toString());
 					JSONObject result = jsonobj.getJSONObject("results");
+					// every segment is a row of its own, with its start and end time in place of a
+					// page
 					JSONArray audioSegments = result.getJSONArray("audio_segments");
 					if (audioSegments != null) {
 						for (int i = 0; i < audioSegments.length(); i++) {
@@ -156,13 +174,13 @@ public class AWSTranscribeCustomEmbeddingsFunctionEngine extends AWSTranscribeFu
 						storageEng.deleteFromStorage(
 								this.bucketName + DIR_SEPARATOR + this.objectPath + DIR_SEPARATOR + this.jobName);
 					} catch (Exception e) {
-						classLogger.error("Failed to delete file from the storage: ", e);
+						classLogger.error("Failed to delete the result of job {} from the storage", this.jobName, e);
 					}
 				}
 			}
 
 		} catch (Exception e) {
-			classLogger.error("Failed to transcribe {}", fileToProcess.getName(), e);
+			classLogger.error("Failed to transcribe {}", Utility.cleanLogString(fileToProcess.getName()), e);
 			throw new IllegalArgumentException(e);
 		}
 

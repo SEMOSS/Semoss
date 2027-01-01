@@ -46,6 +46,11 @@ import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
 
+/**
+ * Runs the pixel that is saved in a file, within the current insight, and
+ * returns its results. The file is one of the insight, of the user's assets or
+ * of a project the user can view, which the {@code space} key names.
+ */
 public class PixelSourceReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(PixelSourceReactor.class);
@@ -58,39 +63,31 @@ public class PixelSourceReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		this.organizeKeys();
 		String relativePath = this.keyValue.get(this.keysToGet[0]);
-		// strip leading separators so we don't get a double slash after concat with
-		// assetFolder
-		while (relativePath != null && (relativePath.startsWith("/") || relativePath.startsWith("\\"))) {
-			relativePath = relativePath.substring(1);
-		}
 		String space = this.keyValue.get(this.keysToGet[1]);
 		String assetFolder = AssetUtility.getRootFolderPath(this.insight, space, false);
 		AssetUtility.checkReadPath(relativePath);
-		String path = assetFolder + DIR_SEPARATOR + relativePath;
+		File file = Utility.fileInFolder(assetFolder, relativePath);
 
-		// if we have a chroot, mount the project for that user.
+		// with a sandbox, the one of the user gets the folder too, for code the pixel
+		// runs
 		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
 			// get the app_root folder for the project
 			this.insight.getUser().getSandbox().grantFolder(assetFolder);
 		}
 
-		// read in the file
-		// execute it within this insight
-		// return the results
-		File file = new File(Utility.normalizePath(path));
-		if (!file.exists()) {
+		if (!file.isFile()) {
 			throw new IllegalArgumentException("Could not find the file path : " + relativePath);
 		}
 
 		String pixel = null;
 		try {
-			pixel = FileUtils.readFileToString(file, StandardCharsets.UTF_8);
+			pixel = FileUtils.readFileToString(file, StandardCharsets.UTF_8).trim();
 		} catch (IOException e) {
-			classLogger.error("Failed to read pixel file at '{}': {}", relativePath, e.getMessage(), e);
-			throw new IllegalArgumentException("Unable to read pixel file: " + relativePath);
+			classLogger.error("Failed to read pixel file at '{}'", Utility.cleanLogString(relativePath), e);
+			throw new IllegalArgumentException("Unable to read pixel file: " + relativePath, e);
 		}
 
-		if (pixel == null || (pixel = pixel.trim()).isEmpty()) {
+		if (pixel.isEmpty()) {
 			throw new IllegalArgumentException("Pixel file is empty");
 		}
 

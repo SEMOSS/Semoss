@@ -43,6 +43,7 @@ import java.util.Calendar;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -77,6 +78,7 @@ import prerna.om.MosfetFile;
 import prerna.poi.main.FormUtility;
 import prerna.poi.main.helper.CSVFileHelper;
 import prerna.poi.main.helper.FileHelperUtil;
+import prerna.query.parsers.PropertiesTextParser;
 import prerna.security.SecretRedactor;
 import prerna.util.git.GitRepoUtils;
 import prerna.util.git.GitUtils;
@@ -116,6 +118,14 @@ public final class UploadUtilities {
 	 * drop it from the details and no engine reads a setting by this name.
 	 */
 	public static final String CATALOG_NAME_KEY = "CATALOG_NAME";
+
+	/**
+	 * The engine details keys that a caller has no say in: the catalog name, see
+	 * {@link #CATALOG_NAME_KEY}, and the id, name and class that the server gives a
+	 * new engine.
+	 */
+	private static final Set<String> RESERVED_DETAILS = Set.of(CATALOG_NAME_KEY, Constants.ENGINE,
+			Constants.ENGINE_ALIAS, Constants.ENGINE_TYPE);
 
 	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping()
 			.setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create();
@@ -640,7 +650,8 @@ public final class UploadUtilities {
 						String currentLine;
 						while ((currentLine = bufferedReader.readLine()) != null) {
 							if (currentLine.contains("@FileName@")) {
-								currentLine = currentLine.replace("@FileName@", Utility.escapePropertyValue(jnlName));
+								currentLine = currentLine.replace("@FileName@",
+										PropertiesTextParser.escapeValue(jnlName));
 							}
 							bufferedWriter.write(currentLine + newLine);
 						}
@@ -669,7 +680,8 @@ public final class UploadUtilities {
 						String currentLine;
 						while ((currentLine = bufferedReader.readLine()) != null) {
 							if (currentLine.contains("@FileName@")) {
-								currentLine = currentLine.replace("@FileName@", Utility.escapePropertyValue(jnlName));
+								currentLine = currentLine.replace("@FileName@",
+										PropertiesTextParser.escapeValue(jnlName));
 							}
 							bufferedWriter.write(currentLine + newLine);
 						}
@@ -799,7 +811,7 @@ public final class UploadUtilities {
 	public static File createTemporaryExternalRdbmsSmss(String databaseId, String databaseName, File owlFile,
 			String dbClassName, RdbmsTypeEnum dbType, String connectionUrl, Map<String, Object> connectionDetails,
 			Map<String, Object> jdbcPropertiesMap) throws IOException {
-		removeCatalogName(connectionDetails);
+		removeReservedDetails(connectionDetails);
 
 		ISecrets secretStore = SecretsFactory.getSecretConnector();
 
@@ -1103,7 +1115,7 @@ public final class UploadUtilities {
 			bufferedWriter.write(newLine);
 
 			if (properties != null) {
-				removeCatalogName(properties);
+				removeReservedDetails(properties);
 				if (secretStore != null) {
 					properties.put(Constants.ENGINE, engineId);
 					properties.put(Constants.ENGINE_ALIAS, engineName);
@@ -1138,18 +1150,19 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Remove the reserved catalog name key, in any case, from engine details before
-	 * they are written to an smss file or the secret store. See
-	 * {@link #CATALOG_NAME_KEY}.
+	 * Remove the {@link #RESERVED_DETAILS}, in any case, from engine details before
+	 * they are written to an smss file or the secret store. A later line of an smss
+	 * file wins over an earlier one with the same key, so a detail by one of these
+	 * names would replace the value the server wrote.
 	 *
 	 * @param details the engine details sent by the caller
 	 */
-	static void removeCatalogName(Map<String, Object> details) {
-		details.keySet().removeIf(CATALOG_NAME_KEY::equalsIgnoreCase);
+	static void removeReservedDetails(Map<String, Object> details) {
+		details.keySet().removeIf(key -> key != null && RESERVED_DETAILS.contains(key.toUpperCase(Locale.ENGLISH)));
 	}
 
 	private static void writeSmssProperty(BufferedWriter bufferedWriter, String key, Object value) throws IOException {
-		bufferedWriter.write(key + "\t" + Utility.escapePropertyValue(value) + "\n");
+		bufferedWriter.write(PropertiesTextParser.format(key, value) + "\n");
 	}
 
 	/**
@@ -1409,69 +1422,6 @@ public final class UploadUtilities {
 	 * @param databaseId
 	 * @param databaseName
 	 * @param insightEngine
-	 * @param headers
-	 * @return
-	 */
-	public static Map<String, Object> addInsertFormInsight(String projectId, String projectName, String databaseId,
-			String databaseName, IRDBMSEngine insightEngine, String[] headers) {
-		InsightAdministrator admin = new InsightAdministrator(insightEngine);
-		Map<String, Map<String, SemossDataType>> metamodel = getExistingMetamodel(
-				Utility.getDatabase(databaseId).getOWLEngineFactory().getReadOWL());
-		// assuming single sheet
-		String sheetName = metamodel.keySet().iterator().next();
-		String insightName = getInsightFormSheetName(sheetName);
-		Gson gson = GsonUtility.getDefaultGson();
-		String newPixel = "META | AddPanel(0); META | Panel(0) | SetPanelView(\"" + INSERT_FORM_LAYOUT
-				+ "\", \"<encode>{\"json\":" + gson.toJson(createInsertForm(databaseId, metamodel, headers))
-				+ "}</encode>\");";
-		List<String> pixelRecipeToSave = new ArrayList<>();
-		pixelRecipeToSave.add(newPixel);
-		try {
-			boolean global = true;
-			boolean cacheable = Utility.getApplicationCacheInsight();
-			int cacheMinutes = Utility.getApplicationCacheInsightMinutes();
-			boolean cacheEncrypt = Utility.getApplicationCacheEncrypt();
-			String cacheCron = Utility.getApplicationCacheCron();
-			ZonedDateTime cachedOn = null;
-			String description = null;
-			List<String> tags = null;
-			String schemaName = SecurityInsightUtils.makeInsightSchemaNameUnique(projectId, insightName);
-
-			String insightId = admin.addInsight(insightName, INSERT_FORM_LAYOUT, pixelRecipeToSave, global, cacheable,
-					cacheMinutes, cacheCron, cachedOn, cacheEncrypt, schemaName);
-			insightEngine.commit();
-			// write recipe to file
-			MosfetSyncHelper.makeMosfitFile(databaseId, databaseName, insightId, insightName, INSERT_FORM_LAYOUT,
-					pixelRecipeToSave, global, cacheable, cacheMinutes, cacheCron, cachedOn, cacheEncrypt, description,
-					tags, schemaName);
-			// add the insight to git
-			String gitFolder = AssetUtility.getProjectVersionFolder(databaseName, databaseId);
-			List<String> files = new ArrayList<>();
-			files.add(insightId + "/" + MosfetFile.RECIPE_FILE);
-			GitRepoUtils.addSpecificFiles(gitFolder, files);
-			GitRepoUtils.commitAddedFiles(gitFolder, GitUtils.getDateMessage("Saved " + insightName + " insight on"));
-
-			Map<String, Object> retMap = new HashMap<>();
-			retMap.put(INSIGHT_ID_KEY, insightId);
-			retMap.put(RECIPE_ID_KEY, pixelRecipeToSave);
-			retMap.put(INSIGHT_NAME_KEY, insightName);
-			retMap.put(SCHEMA_NAME_KEY, schemaName);
-			return retMap;
-		} catch (Exception e) {
-			classLogger.error("Failed to add insert form insight for database {}: {}", databaseName, e.getMessage(), e);
-		}
-
-		return null;
-	}
-
-	/**
-	 * Add insert form for csv
-	 *
-	 * @param projectId
-	 * @param projectName
-	 * @param databaseId
-	 * @param databaseName
-	 * @param insightEngine
 	 * @return
 	 */
 	public static Map<String, Object> addInsertFormInsight(String projectId, String projectName, String databaseId,
@@ -1523,133 +1473,6 @@ public final class UploadUtilities {
 		} catch (Exception e) {
 			classLogger.error("Failed to add insert form insight (auto-headers) for database {}: {}", databaseName,
 					e.getMessage(), e);
-		}
-
-		return null;
-	}
-
-	/**
-	 * Add insert form for excel
-	 *
-	 * @param insightDatabase
-	 * @param projectId
-	 * @param projectName
-	 * @param databaseId
-	 * @param databaseName
-	 * @param sheetName
-	 * @param propMap
-	 * @param headers
-	 * @return
-	 */
-	public static Map<String, Object> addInsertFormInsight(IRDBMSEngine insightDatabase, String projectId,
-			String projectName, String databaseId, String databaseName, String sheetName,
-			Map<String, SemossDataType> propMap, String[] headers) {
-		InsightAdministrator admin = new InsightAdministrator(insightDatabase);
-		Map<String, Map<String, SemossDataType>> metamodel = new HashMap<>();
-		metamodel.put(sheetName, propMap);
-		// assuming single sheet
-		String insightName = getInsightFormSheetName(sheetName);
-		Gson gson = GsonUtility.getDefaultGson();
-		String newPixel = "META | AddPanel(0); META | Panel(0) | SetPanelView(\"" + INSERT_FORM_LAYOUT
-				+ "\", \"<encode>{\"json\":" + gson.toJson(createInsertForm(databaseId, metamodel, headers))
-				+ "}</encode>\");";
-		List<String> pixelRecipeToSave = new ArrayList<>();
-		pixelRecipeToSave.add(newPixel);
-		try {
-			boolean global = true;
-			boolean cacheable = Utility.getApplicationCacheInsight();
-			int cacheMinutes = Utility.getApplicationCacheInsightMinutes();
-			boolean cacheEncrypt = Utility.getApplicationCacheEncrypt();
-			String cacheCron = Utility.getApplicationCacheCron();
-			ZonedDateTime cachedOn = null;
-			String description = null;
-			List<String> tags = null;
-			String schemaName = SecurityInsightUtils.makeInsightSchemaNameUnique(projectId, insightName);
-
-			String insightId = admin.addInsight(insightName, INSERT_FORM_LAYOUT, pixelRecipeToSave, global, cacheable,
-					cacheMinutes, cacheCron, cachedOn, cacheEncrypt, schemaName);
-			insightDatabase.commit();
-			// write recipe to file
-			MosfetSyncHelper.makeMosfitFile(databaseId, databaseName, insightId, insightName, INSERT_FORM_LAYOUT,
-					pixelRecipeToSave, global, cacheable, cacheMinutes, cacheCron, cachedOn, cacheEncrypt, description,
-					tags, schemaName);
-			// add the insight to git
-			String gitFolder = AssetUtility.getProjectVersionFolder(databaseName, databaseId);
-			List<String> files = new ArrayList<>();
-			files.add(insightId + "/" + MosfetFile.RECIPE_FILE);
-			GitRepoUtils.addSpecificFiles(gitFolder, files);
-			GitRepoUtils.commitAddedFiles(gitFolder, GitUtils.getDateMessage("Saved " + insightName + " insight on"));
-
-			Map<String, Object> retMap = new HashMap<>();
-			retMap.put(INSIGHT_ID_KEY, insightId);
-			retMap.put(RECIPE_ID_KEY, pixelRecipeToSave);
-			retMap.put(INSIGHT_NAME_KEY, insightName);
-			retMap.put(SCHEMA_NAME_KEY, schemaName);
-			return retMap;
-		} catch (Exception e) {
-			classLogger.error("Failed to add Excel insert form insight for sheet {} in database {}: {}", sheetName,
-					databaseName, e.getMessage(), e);
-		}
-
-		return null;
-	}
-
-	/**
-	 * Create Excel form insight using data validation map
-	 *
-	 * @param insightEngine
-	 * @param projectId
-	 * @param projectName
-	 * @param databaseId
-	 * @param databaseName
-	 * @param sheetName
-	 * @param widgetJson    - data validation map
-	 * @return
-	 */
-	public static Map<String, Object> addInsertFormInsight(IRDBMSEngine insightEngine, String projectId,
-			String projectName, String databaseId, String databaseName, String sheetName,
-			Map<String, Object> widgetJson) {
-		InsightAdministrator admin = new InsightAdministrator(insightEngine);
-		String insightName = getInsightFormSheetName(sheetName);
-		Gson gson = GsonUtility.getDefaultGson();
-		String newPixel = "META | AddPanel(0); META | Panel(0) | SetPanelView(\"" + INSERT_FORM_LAYOUT
-				+ "\", \"<encode>{\"json\":" + gson.toJson(widgetJson) + "}</encode>\");";
-		List<String> pixelRecipeToSave = new ArrayList<>();
-		pixelRecipeToSave.add(newPixel);
-		try {
-			boolean global = true;
-			boolean cacheable = Utility.getApplicationCacheInsight();
-			int cacheMinutes = Utility.getApplicationCacheInsightMinutes();
-			boolean cacheEncrypt = Utility.getApplicationCacheEncrypt();
-			String cacheCron = Utility.getApplicationCacheCron();
-			ZonedDateTime cachedOn = null;
-			String description = null;
-			List<String> tags = null;
-			String schemaName = SecurityInsightUtils.makeInsightSchemaNameUnique(projectId, insightName);
-
-			String insightId = admin.addInsight(insightName, INSERT_FORM_LAYOUT, pixelRecipeToSave, global, cacheable,
-					cacheMinutes, cacheCron, cachedOn, cacheEncrypt, schemaName);
-			insightEngine.commit();
-			// write recipe to file
-			MosfetSyncHelper.makeMosfitFile(databaseId, databaseName, insightId, insightName, INSERT_FORM_LAYOUT,
-					pixelRecipeToSave, global, cacheable, cacheMinutes, cacheCron, cachedOn, cacheEncrypt, description,
-					tags, schemaName);
-			// add the insight to git
-			String gitFolder = AssetUtility.getProjectVersionFolder(databaseName, databaseId);
-			List<String> files = new ArrayList<>();
-			files.add(insightId + "/" + MosfetFile.RECIPE_FILE);
-			GitRepoUtils.addSpecificFiles(gitFolder, files);
-			GitRepoUtils.commitAddedFiles(gitFolder, GitUtils.getDateMessage("Saved " + insightName + " insight on"));
-
-			Map<String, Object> retMap = new HashMap<>();
-			retMap.put(INSIGHT_ID_KEY, insightId);
-			retMap.put(RECIPE_ID_KEY, pixelRecipeToSave);
-			retMap.put(INSIGHT_NAME_KEY, insightName);
-			retMap.put(SCHEMA_NAME_KEY, schemaName);
-			return retMap;
-		} catch (Exception e) {
-			classLogger.error("Failed to add Excel form insight (widget JSON) for sheet {} in database {}: {}",
-					sheetName, databaseName, e.getMessage(), e);
 		}
 
 		return null;

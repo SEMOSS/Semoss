@@ -54,20 +54,23 @@ import prerna.auth.User;
 import prerna.auth.utils.UserAssetUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.impl.SmssUtilities;
+import prerna.io.connector.mail.AttachmentText;
 import prerna.project.api.IProject;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.ProjectSyncUtility;
+import prerna.util.git.GitRepoGuard;
 import prerna.util.git.GitRepoUtils;
-import prerna.io.connector.mail.AttachmentText;
 
 /**
- * The owner's reference documents for one of their routines: a folder in their user assets at
- * collaboration/routines/{routineId}. Routines shows it in the user-assets file explorer, where the owner uploads,
- * edits, renames and deletes with the user asset reactors; before a run's agent step starts, the automation copies
- * the folder's files into the run room's documents folder, so a run reads a copy and never the originals. An email
- * file arrives as its text, since neither the models nor the document reader take .eml or .msg.
+ * The owner's reference documents for one of their routines: a folder in their
+ * user assets at collaboration/routines/{routineId}. Routines shows it in the
+ * user-assets file explorer, where the owner uploads, edits, renames and
+ * deletes with the user asset reactors; before a run's agent step starts, the
+ * automation copies the folder's files into the run room's documents folder, so
+ * a run reads a copy and never the originals. An email file arrives as its
+ * text, since neither the models nor the document reader take .eml or .msg.
  */
 public final class WorkRoutineDocuments {
 	private static final Logger classLogger = LogManager.getLogger(WorkRoutineDocuments.class);
@@ -77,9 +80,13 @@ public final class WorkRoutineDocuments {
 	/** The folder in the routine room the documents are copied to. */
 	public static final String FOLDER = "documents";
 
-	private WorkRoutineDocuments() { }
+	private WorkRoutineDocuments() {
+	}
 
-	/** Makes sure the routine's folder exists; its path in the owner's user assets, and the documents in it. */
+	/**
+	 * Makes sure the routine's folder exists; its path in the owner's user assets,
+	 * and the documents in it.
+	 */
 	public static Map<String, Object> open(User user, String routineId) throws IOException {
 		WorkCustomRoutine.requireStored(user, routineId);
 		Path folder = folder(user, routineId);
@@ -90,7 +97,10 @@ public final class WorkRoutineDocuments {
 		return result;
 	}
 
-	/** Removes a deleted routine's documents; best effort, the routine itself is already gone. */
+	/**
+	 * Removes a deleted routine's documents; best effort, the routine itself is
+	 * already gone.
+	 */
 	public static void deleteAll(User user, String routineId) {
 		try {
 			Path folder = folder(user, routineId);
@@ -109,7 +119,10 @@ public final class WorkRoutineDocuments {
 		}
 	}
 
-	/** Copies the documents into the room's documents folder, an email file as its text; the names copied, sorted. */
+	/**
+	 * Copies the documents into the room's documents folder, an email file as its
+	 * text; the names copied, sorted.
+	 */
 	public static List<String> copyInto(User user, String routineId, String roomFolder) throws IOException {
 		WorkCustomRoutine.requireStored(user, routineId);
 		return copyInto(folder(user, routineId), Path.of(roomFolder, FOLDER));
@@ -128,7 +141,9 @@ public final class WorkRoutineDocuments {
 		}
 	}
 
-	/** The documents' own file names, sorted, as the owner sees them in Routines. */
+	/**
+	 * The documents' own file names, sorted, as the owner sees them in Routines.
+	 */
 	static List<String> fileNames(User user, String routineId) {
 		try {
 			List<String> names = new ArrayList<>();
@@ -142,15 +157,18 @@ public final class WorkRoutineDocuments {
 	}
 
 	/**
-	 * Copies a shared routine's documents into the routine a person just made from it (WorkRoutineShare), as the
-	 * files they are; the names copied, sorted. The sharer's files are only read, and their file space is never
-	 * loaded for it: on a cluster that mirrors all of it from storage without a lock, which can delete a file they
-	 * are saving on this server. So a cluster reads the one folder from storage into a temporary folder instead.
+	 * Copies a shared routine's documents into the routine a person just made from
+	 * it (WorkRoutineShare), as the files they are; the names copied, sorted. The
+	 * sharer's files are only read, and their file space is never loaded for it: on
+	 * a cluster that mirrors all of it from storage without a lock, which can
+	 * delete a file they are saving on this server. So a cluster reads the one
+	 * folder from storage into a temporary folder instead.
 	 */
 	static List<String> copyShared(Pair<String, String> owner, String routineId, User recipient, String newRoutineId)
 			throws IOException {
 		String sharedId = UUID.fromString(String.valueOf(routineId).trim()).toString();
-		// looked up from the sharer's id and login type; only the session user's own is ever loaded
+		// looked up from the sharer's id and login type;
+		// only the session user's own is ever loaded
 		AccessToken sharer = new AccessToken();
 		sharer.setProvider(AuthProvider.getProviderFromString(owner.getValue1()));
 		sharer.setId(owner.getValue0());
@@ -158,7 +176,8 @@ public final class WorkRoutineDocuments {
 		if (sharerProjectId == null) {
 			return List.of();
 		}
-		// the routine's folder inside a person's file space, the same on disk and in storage
+		// the routine's folder inside a person's file
+		// space, the same on disk and in storage
 		String inFileSpace = Constants.APP_ROOT_FOLDER + "/" + Constants.VERSION_FOLDER + "/" + Constants.ASSETS_FOLDER
 				+ "/" + ROOT + "/" + sharedId;
 		Path temporary = null;
@@ -169,7 +188,8 @@ public final class WorkRoutineDocuments {
 				ClusterUtil.pullUserAssetFolder(sharerProjectId, inFileSpace, temporary.toString());
 				source = temporary;
 			} else {
-				// built by hand: the AssetUtility getters create the folder and a git repository when it is missing
+				// built by hand: the AssetUtility getters create the folder and a git
+				// repository when it is missing
 				source = Path.of(EngineUtility.getUserFolder(),
 						SmssUtilities.getUniqueName(UserAssetUtils.ASSET_APP_NAME, sharerProjectId), inFileSpace);
 			}
@@ -177,8 +197,8 @@ public final class WorkRoutineDocuments {
 				return List.of();
 			}
 			Path target = folder(recipient, newRoutineId);
-			// one lock across the copy, the commit and the upload, so no load of the person's own file space lands
-			// between them
+			// one lock across the copy, the commit and the upload, so no load of the
+			// person's own file space lands between them
 			ReentrantLock lock = ProjectSyncUtility.getProjectLock(assetProject(recipient).getProjectId());
 			lock.lock();
 			try {
@@ -196,7 +216,8 @@ public final class WorkRoutineDocuments {
 		}
 	}
 
-	// as they are, where a run's copy turns an email file into its text; the names copied, sorted
+	// as they are, where a run's copy turns an email
+	// file into its text; the names copied, sorted
 	static List<String> copyFiles(Path folder, Path target) throws IOException {
 		List<String> names = new ArrayList<>();
 		List<Path> files = files(folder);
@@ -248,11 +269,12 @@ public final class WorkRoutineDocuments {
 		return lower.endsWith(".eml") || lower.endsWith(".msg") ? fileName + ".txt" : fileName;
 	}
 
-	// false when it cannot be read as an email; the caller then copies it as it is, under the same name
+	// false when it cannot be read as an email; the
+	// caller then copies it as it is, under the same name
 	private static boolean copyAsText(Path file, Path copy) {
 		try {
-			Files.writeString(copy, AttachmentText.extract(file, file.getFileName().toString(), "",
-					AttachmentText.MAX_CHARS).text());
+			Files.writeString(copy,
+					AttachmentText.extract(file, file.getFileName().toString(), "", AttachmentText.MAX_CHARS).text());
 			return true;
 		} catch (Exception e) {
 			classLogger.warn("Could not read {} as an email; copying it as it is", file.getFileName(), e);
@@ -260,7 +282,8 @@ public final class WorkRoutineDocuments {
 		}
 	}
 
-	// regular, visible files, sorted by name; none for a missing folder. Subfolders the owner makes are not copied.
+	// regular, visible files, sorted by name; none for a missing folder. Subfolders
+	// the owner makes are not copied.
 	private static List<Path> files(Path folder) throws IOException {
 		if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
 			return List.of();
@@ -286,17 +309,18 @@ public final class WorkRoutineDocuments {
 		return project;
 	}
 
-	// the user asset folder is a git repository synced to the cluster; record the removal like DeleteUserAssets does
+	// the user asset folder is a git repository synced to the cluster; record the
+	// removal like DeleteUserAssets does
 	private static void commit(User user, String message) {
 		commit(user, message, null);
 	}
 
-	// added is a path under the repository whose new files are recorded; null records what was removed. Staged
-	// here, since GitRepoUtils.addSpecificFiles cuts a path at the word "version", which a file name can hold
+	// added is a path under the repository whose new files are recorded; null
+	// records what was removed
 	private static void commit(User user, String message, String added) {
 		IProject project = assetProject(user);
 		String gitFolder = AssetUtility.getUserAssetVersionFolder(project.getProjectName(), project.getProjectId());
-		try (Git git = Git.open(new File(gitFolder))) {
+		try (Git git = GitRepoGuard.open(new File(gitFolder))) {
 			if (added == null) {
 				git.add().addFilepattern(".").setUpdate(true).call();
 			} else {

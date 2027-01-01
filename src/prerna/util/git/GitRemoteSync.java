@@ -120,10 +120,14 @@ public final class GitRemoteSync {
 
 	/** Reads the server's branches. The app's own branches do not change. */
 	public static void fetch(File main, Remote remote) throws IOException, GitAPIException {
-		try (Git git = Git.open(main)) {
+		try (Git git = GitRepoGuard.open(main)) {
 			pointAt(git, remote);
 			git.fetch().setRemote(Constants.DEFAULT_REMOTE_NAME).setRemoveDeletedRefs(true)
-					.setCredentialsProvider(remote.credentials()).setTimeout(TIMEOUT_SECONDS).call();
+					.setCredentialsProvider(remote.credentials()).setTimeout(TIMEOUT_SECONDS)
+					.setTransportConfigCallback(transport -> {
+						GitRepoGuard.requireNetworkAddress(transport);
+						GitRepoGuard.requireAddress(remote.url()).configure(transport);
+					}).call();
 		} catch (TransportException e) {
 			throw unreachable(e);
 		}
@@ -149,7 +153,7 @@ public final class GitRemoteSync {
 			throw new IOException("Branch '" + branch + "' is not on the Git server");
 		}
 		String ref = Constants.R_HEADS + branch;
-		try (Git git = Git.open(main)) {
+		try (Git git = GitRepoGuard.open(main)) {
 			Repository repo = git.getRepository();
 			ObjectId tip = repo.resolve(ref);
 			boolean checkedOut = branch.equals(repo.getBranch());
@@ -195,7 +199,7 @@ public final class GitRemoteSync {
 	 * Commits saved files, leaving out the app's settings and its compiled classes.
 	 */
 	public static void commitWork(File folder, String message, PersonIdent author) throws IOException, GitAPIException {
-		try (Git git = Git.open(folder)) {
+		try (Git git = GitRepoGuard.open(folder)) {
 			Status status = git.status().call();
 			List<String> changed = new ArrayList<>(status.getUntracked());
 			changed.addAll(status.getModified());
@@ -223,7 +227,7 @@ public final class GitRemoteSync {
 
 	/** What {@link #commitWork} would commit. */
 	public static Set<String> uncommittedWork(File folder) throws IOException, GitAPIException {
-		try (Git git = Git.open(folder)) {
+		try (Git git = GitRepoGuard.open(folder)) {
 			Status status = git.status().call();
 			Set<String> files = new TreeSet<>(status.getUncommittedChanges());
 			files.addAll(status.getUntracked());
@@ -250,7 +254,7 @@ public final class GitRemoteSync {
 	}
 
 	private static ObjectId incoming(File main, String branch) throws IOException {
-		try (Git git = Git.open(main)) {
+		try (Git git = GitRepoGuard.open(main)) {
 			ObjectId incoming = git.getRepository().resolve(REMOTE_REFS + branch);
 			if (incoming != null) {
 				GitRepoUtils.assertNoSymlinks(git.getRepository(), incoming, branch);
@@ -268,9 +272,12 @@ public final class GitRemoteSync {
 
 	private static void resetWorkspace(File main, File workspace, String ref, ObjectId incoming)
 			throws IOException, GitAPIException {
-		try (Git git = Git.open(workspace)) {
-			git.fetch().setRemote(main.toURI().toString()).setRefSpecs(new RefSpec("+" + ref + ":refs/remotes/server/"
-					+ ref.substring(Constants.R_HEADS.length()))).call();
+		try (Git git = GitRepoGuard.open(workspace)) {
+			String address = main.toURI().toString();
+			git.fetch().setRemote(address)
+					.setRefSpecs(new RefSpec(
+							"+" + ref + ":refs/remotes/server/" + ref.substring(Constants.R_HEADS.length())))
+					.setTransportConfigCallback(GitRepoGuard.requireAddress(address)).call();
 			git.reset().setMode(ResetType.HARD).setRef(incoming.name()).call();
 			removeUntracked(git);
 		}

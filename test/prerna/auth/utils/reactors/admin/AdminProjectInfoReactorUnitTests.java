@@ -28,6 +28,7 @@
 package prerna.auth.utils.reactors.admin;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -58,13 +59,15 @@ import prerna.om.Insight;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
-import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
 import prerna.util.Utility;
 
-public class AdminProjectInfoReactorUnitTests {
+/**
+ * An admin reads the details of a project and its metadata.
+ */
+class AdminProjectInfoReactorUnitTests {
 
 	private static final String APPLICATION_URL = "https://semoss.test/Monolith";
 	private static final String PUBLIC_HOME = "public_home";
@@ -78,7 +81,10 @@ public class AdminProjectInfoReactorUnitTests {
 
 	private Map<String, String> keyValues;
 
-	/** The metadata, GitHub link, portal url and loaded project a project's info reads */
+	/**
+	 * The metadata, GitHub link, portal url and loaded project a project's info
+	 * reads
+	 */
 	private MockedStatic<SecurityProjectUtils> projects;
 	private MockedStatic<SecurityExternalConnectorsUtils> connectors;
 	private MockedStatic<Utility> utility;
@@ -114,7 +120,7 @@ public class AdminProjectInfoReactorUnitTests {
 	}
 
 	@Test
-	void testAdminUtilsNull() {
+	void aPersonWhoIsNotAnAdminIsRefused() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -124,7 +130,7 @@ public class AdminProjectInfoReactorUnitTests {
 	}
 
 	@Test
-	void testProjectIdNull() {
+	void aMissingProjectIdIsRefused() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
@@ -135,7 +141,7 @@ public class AdminProjectInfoReactorUnitTests {
 	}
 
 	@Test
-	void testProjectIdEmpty() {
+	void anEmptyProjectIdIsRefused() {
 		keyValues.put(ReactorKeysEnum.PROJECT.getKey(), "");
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
@@ -147,14 +153,13 @@ public class AdminProjectInfoReactorUnitTests {
 	}
 
 	@Test
-	void testBaseInfoNull() {
+	void aProjectWhoseSettingsAreNullIsReportedAsNotFound() {
 		Map<String, String> keyvalues = reactor.keyValue;
 		keyvalues.put("project", "test");
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
 
-			List<Map<String, Object>> baseInfo = new ArrayList<>();
 			when(s.getAllProjectSettings(any(List.class), eq(null), eq(null), eq(null), eq(null), eq(null)))
 					.thenReturn(null);
 
@@ -169,7 +174,7 @@ public class AdminProjectInfoReactorUnitTests {
 	}
 
 	@Test
-	void testBaseInfoEmpty() {
+	void aProjectWhoseSettingsAreEmptyIsReportedAsNotFound() {
 		Map<String, String> keyvalues = reactor.keyValue;
 		keyvalues.put("project", "test");
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
@@ -191,60 +196,49 @@ public class AdminProjectInfoReactorUnitTests {
 	}
 
 	@Test
-	void testMetaKeysNull() {
-		Map<String, String> keyvalues = reactor.keyValue;
-		keyvalues.put("project", "test");
-		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
-			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
-			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+	void onlyTheMetadataKeysAskedForAreAdded() {
+		reactor.keyValue.put("project", "test");
+		GenRowStruct metaKeys = new GenRowStruct();
+		metaKeys.add(new NounMetadata("description", PixelDataType.CONST_STRING));
+		when(ns.getGenRowStruct(ReactorKeysEnum.META_KEYS.getKey())).thenReturn(metaKeys);
 
-			List<Map<String, Object>> baseInfo = new ArrayList<>();
-			Map<String, Object> temp = new HashMap<>();
-			temp.put("test", "test");
-			baseInfo.add(temp);
-			when(s.getAllProjectSettings(any(List.class), eq(null), eq(null), eq(null), eq(null), eq(null)))
-					.thenReturn(baseInfo);
+		try (MockedStatic<SecurityAdminUtils> admins = Mockito.mockStatic(SecurityAdminUtils.class)) {
+			SecurityAdminUtils adminUtils = mock(SecurityAdminUtils.class);
+			admins.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(adminUtils);
+			when(adminUtils.getAllProjectSettings(List.of("test"), null, null, null, null, null))
+					.thenReturn(List.of(new HashMap<>(Map.of("project_id", "test"))));
+			projects.when(() -> SecurityProjectUtils.getAggregateProjectMetadata("test", List.of("description"), true))
+					.thenReturn(Map.of("description", "About it"));
 
-			GenRowStruct grss = new GenRowStruct();
-			NounMetadata n = new NounMetadata(keyvalues, PixelDataType.CUSTOM_DATA_STRUCTURE,
-					PixelOperationType.PROJECT_INFO);
-			grss.add(n);
-			when(ns.getGenRowStruct(ReactorKeysEnum.META_KEYS.getKey())).thenReturn(grss);
+			Map<?, ?> info = assertInstanceOf(Map.class, reactor.execute().getValue());
 
-			NounMetadata result = reactor.execute();
-			assertNotNull(result.getValue());
-			assertTrue(result.getValue().equals(temp));
-
+			assertEquals("test", info.get("project_id"));
+			assertEquals("About it", info.get("description"));
 		}
 	}
 
 	@Test
-	void testMetaKeysEmpty() {
-		Map<String, String> keyvalues = reactor.keyValue;
-		keyvalues.put("project", "test");
-		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
-			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
-			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
+	void allTheMetadataIsAddedWhenTheListOfKeysIsEmpty() {
+		reactor.keyValue.put("project", "test");
+		when(ns.getGenRowStruct(ReactorKeysEnum.META_KEYS.getKey())).thenReturn(new GenRowStruct());
 
-			List<Map<String, Object>> baseInfo = new ArrayList<>();
-			Map<String, Object> temp = new HashMap<>();
-			temp.put("test", "test");
-			baseInfo.add(temp);
-			when(s.getAllProjectSettings(any(List.class), eq(null), eq(null), eq(null), eq(null), eq(null)))
-					.thenReturn(baseInfo);
+		try (MockedStatic<SecurityAdminUtils> admins = Mockito.mockStatic(SecurityAdminUtils.class)) {
+			SecurityAdminUtils adminUtils = mock(SecurityAdminUtils.class);
+			admins.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(adminUtils);
+			when(adminUtils.getAllProjectSettings(List.of("test"), null, null, null, null, null))
+					.thenReturn(List.of(new HashMap<>(Map.of("project_id", "test"))));
+			projects.when(() -> SecurityProjectUtils.getAggregateProjectMetadata("test", null, true))
+					.thenReturn(Map.of("description", "About it", "domain", "Sales"));
 
-			GenRowStruct grss = new GenRowStruct();
-			when(ns.getGenRowStruct(ReactorKeysEnum.META_KEYS.getKey())).thenReturn(grss);
+			Map<?, ?> info = assertInstanceOf(Map.class, reactor.execute().getValue());
 
-			NounMetadata result = reactor.execute();
-			assertNotNull(result.getValue());
-			assertTrue(result.getValue().equals(temp));
-
+			assertEquals("About it", info.get("description"));
+			assertEquals("Sales", info.get("domain"));
 		}
 	}
 
 	@Test
-	void testProjectInfo() {
+	void theProjectHasItsPortalUrlAndAllItsMetadataIsRead() {
 		Map<String, String> keyvalues = reactor.keyValue;
 		keyvalues.put("project", "test");
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {

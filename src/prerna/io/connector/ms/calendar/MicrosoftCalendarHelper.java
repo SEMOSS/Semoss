@@ -74,6 +74,7 @@ import prerna.io.connector.calendar.EventTime;
 import prerna.io.connector.calendar.Recurrence;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
 import prerna.io.connector.ms.MicrosoftTokenFiller;
+import prerna.reactor.ReactorDefinition;
 import prerna.security.HttpHelperUtility;
 import prerna.security.HttpStatusException;
 import prerna.util.ValueUtils;
@@ -245,6 +246,22 @@ public class MicrosoftCalendarHelper {
 		}
 		return "Each one the name of an Outlook category, such as Red Category, which Outlook adds to the user's "
 				+ "list the first time it is used.";
+	}
+
+	/**
+	 * Say in the schema what an Outlook event accepts, which is what
+	 * {@link #checkEventValues(EventRequest)} checks.
+	 *
+	 * @param key the key to add the accepted values to
+	 */
+	public static void defineEventValues(ReactorDefinition.Key key) {
+		switch (key.getName()) {
+		case "showAs" -> key.allowedValues(SHOW_AS_VALUES);
+		case "importance" -> key.allowedValues(IMPORTANCE_VALUES);
+		default -> {
+			// every other key takes any value
+		}
+		}
 	}
 
 	private static void requireOneOf(String key, String value, List<String> accepted) {

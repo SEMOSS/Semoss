@@ -118,7 +118,8 @@ public class MicrosoftOneDriveListFilesReactor extends AbstractMicrosoftOneDrive
 				.key(ITEM_ID, "Optional id of the folder to list. The drive root is listed when omitted.")
 				.key(PATH,
 						"Optional path of the folder to list, relative to the drive root, or relative to the folder the item id names when both are given.")
-				.key(ReactorKeysEnum.LIMIT, "Optional maximum number of items to return. Defaults to " + DEFAULT_LIMIT
-						+ " and is capped at " + MAX_LIMIT + ".");
+				.key(ReactorKeysEnum.LIMIT,
+						key -> key.minimum(1).description("Optional maximum number of items to return. Defaults to "
+								+ DEFAULT_LIMIT + " and is capped at " + MAX_LIMIT + "."));
 	}
 }

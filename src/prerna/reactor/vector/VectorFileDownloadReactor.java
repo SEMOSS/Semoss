@@ -30,15 +30,17 @@ package prerna.reactor.vector;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.zip.ZipOutputStream;
 
+import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-
-import com.google.common.io.Files;
 
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IVectorDatabaseEngine;
@@ -52,9 +54,15 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 import prerna.util.ZipUtils;
 
+/**
+ * Offers documents of a vector database for download. They are copied into the
+ * insight folder, several of them as one zip, and the copy is deleted when the
+ * insight closes.
+ */
 public class VectorFileDownloadReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(VectorFileDownloadReactor.class);
@@ -76,31 +84,39 @@ public class VectorFileDownloadReactor extends AbstractReactor {
 		}
 
 		List<String> fileNames = getFiles();
-		if (fileNames == null || fileNames.isEmpty()) {
-			throw new IllegalArgumentException("Must provide the key '" + FILE_NAMES + "' for the files to download");
-		}
 		try {
 			return getDownload(engineId, fileNames);
-		} catch (SemossPixelException e) {
-			classLogger.error("Failed to process vector file download request: {}", e.getMessage(), e);
+		} catch (SemossPixelException | IllegalArgumentException e) {
+			classLogger.error("Failed to download files of vector database {}", engineId, e);
 			throw e;
 		} catch (Exception e) {
-			classLogger.error("Failed to process vector file download request: {}", e.getMessage(), e);
-			throw new IllegalArgumentException(
-					"Error occurred attempting to download the files. Detailed message = " + e.getMessage());
+			classLogger.error("Failed to download files of vector database {}", engineId, e);
+			throw new IllegalArgumentException("Error occurred attempting to download the files", e);
 		}
 	}
 
 	/**
-	 * 
-	 * @param fileNames
-	 * @return
-	 * @throws IOException
+	 * Copies documents of a vector database into the insight and offers them for
+	 * download. One document is offered as it is, and several as one zip, where
+	 * each has the path it has in the vector database. The copy gets a number when
+	 * the insight already has a file with its name.
+	 *
+	 * @param engineId  the vector database
+	 * @param fileNames the path of each document in the vector database
+	 * @return the key to download the file with, and a warning that names the
+	 *         documents that do not exist
+	 * @throws IOException          when a document cannot be added to the zip
+	 * @throws SemossPixelException when there is no such vector database, none of
+	 *                              the documents exist, or the one document cannot
+	 *                              be copied
 	 */
 	private NounMetadata getDownload(String engineId, List<String> fileNames) throws IOException {
 		String downloadKey = UUID.randomUUID().toString();
 
 		IVectorDatabaseEngine vectorDb = Utility.getVectorDatabase(engineId);
+		if (vectorDb == null) {
+			throw new SemossPixelException("Unable to find engine");
+		}
 		String engineName = vectorDb.getEngineName();
 		String engineNameAndId = SmssUtilities.getUniqueName(engineName, engineId);
 
@@ -110,39 +126,45 @@ public class VectorFileDownloadReactor extends AbstractReactor {
 
 		List<String> warnings = new ArrayList<>();
 
-		try {
-			if (fileNames.size() == 1) {
-				String filepath = vectorDbDocumentFilePath + DIR_SEPARATOR + fileNames.get(0);
-				File fileToCheck = new File(filepath);
-				if (!fileToCheck.exists()) {
-					throw new SemossPixelException(
-							"File " + fileNames.get(0) + " does not exist in the vector db to download");
-				}
-				outFilePath = outputDir + DIR_SEPARATOR + fileNames.get(0);
-				Files.copy(fileToCheck, new File(outFilePath));
-			} else {
-				outFilePath = outputDir + DIR_SEPARATOR + engineNameAndId + "_files.zip";
-				try (FileOutputStream fos = new FileOutputStream(outFilePath);
-						ZipOutputStream zos = new ZipOutputStream(fos);) {
-					int fileExistsCount = 0;
-					for (String fileName : fileNames) {
-						File filetozip = new File(vectorDbDocumentFilePath + DIR_SEPARATOR + fileName);
-						if (filetozip.exists()) {
-							ZipUtils.addToZipFile(filetozip, zos);
-							fileExistsCount++;
-						} else {
-							warnings.add(fileName);
-						}
-					}
-					if (fileExistsCount == 0) {
-						throw new SemossPixelException(
-								"None of the files selected to download exist in the vector db to download");
-					}
-				}
+		if (fileNames.size() == 1) {
+			File fileToCheck = Utility.fileInFolder(vectorDbDocumentFilePath, fileNames.get(0));
+			if (!fileToCheck.isFile()) {
+				throw new SemossPixelException(
+						"File " + fileNames.get(0) + " does not exist in the vector db to download");
 			}
-		} catch (IOException e) {
-			classLogger.error("Failed to build vector file download package: {}", e.getMessage(), e);
-			throw e;
+			// the document can be in a folder of the vector db, and the copy goes directly
+			// in the insight folder
+			File requested = Utility.fileInFolder(outputDir, fileToCheck.getName());
+			outFilePath = FileSystemUtil.copyResolvedFile(fileToCheck.getPath(), requested.getPath(), false).getPath();
+		} else {
+			outFilePath = Utility.getUniqueFilePath(outputDir, engineNameAndId + "_files.zip");
+			Path documentsFolder = Path.of(vectorDbDocumentFilePath);
+			Set<Path> zippedFiles = new HashSet<>();
+			try (FileOutputStream fos = new FileOutputStream(outFilePath);
+					ZipOutputStream zos = new ZipOutputStream(fos);) {
+				for (String fileName : fileNames) {
+					File filetozip = Utility.fileInFolder(vectorDbDocumentFilePath, fileName);
+					if (!filetozip.isFile()) {
+						warnings.add(fileName);
+						continue;
+					}
+					// a document the caller names twice is in the zip once
+					Path pathInVectorDb = documentsFolder.relativize(filetozip.toPath());
+					if (zippedFiles.add(pathInVectorDb)) {
+						Path folder = pathInVectorDb.getParent();
+						ZipUtils.addToZipFile(filetozip, zos,
+								folder == null ? null : folder.toString().replace('\\', '/'));
+					}
+				}
+				if (zippedFiles.isEmpty()) {
+					throw new SemossPixelException(
+							"None of the files selected to download exist in the vector db to download");
+				}
+			} catch (IOException | RuntimeException e) {
+				// a zip that is not finished does not stay in the insight
+				FileUtils.deleteQuietly(new File(outFilePath));
+				throw e;
+			}
 		}
 
 		InsightFile insightFile = new InsightFile();
@@ -161,8 +183,10 @@ public class VectorFileDownloadReactor extends AbstractReactor {
 	}
 
 	/**
+	 * Reads the documents the caller wants.
 	 * 
-	 * @return list of files to download
+	 * @return the path of each document in the vector database
+	 * @throws IllegalArgumentException when the caller names none
 	 */
 	public List<String> getFiles() {
 		List<String> filePaths = new ArrayList<>();

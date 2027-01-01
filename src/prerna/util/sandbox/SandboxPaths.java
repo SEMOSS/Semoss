@@ -30,7 +30,6 @@ package prerna.util.sandbox;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -97,6 +96,11 @@ public final class SandboxPaths {
 	 * afterwards. A file outside the synced project, room and user folders (such as
 	 * the insight cache) exists only in the sandbox copy until it is copied here.
 	 *
+	 * <p>
+	 * A symbolic link the worker left in place of the file is deleted rather than
+	 * followed.
+	 * </p>
+	 *
 	 * @param user     the user whose worker wrote the file
 	 * @param hostPath the host path the script was given through
 	 *                 {@link #toWorkerPath}
@@ -105,21 +109,17 @@ public final class SandboxPaths {
 	 */
 	public static File pullFromWorker(User user, String hostPath) {
 		File host = new File(hostPath);
-		ISandbox sandbox = syncingSandbox(user);
-		if (sandbox == null) {
-			return host;
-		}
-		File copy = new File(sandbox.resolvePath(hostPath.replace('\\', '/')));
-		if (!copy.isFile() || copy.equals(host) || (host.isFile() && host.lastModified() >= copy.lastModified())) {
-			return host;
-		}
 		try {
-			if (host.getParentFile() != null) {
-				host.getParentFile().mkdirs();
+			if (Files.isSymbolicLink(host.toPath())) {
+				classLogger.warn("Deleted the link a worker left in place of the file {}", host);
+				Files.delete(host.toPath());
 			}
-			Files.copy(copy.toPath(), host.toPath(), StandardCopyOption.REPLACE_EXISTING);
+			SandboxTransporter transporter = syncingSandbox(user) == null ? null : transporterOf(user);
+			if (transporter != null) {
+				transporter.fetchFile(hostPath);
+			}
 		} catch (IOException e) {
-			classLogger.warn("Could not copy {} from the sandbox to {}", copy, host, e);
+			classLogger.warn("Could not take the file {} from the worker", host, e);
 		}
 		return host;
 	}
@@ -133,6 +133,7 @@ public final class SandboxPaths {
 		return sandbox != null && sandbox.capabilities().needsSync() ? sandbox : null;
 	}
 
+	/** The transporter of the user's worker, or null when none is running yet. */
 	private static SandboxTransporter transporterOf(User user) {
 		SymlinkHelper helper = user.getUserSymlinkHelper();
 		return helper == null ? null : helper.getTransporter();
