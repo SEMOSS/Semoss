@@ -35,7 +35,6 @@ import org.apache.commons.io.FilenameUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.pdfbox.Loader;
-import org.apache.pdfbox.io.RandomAccessReadBufferedFile;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.encryption.AccessPermission;
 import org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
@@ -47,7 +46,13 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.UploadInputUtility;
+import prerna.util.Utility;
 
+/**
+ * Saves a password protected copy of a PDF file in the insight, and returns the
+ * key the copy is downloaded with. Printing, copying, changing and assembling
+ * the copy are each blocked unless the matching input allows it.
+ */
 public class EncryptPdfReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(EncryptPdfReactor.class);
@@ -78,10 +83,19 @@ public class EncryptPdfReactor extends AbstractReactor {
 
 		String filePath = UploadInputUtility.getFilePath(this.store, this.insight);
 		File f = new File(filePath);
+		// the path the caller sent, which the errors name
+		String inputPath = this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
+		if (!f.isFile()) {
+			throw new IllegalArgumentException("No PDF file exists at: " + inputPath);
+		}
 
-		String encryptedFilePath = FilenameUtils.removeExtension(filePath) + "-encrypted.pdf";
+		// the PDF can be in a space the user may only read, so the encrypted one is
+		// saved in the insight like any other export
+		String encryptedName = FilenameUtils.getBaseName(filePath) + "-encrypted.pdf";
+		File encryptedFile = getExportFile(
+				Utility.baseName(Utility.getUniqueFilePath(this.insight.getInsightFolder(), encryptedName)));
 
-		try (PDDocument doc = Loader.loadPDF(new RandomAccessReadBufferedFile(f))) {
+		try (PDDocument doc = Loader.loadPDF(f)) {
 			// Define the length of the encryption key.
 			// Possible values are 40, 128 or 256.
 			int keyLength = 256;
@@ -118,17 +132,18 @@ public class EncryptPdfReactor extends AbstractReactor {
 			// Apply protection
 			doc.protect(spp);
 
-			doc.save(encryptedFilePath);
+			doc.save(encryptedFile);
 		} catch (IOException e) {
-			classLogger.error("Failed to encrypt the pdf {}", filePath, e);
-			throw new IllegalArgumentException("Unable to encrypt the file. Error message = " + e.getMessage(), e);
+			classLogger.error("Failed to encrypt the pdf {}", Utility.cleanLogString(filePath), e);
+			throw new IllegalArgumentException("Unable to encrypt " + inputPath
+					+ ". Check that it is a valid PDF file that opens without a password", e);
 		}
 
 		String downloadKey = UUID.randomUUID().toString();
 		InsightFile insightFile = new InsightFile();
 		insightFile.setFileKey(downloadKey);
 		insightFile.setDeleteOnInsightClose(true);
-		insightFile.setFilePath(encryptedFilePath);
+		insightFile.setFilePath(encryptedFile.getAbsolutePath());
 
 		// store the insight file
 		// in the insight so the FE can download it

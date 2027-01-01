@@ -27,9 +27,7 @@
  *******************************************************************************/
 package prerna.reactor.playwright;
 
-import java.nio.file.FileSystems;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -40,20 +38,26 @@ import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.ValueUtils;
 
+/**
+ * Changes the title, description or intent of a recording of a project and
+ * returns its new metadata. A value that is not given stays as it is. The user
+ * must be able to edit the project.
+ */
 public class PatchFileMetaReactor extends AbstractReactor {
 
 	public PatchFileMetaReactor() {
 		this.keysToGet = new String[] { "name", ReactorKeysEnum.PARAM_VALUES_MAP.getKey(),
 				ReactorKeysEnum.PROJECT.getKey() };
-		this.keyRequired = new int[] { 1, 1 };
+		this.keyRequired = new int[] { 1, 1, 1 };
 	}
 
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
-		String nameOrPath = this.keyValue.get(this.keysToGet[0]);
-		Map<String, String> paramValues = getMap();
+		String name = this.keyValue.get(this.keysToGet[0]);
+		Map<String, Object> paramValues = getMap();
 		String projectId = this.keyValue.get(this.keysToGet[2]);
 		if (projectId == null || (projectId = projectId.trim()).isEmpty()) {
 			throw new IllegalArgumentException("Must input a project id");
@@ -64,8 +68,11 @@ public class PatchFileMetaReactor extends AbstractReactor {
 		}
 
 		MetaPatch patch = MetaPatch.fromMap(paramValues);
+		if (patch.title() == null && patch.description() == null && patch.intent() == null) {
+			throw new IllegalArgumentException("Must input a new title, description or intent");
+		}
 
-		StepsEnvelope env = PlaywrightUtility.loadStepsFromFile(projectId, nameOrPath);
+		StepsEnvelope env = PlaywrightUtility.loadStepsFromFile(projectId, name);
 		RecordingMeta old = env.meta();
 		long now = System.currentTimeMillis();
 
@@ -79,29 +86,37 @@ public class PatchFileMetaReactor extends AbstractReactor {
 		StepsEnvelope updatedEnv = new StepsEnvelope(env.version(),
 				new RecordingMeta(id, title, desc, created, updated, intent), env.steps());
 
-		Path file = nameOrPath.contains(FileSystems.getDefault().getSeparator()) ? Paths.get(nameOrPath)
-				: PlaywrightUtility.initRecordingsDir(projectId)
-						.resolve(nameOrPath.endsWith(".json") ? nameOrPath : nameOrPath + ".json");
+		Path file = PlaywrightUtility.resolveRecordingPath(projectId, name);
 
 		RecordingMeta meta = null;
 		try {
 			PlaywrightUtility.writeStepsEnvelope(file.toFile(), updatedEnv);
 			meta = updatedEnv.meta();
 		} catch (Exception e) {
-			throw new RuntimeException("Failed to write: " + file, e);
+			throw new RuntimeException("Failed to write the recording " + file.getFileName(), e);
 		}
+		PlaywrightUtility.pushRecordings(projectId);
 
 		return new NounMetadata(meta, PixelDataType.MAP);
 	}
 
-	private Map<String, String> getMap() {
+	/**
+	 * Returns the values to change, from the paramValues key or else from the maps
+	 * passed without a key. Several maps are joined into one.
+	 *
+	 * @return the values by name, or null when no map is given
+	 */
+	private Map<String, Object> getMap() {
 		GenRowStruct mapGrs = this.store.getGenRowStruct(ReactorKeysEnum.PARAM_VALUES_MAP.getKey());
-		Map<String, String> output = new HashMap<>();
+		if (mapGrs == null || mapGrs.isEmpty()) {
+			mapGrs = this.curRow;
+		}
+		Map<String, Object> output = new HashMap<>();
 		if (mapGrs != null && !mapGrs.isEmpty()) {
 			List<NounMetadata> mapInputs = mapGrs.getNounsOfType(PixelDataType.MAP);
 			if (mapInputs != null && !mapInputs.isEmpty()) {
 				for (int i = 0; i < mapInputs.size(); i++) {
-					output.putAll((Map<? extends String, ? extends String>) mapInputs.get(i).getValue());
+					output.putAll(ValueUtils.toStringKeyMap(mapInputs.get(i).getValue()));
 				}
 				return output;
 			}

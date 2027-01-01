@@ -28,7 +28,7 @@
 package prerna.util;
 
 import java.io.File;
-import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -39,10 +39,21 @@ import prerna.util.sandbox.ISandbox;
 import prerna.util.sandbox.SandboxFactory;
 import prerna.util.sandbox.SandboxSettings;
 
+/**
+ * Runs shell commands for a user in the user's sandbox and keeps track of the
+ * folder the next command runs in. Without a user, or when chroot is off, the
+ * commands run on the host.
+ */
 public class CmdExecUtil {
 
 	private static final Logger classLogger = LogManager.getLogger(CmdExecUtil.class);
 	private static final int EXEC_TIMEOUT_SECONDS = 20;
+
+	/** What joins several commands in one line. */
+	private static final Pattern COMMAND_SEPARATOR = Pattern.compile("&&|[;|\n]");
+
+	/** An argument without any character that means something to a shell. */
+	private static final Pattern PLAIN_ARGUMENT = Pattern.compile("[A-Za-z0-9_@+=:,./-]+");
 
 	private String insightId = null;
 	private String chrootFolderPath = null;
@@ -52,7 +63,33 @@ public class CmdExecUtil {
 	private ISandbox sandbox = SandboxFactory.host();
 
 	/**
-	 * Constructor
+	 * Writes a value as one argument of a command line, so a space or a character
+	 * that means something to the shell stays part of the value. A value without
+	 * any is written as it is.
+	 *
+	 * <p>
+	 * The program itself still reads an argument that starts with a dash as one of
+	 * its options, which {@code --} in front of the arguments prevents.
+	 * </p>
+	 *
+	 * @param value the value
+	 * @return the argument
+	 */
+	public static String quoteArgument(String value) {
+		if (PLAIN_ARGUMENT.matcher(value).matches()) {
+			return value;
+		}
+		return "'" + value.replace("'", "'\\''") + "'";
+	}
+
+	/**
+	 * Prepares commands for a user, starting in a given folder.
+	 *
+	 * @param user       the user whose sandbox the commands run in, or null for the
+	 *                   host
+	 * @param insightId  the id of the insight or project, for the log
+	 * @param contextDir the folder to start in, which {@code reset} goes back to,
+	 *                   or null for the root folder
 	 */
 	public CmdExecUtil(User user, String insightId, String contextDir) {
 		if (user != null && SandboxSettings.chrootEnabled()) {
@@ -66,12 +103,14 @@ public class CmdExecUtil {
 		}
 		this.contextDir = contextDir.replace("\\", "/");
 		this.workingDir = this.contextDir;
-		classLogger.info("Insight id / Project " + insightId + " set at working directory " + workingDir);
+		classLogger.info("Insight id / Project {} set at working directory {}", insightId,
+				Utility.cleanLogString(workingDir));
 	}
 
 	/**
-	 * Convert a chroot-relative path to the actual system path for file operations
-	 * 
+	 * Converts a path inside the chroot to the path on the server, for file
+	 * operations. Without a chroot the path is given back as it is.
+	 *
 	 * @param chrootRelativePath Path as it appears inside the chroot
 	 * @return Actual system path for file operations
 	 */
@@ -87,13 +126,14 @@ public class CmdExecUtil {
 
 		// Remove duplicate slashes and normalize
 		String systemPath = this.chrootFolderPath + chrootRelativePath;
-		systemPath = systemPath.replaceAll("/+", "/"); // Replace multiple slashes with single slash
+		systemPath = systemPath.replaceAll("/+", "/");
 		return Utility.normalizePath(systemPath);
 	}
 
 	/**
-	 * Convert a system path back to chroot-relative path
-	 * 
+	 * Converts a path on the server to the path inside the chroot. A path outside
+	 * of it is given back as it is.
+	 *
 	 * @param systemPath Full system path
 	 * @return Path as it appears inside chroot
 	 */
@@ -111,29 +151,38 @@ public class CmdExecUtil {
 	}
 
 	/**
-	 * Check if a directory exists, accounting for chroot
-	 * 
+	 * Tells whether a path inside the chroot is a directory that exists.
+	 *
 	 * @param chrootRelativePath Path relative to chroot
-	 * @return true if directory exists
+	 * @return whether the directory exists
 	 */
 	private boolean directoryExists(String chrootRelativePath) {
 		String systemPath = chrootToSystemPath(chrootRelativePath);
 		File dir = new File(systemPath);
 		boolean exists = dir.exists() && dir.isDirectory();
 
-		classLogger.debug("Directory check - chroot path: '" + chrootRelativePath + "', system path: '" + systemPath
-				+ "', exists: " + exists);
+		classLogger.debug("Directory check - chroot path: '{}', system path: '{}', exists: {}",
+				Utility.cleanLogString(chrootRelativePath), Utility.cleanLogString(systemPath), exists);
 
 		return exists;
 	}
 
 	/**
-	 * Execute command with proper path handling
+	 * Runs a command line in the working directory. {@code cd}, {@code pwd} and
+	 * {@code reset} are answered here, without a shell, unless the sandbox keeps
+	 * track of the directory itself. A line that joins several commands goes to the
+	 * shell as a whole, and a {@code cd} in it counts for that line only.
+	 *
+	 * @param command the command line
+	 * @return the output of the command or a sentence when it has none, the working
+	 *         directory after {@code cd}, {@code pwd} and {@code reset}, or a
+	 *         sentence that says the command failed when it could not be run
 	 */
 	public String executeCommand(String command) {
 		if (this.sandbox.capabilities().ownsShellState()) {
-			// The sandbox is the boundary and tracks the working directory itself, so it gets
-			// the whole line, including cd/pwd/reset, rather than the host-path logic below.
+			// The sandbox is the boundary and tracks the working
+			// directory itself, so it gets the whole line, including
+			// cd/pwd/reset, rather than the host-path logic below.
 			ExecResult result = this.sandbox.exec(this.workingDir, command, EXEC_TIMEOUT_SECONDS);
 			if (result.workingDir() != null) {
 				this.workingDir = result.workingDir();
@@ -145,23 +194,23 @@ public class CmdExecUtil {
 			if (command.equalsIgnoreCase("reset")) {
 				this.workingDir = this.contextDir;
 				output = this.workingDir;
-			} else if (command.startsWith("cd")) {
+			} else if (isSingleCommand(command, "cd")) {
 				// remove the cd and then add to working dir
 				String originalCommand = command;
-				command = command.replace("cd", "");
+				command = command.substring(2);
 				command = command.trim();
-				classLogger.debug("CD command processing: original='" + originalCommand + "', after cd removal='"
-						+ command + "'");
+				classLogger.debug("CD command processing: original='{}', after cd removal='{}'",
+						Utility.cleanLogString(originalCommand), Utility.cleanLogString(command));
 
 				// Remove quotes if present
 				command = removeQuotes(command);
-				classLogger.debug("CD command after quote removal: '" + command + "'");
+				classLogger.debug("CD command after quote removal: '{}'", Utility.cleanLogString(command));
 
 				output = adjustWorkingDir(command);
-			} else if (command.startsWith("pwd")) {
+			} else if (isSingleCommand(command, "pwd")) {
 				output = this.workingDir;
 			} else {
-				// this is where we allow other commands
+				// every other command goes to the shell
 				String[] foutput = runCommand(command);
 				String success = foutput[0];
 				output = foutput[1];
@@ -176,18 +225,40 @@ public class CmdExecUtil {
 
 				// Clean up output formatting if we have output
 				if (output != null) {
-					output = output.replace("\\", "/");
-					output = output.replace("\\r", "");
-					output = output.replace("\\n", "");
 					output = output.trim();
 				}
 			}
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to run a command in the working directory {}",
+					Utility.cleanLogString(this.workingDir), e);
+			output = "The command failed to run";
 		}
 		return output;
 	}
 
+	/**
+	 * Tells whether a line is one command on its own, with or without arguments.
+	 *
+	 * @param command the command line
+	 * @param name    the name of the command
+	 * @return whether the line starts with that command and holds no other
+	 */
+	private static boolean isSingleCommand(String command, String name) {
+		if (!command.startsWith(name)) {
+			return false;
+		}
+		String arguments = command.substring(name.length());
+		return (arguments.isEmpty() || Character.isWhitespace(arguments.charAt(0)))
+				&& !COMMAND_SEPARATOR.matcher(arguments.trim()).find();
+	}
+
+	/**
+	 * Takes the quotes around a text off, also when there are several pairs. Quotes
+	 * inside the text stay.
+	 *
+	 * @param input the text, or null
+	 * @return the text without the quotes around it
+	 */
 	private String removeQuotes(String input) {
 		if (input == null || input.length() < 2) {
 			return input;
@@ -215,13 +286,24 @@ public class CmdExecUtil {
 	}
 
 	/**
-	 * Fixed runCommand method that handles chroot commands properly
+	 * Runs a shell command and tells whether it succeeded apart from what it wrote.
+	 *
+	 * @param command the command line
+	 * @return whether the command succeeded, as {@code "true"} or {@code "false"},
+	 *         and then its output
 	 */
-	/** Execute a shell command while preserving success independently of its output. */
 	public String[] executeCommandWithStatus(String command) {
 		return runCommand(command);
 	}
 
+	/**
+	 * Runs a command line in the sandbox, for at most {@link #EXEC_TIMEOUT_SECONDS}
+	 * seconds, and takes over the working directory when the sandbox reports one.
+	 *
+	 * @param command the command line
+	 * @return whether the command succeeded, as {@code "true"} or {@code "false"},
+	 *         and then its output
+	 */
 	private String[] runCommand(String command) {
 		ExecResult result = this.sandbox.exec(this.workingDir, command, EXEC_TIMEOUT_SECONDS);
 		if (result.workingDir() != null) {
@@ -231,20 +313,25 @@ public class CmdExecUtil {
 	}
 
 	/**
-	 * Adjust working directory with chroot awareness
+	 * Changes the working directory for a {@code cd} command. When a directory on
+	 * the way does not exist, the working directory stays as it was.
+	 *
+	 * @param command the path after {@code cd}, which starts with a slash for a
+	 *                path from the root of the chroot
+	 * @return the new working directory, or a sentence that says why it did not
+	 *         change
 	 */
 	private String adjustWorkingDir(String command) {
 		String currentWorkingDir = this.workingDir;
 
-		classLogger.debug("Adjusting working dir - current: '" + currentWorkingDir + "', command: '" + command
-				+ "', chroot: '" + this.chrootFolderPath + "'");
+		classLogger.debug("Adjusting working dir - current: '{}', command: '{}', chroot: '{}'",
+				Utility.cleanLogString(currentWorkingDir), Utility.cleanLogString(command), this.chrootFolderPath);
 
 		// Handle absolute paths
 		if (command.startsWith("/")) {
-			// For chroot, we need to check if the path exists within the chroot
 			if (directoryExists(command)) {
 				this.workingDir = command;
-				classLogger.debug("Set working dir to absolute path: " + this.workingDir);
+				classLogger.debug("Set working dir to absolute path: {}", Utility.cleanLogString(this.workingDir));
 				return this.workingDir;
 			} else {
 				this.workingDir = currentWorkingDir;
@@ -280,9 +367,10 @@ public class CmdExecUtil {
 
 					if (directoryExists(newDir)) {
 						this.workingDir = newDir;
-						classLogger.debug("Moved up to directory: " + this.workingDir);
+						classLogger.debug("Moved up to directory: {}", Utility.cleanLogString(this.workingDir));
 					} else {
-						classLogger.debug("Cannot move up - directory doesn't exist: " + newDir);
+						classLogger.debug("Cannot move up - directory doesn't exist: {}",
+								Utility.cleanLogString(newDir));
 					}
 				} else {
 					this.workingDir = currentWorkingDir;
@@ -299,13 +387,11 @@ public class CmdExecUtil {
 					newDir = this.workingDir + curToken;
 				}
 
-				// Normalize the path
 				newDir = Utility.normalizePath(newDir);
 
-				// check to see if this is valid using chroot-aware directory check
 				if (directoryExists(newDir)) {
 					this.workingDir = newDir;
-					classLogger.debug("Changed to directory: " + this.workingDir);
+					classLogger.debug("Changed to directory: {}", Utility.cleanLogString(this.workingDir));
 				} else {
 					this.workingDir = currentWorkingDir;
 					return "Directory doesn't exist: " + newDir;
@@ -313,7 +399,7 @@ public class CmdExecUtil {
 			}
 		}
 
-		classLogger.debug("Final working directory: " + this.workingDir);
+		classLogger.debug("Final working directory: {}", Utility.cleanLogString(this.workingDir));
 		return this.workingDir;
 	}
 
@@ -326,41 +412,31 @@ public class CmdExecUtil {
 	}
 
 	/**
-	 * Get the actual system path for the current working directory (useful for
-	 * debugging)
+	 * Gives the path on the server of the working directory, which lies below the
+	 * chroot folder when there is one.
+	 *
+	 * @return the path on the server
 	 */
 	public String getSystemWorkingDir() {
 		return chrootToSystemPath(this.workingDir);
 	}
 
 	/**
-	 * Check if chroot is enabled
+	 * Tells whether the commands run inside a user's chroot.
+	 *
+	 * @return whether there is a chroot folder
 	 */
 	public boolean isChrootEnabled() {
 		return this.chrootFolderPath != null && !this.chrootFolderPath.isEmpty();
 	}
 
 	/**
-	 * Get the chroot base path
+	 * Gives the folder on the server that is the root for the commands.
+	 *
+	 * @return the chroot folder of the user, or null when there is none
 	 */
 	public String getChrootPath() {
 		return this.chrootFolderPath;
 	}
-
-	// keeping example of payload struct format for sending to py socket
-	// but will stop using python for this moving forward
-
-//	/**
-//	 * 
-//	 */
-//	public void pushMountToSocket() {
-//		PayloadStruct ps = new PayloadStruct();
-//		ps.operation = ps.operation.CMD;
-//		ps.payload = new Object[] {mountName, mountDir};
-//		ps.methodName = "constructor";
-//		ps.hasReturn = false;
-//		ps.insightId = mountName + "__" + mountDir;
-//		PayloadStruct retPS = (PayloadStruct) tcpClient.executeCommand(ps);	
-//	}	
 
 }

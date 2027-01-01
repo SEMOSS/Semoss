@@ -28,8 +28,6 @@
 package prerna.util.git.reactors;
 
 import java.io.File;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -95,9 +93,19 @@ public class CopyReactor extends AbstractReactor {
 	private static final String TARGET_TYPE = "targetType";
 	private static final String TARGET_FILE_PATH = "targetFilePath";
 
+	/** The kinds of places a file can be copied from or to */
 	private enum SpaceType {
 		INSIGHT, ROOM, PROJECT, ENGINE, USER;
 
+		/**
+		 * Reads a type the way a caller writes it, in any case.
+		 *
+		 * @param key   the name of the input, for the error message
+		 * @param value the type the caller sent
+		 * @return the type
+		 * @throws IllegalArgumentException when the value is missing or not one of the
+		 *                                  types
+		 */
 		static SpaceType parse(String key, String value) {
 			if (value == null || value.trim().isEmpty()) {
 				throw new IllegalArgumentException("Must pass " + key + " as one of " + Arrays.toString(values()));
@@ -142,8 +150,8 @@ public class CopyReactor extends AbstractReactor {
 
 		Location source = resolve(user, sourceType, this.keyValue.get(SOURCE), false);
 		Location target = resolve(user, targetType, this.keyValue.get(TARGET), true);
-		String sourceAbsolute = absolutePath(source.assetFolder, sourceRelative);
-		String targetAbsolute = absolutePath(target.assetFolder, targetRelative);
+		String sourceAbsolute = Utility.fileInFolder(source.assetFolder, sourceRelative).getPath();
+		String targetAbsolute = Utility.fileInFolder(target.assetFolder, targetRelative).getPath();
 
 		boolean override = getBoolean(ReactorKeysEnum.OVERRIDE.getKey(), false);
 		String comment = this.keyValue.get(ReactorKeysEnum.COMMENT_KEY.getKey());
@@ -159,7 +167,8 @@ public class CopyReactor extends AbstractReactor {
 		}
 		try {
 			if (targetType == SpaceType.PROJECT) {
-				// a Digital Twin's files are capped; a copy that replaces a file adds only what it grows by
+				// a Digital Twin's files are capped; a copy that
+				// replaces a file adds only what it grows by
 				WorkTwinFiles.requireRoom(target.project,
 						new File(sourceAbsolute).length() - (override ? new File(targetAbsolute).length() : 0));
 			}
@@ -177,8 +186,8 @@ public class CopyReactor extends AbstractReactor {
 					GitRepoUtils.commitAddedFiles(target.gitFolder, comment, accessToken.getResolvedUsername(),
 							accessToken.getEmail());
 				} catch (RuntimeException e) {
-					classLogger.error("Copied {} into {} {} but could not record it in git", writtenRelative,
-							targetType, target.id, e);
+					classLogger.error("Copied {} into {} {} but could not record it in git",
+							Utility.cleanLogString(writtenRelative), targetType, target.id, e);
 				}
 			}
 
@@ -200,6 +209,19 @@ public class CopyReactor extends AbstractReactor {
 		}
 	}
 
+	/**
+	 * Finds a place and checks that the user may use it.
+	 *
+	 * @param user         the user making the copy
+	 * @param type         the kind of place
+	 * @param id           the id of the room, project or engine; ignored for the
+	 *                     insight and the user's assets
+	 * @param editRequired whether the file is written here, which needs edit access
+	 *                     instead of view access
+	 * @return the place
+	 * @throws IllegalArgumentException when the place does not exist or the user
+	 *                                  does not have the access
+	 */
 	private Location resolve(User user, SpaceType type, String id, boolean editRequired) {
 		Location location = new Location();
 		location.type = type;
@@ -290,12 +312,25 @@ public class CopyReactor extends AbstractReactor {
 		}
 	}
 
+	/**
+	 * Checks that a room, project or engine is named.
+	 *
+	 * @param type the kind of place, for the error message
+	 * @param id   the id the caller sent
+	 * @throws IllegalArgumentException when the id is missing
+	 */
 	private static void requireId(SpaceType type, String id) {
 		if (id == null || id.trim().isEmpty()) {
 			throw new IllegalArgumentException("Must pass the " + type.name().toLowerCase() + " id for type " + type);
 		}
 	}
 
+	/**
+	 * Finds the lock that everything committing to or syncing a place holds.
+	 *
+	 * @param target the place
+	 * @return the lock, or null for a place that has none
+	 */
 	private static ReentrantLock lockFor(Location target) {
 		switch (target.type) {
 		case PROJECT:
@@ -308,6 +343,13 @@ public class CopyReactor extends AbstractReactor {
 		}
 	}
 
+	/**
+	 * Pushes the folder of a written file to the cloud storage. For a room, and an
+	 * insight in one, the whole room is pushed.
+	 *
+	 * @param target       the place the file was written to
+	 * @param absoluteFile the absolute path of the file
+	 */
 	private void push(Location target, String absoluteFile) {
 		String folder = new File(absoluteFile).getParent();
 		switch (target.type) {
@@ -338,6 +380,12 @@ public class CopyReactor extends AbstractReactor {
 	/**
 	 * Normalizes a caller path: forward slashes, no leading slash, no '.' or '..'
 	 * segments.
+	 *
+	 * @param key   the name of the input, for the error message
+	 * @param value the path the caller sent
+	 * @return the path, relative to the assets folder of its place
+	 * @throws IllegalArgumentException when the path is missing, is the assets
+	 *                                  folder itself or leads out of it
 	 */
 	private static String relativePath(String key, String value) {
 		if (value == null || value.trim().isEmpty()) {
@@ -358,14 +406,11 @@ public class CopyReactor extends AbstractReactor {
 		return normalized;
 	}
 
-	/** Resolves against the assets folder and refuses anything that escapes it. */
-	private static String absolutePath(String assetFolder, String relativePath) {
-		Path root = Paths.get(Utility.normalizePath(assetFolder)).toAbsolutePath().normalize();
-		Path resolved = root.resolve(relativePath).normalize();
-		if (!resolved.startsWith(root)) {
-			throw new IllegalArgumentException("File path must stay within the assets folder");
-		}
-		return resolved.toString().replace("\\", "/");
+	@Override
+	public JSONObject getMcpProperties() {
+		JSONObject properties = super.getMcpProperties();
+		properties.getJSONObject(ReactorKeysEnum.OVERRIDE.getKey()).put("default", false);
+		return properties;
 	}
 
 	@Override
@@ -389,12 +434,4 @@ public class CopyReactor extends AbstractReactor {
 				.key(ReactorKeysEnum.COMMENT_KEY,
 						"Git commit message used when the target is a project, engine, or user location.");
 	}
-
-	@Override
-	public JSONObject getMcpProperties() {
-		JSONObject properties = super.getMcpProperties();
-		properties.getJSONObject(ReactorKeysEnum.OVERRIDE.getKey()).put("default", false);
-		return properties;
-	}
-
 }

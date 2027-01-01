@@ -28,24 +28,42 @@
 package prerna.sablecc2;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Properties;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import prerna.om.Insight;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.security.SecretRedactor;
 import prerna.usertracking.AuditSanitizer;
+import prerna.util.SandboxedJavaExecution;
 
+/**
+ * Tests that {@link PixelRunner} takes recorded secrets out of errors and
+ * warnings, and that the sandbox folder of a thread is kept for as long as its
+ * outermost pixel runs.
+ */
 class PixelRunnerUnitTests {
 
 	private static final String OWNER = "pixel-runner-model";
 	private static final String KEY = "sk-live-0a1b2c3d4e5f6a7b8c9d";
+
+	@TempDir
+	Path userFolder;
+
+	@AfterEach
+	void clearTheFolderOfTheThread() {
+		SandboxedJavaExecution.clearSandboxRootForCurrentThread();
+	}
 
 	@AfterEach
 	void forgetRecordedSecrets() {
@@ -112,6 +130,23 @@ class PixelRunnerUnitTests {
 		runner.addResult("Engine();", error, true);
 
 		assertSame(error, runner.getResults().get(0));
+	}
+
+	@Test
+	void theFolderOfTheSurroundingPixelIsKeptAfterANestedOne() {
+		String folder = this.userFolder.toAbsolutePath().normalize().toString();
+		SandboxedJavaExecution.setSandboxRootForCurrentThread(folder);
+
+		new Insight().runPixel("\"done\";");
+
+		assertEquals(folder, SandboxedJavaExecution.sandboxRootForCurrentThread());
+	}
+
+	@Test
+	void noFolderIsLeftOnTheThreadAfterTheOutermostPixel() {
+		new Insight().runPixel("\"done\";");
+
+		assertNull(SandboxedJavaExecution.sandboxRootForCurrentThread());
 	}
 
 	private static void recordKey() {

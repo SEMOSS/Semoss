@@ -34,8 +34,8 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.FileSystemUtil;
-import prerna.util.Utility;
 
+/** Returns the content of a file in the insight folder as text. */
 public class GetInsightAssetsReactor extends AbstractReactor {
 
 	public GetInsightAssetsReactor() {
@@ -51,11 +51,6 @@ public class GetInsightAssetsReactor extends AbstractReactor {
 		if (filePath == null || (filePath = filePath.trim()).isEmpty()) {
 			throw new IllegalArgumentException("Must pass a filePath for the file to retrieve");
 		}
-		filePath = filePath.replace("\\", "/");
-		if (!filePath.startsWith("/")) {
-			filePath = "/" + filePath;
-		}
-		filePath = Utility.normalizePath(filePath);
 
 		String assetFolder = this.insight.getInsightFolder();
 		String output = FileSystemUtil.getAssetAsString(assetFolder, filePath);

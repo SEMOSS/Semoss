@@ -31,22 +31,30 @@ import java.util.ArrayList;
 import java.util.List;
 
 import prerna.auth.AccessToken;
-import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.UserAssetUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
+import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 
+/**
+ * Commits one file of a space, which is a saved insight, the user's own assets
+ * or a project, and pushes the folder to the cloud storage. An insight that is
+ * not saved has no repository, so the file is left as it is and a warning is
+ * returned.
+ */
 public class CommitAssetReactor extends AbstractReactor {
 
 	public CommitAssetReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FILE_PATH.getKey(), ReactorKeysEnum.COMMENT_KEY.getKey(),
 				ReactorKeysEnum.SPACE.getKey() };
+		this.keyRequired = new int[] { 1, 0, 0 };
 	}
 
 	@Override
@@ -61,7 +69,9 @@ public class CommitAssetReactor extends AbstractReactor {
 		String filePath = Utility.normalizePath(this.keyValue.get(this.keysToGet[0]));
 		String comment = this.keyValue.get(this.keysToGet[1]);
 		String space = this.keyValue.get(this.keysToGet[2]);
-		if (space == null || space.trim().isEmpty() || space.equals(AssetUtility.INSIGHT_SPACE_KEY)) {
+		boolean userSpace = AssetUtility.USER_SPACE_KEY.equalsIgnoreCase(space);
+		boolean projectSpace = AssetUtility.isProject(space);
+		if (!userSpace && !projectSpace) {
 			// if we are in the insight space
 			// it must be a saved insight
 			if (!this.insight.isSavedInsight()) {
@@ -71,51 +81,40 @@ public class CommitAssetReactor extends AbstractReactor {
 		}
 
 		String assetFolder = AssetUtility.getRootFolderPath(this.insight, space, true);
-		String relativePath = AssetUtility.getAssetRelativePath(this.insight, space);
+		// refuses a path that leads out of the space
+		String path = Utility.fileInFolder(assetFolder, filePath).getPath().replace("\\", "/");
 
-		// check the file to see if it is version/
-		// if not add it here
-		// make the asset folder to be the first piece of the file path
-		// need to get the first piece of filepath
-		// add it to the asset
-		// and pass that as asset folder
-		String[] fileTokens = filePath.split("/");
-		String baseDir = fileTokens[0];
-		assetFolder = assetFolder + "/" + baseDir;
-		filePath = filePath.replace(baseDir, "");
+		// the repository is the version folder of the user's assets or of the project,
+		// which for a saved insight is the project that holds it
+		String userProjectId = null;
+		IProject project = null;
+		String repository;
+		if (userSpace) {
+			userProjectId = user.getAssetProjectId(user.getPrimaryLogin());
+			repository = AssetUtility.getUserAssetVersionFolder(UserAssetUtils.ASSET_APP_NAME, userProjectId);
+		} else {
+			project = Utility.getProject(projectSpace ? space : this.insight.getProjectId());
+			repository = AssetUtility.getProjectVersionFolder(project.getProjectName(), project.getProjectId());
+		}
+		if (!path.startsWith(repository + "/")) {
+			throw new IllegalArgumentException(
+					"Cannot commit " + filePath + " because it is not in the version folder of the space");
+		}
 
 		// add file to git
 		List<String> files = new ArrayList<>();
-		// we dont want to start with a "/"
-		if (relativePath.isEmpty()) {
-			if (filePath.startsWith(DIR_SEPARATOR)) {
-				files.add(filePath.substring(1));
-			} else {
-				files.add(filePath);
-			}
-		} else {
-			files.add(relativePath + DIR_SEPARATOR + filePath);
-		}
-		GitRepoUtils.addSpecificFiles(assetFolder, files);
+		// the git helper takes the path after the version folder
+		files.add("/" + Constants.VERSION_FOLDER + path.substring(repository.length()));
+		GitRepoUtils.addSpecificFiles(repository, files);
 
 		// commit it
-		GitRepoUtils.commitAddedFiles(assetFolder, comment, author, email);
-		if (AssetUtility.USER_SPACE_KEY.equalsIgnoreCase(space)) {
-			AuthProvider provider = user.getPrimaryLogin();
-			String projectId = user.getAssetProjectId(provider);
-			if (projectId != null && !(projectId.isEmpty())) {
-				ClusterUtil.pushUserAsset(projectId);
+		GitRepoUtils.commitAddedFiles(repository, comment, author, email);
+		if (userSpace) {
+			if (userProjectId != null && !userProjectId.isEmpty()) {
+				ClusterUtil.pushUserAsset(userProjectId);
 			}
 		} else {
-			// if space is null or it is in the insight, push using insight id to get engine
-			if (space == null || space.trim().isEmpty() || space.equals(AssetUtility.INSIGHT_SPACE_KEY)) {
-				IProject project = Utility.getProject(this.insight.getProjectId());
-				ClusterUtil.pushProjectFolder(project, assetFolder);
-			} else {
-				// this is a project asset. space is the projectId
-				IProject project = Utility.getProject(space);
-				ClusterUtil.pushProjectFolder(project, assetFolder);
-			}
+			ClusterUtil.pushProjectFolder(project, projectSpace ? repository : assetFolder);
 		}
 
 		return NounMetadata.getSuccessNounMessage("Success!");

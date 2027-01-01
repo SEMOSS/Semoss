@@ -49,7 +49,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 import prerna.om.Insight;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.AssetUtility;
 
+/**
+ * Tests the methods of {@link AbstractReactor} that find a file in the insight
+ * folder and name a new file to save in it.
+ */
 class AbstractReactorInsightFileUnitTests {
 
 	@TempDir
@@ -115,7 +120,8 @@ class AbstractReactorInsightFileUnitTests {
 		SemossPixelException refused = assertThrows(SemossPixelException.class, () -> reactor.getInsightFile(path));
 
 		// the same for every reason, and without the path of the folder on the server
-		assertEquals("No file exists in the insight folder at: " + shown, refused.getMessage());
+		assertEquals("No file exists in the insight folder at: " + shown + ". Paths are relative to the insight folder",
+				refused.getMessage());
 	}
 
 	@ParameterizedTest
@@ -261,5 +267,38 @@ class AbstractReactorInsightFileUnitTests {
 				"httpfile:///etc/hosts", "", null }) {
 			assertThrows(SemossPixelException.class, () -> AbstractReactor.requireScreenshotAddress(address), address);
 		}
+	}
+
+	@ParameterizedTest
+	@CsvSource(value = { "reports/q1.txt, reports/q1.txt", "/reports/q1.txt, reports/q1.txt", "new.txt, new.txt",
+			"NULL, ''", "/, ''" }, nullValues = "NULL")
+	void aSpaceIsTheInsightWhenNoneIsNamed(String path, String found) {
+		for (String space : new String[] { null, "", AssetUtility.INSIGHT_SPACE_KEY }) {
+			assertEquals(folder.resolve(found).toFile(), reactor.getSpaceFile(path, space, false));
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "../secret.txt", "/../secret.txt", "reports/../../secret.txt", "link.txt",
+			"linked/secret.txt", "broken.txt" })
+	void aFileOutsideTheSpaceIsRefused(String path) {
+		assertThrows(IllegalArgumentException.class, () -> reactor.getSpaceFile(path, null, false));
+	}
+
+	@Test
+	void aPlotIsReadFromTheInsightFolderAndDeleted() throws Exception {
+		// the bytes every png file starts with, since the type can be read from them
+		Files.write(folder.resolve("plot.png"), new byte[] { (byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' });
+
+		assertEquals("<img src='data:image/png;base64,iVBORw0KGgo='>", reactor.takePlotImage("plot.png"));
+		assertFalse(Files.exists(folder.resolve("plot.png")));
+	}
+
+	@Test
+	void aPlotThatIsALinkIsNotRead() throws Exception {
+		assertEquals("", reactor.takePlotImage("link.txt"));
+		assertEquals("secret", Files.readString(server.resolve("secret.txt")));
+
+		assertThrows(IllegalArgumentException.class, () -> reactor.takePlotImage("../secret.txt"));
 	}
 }

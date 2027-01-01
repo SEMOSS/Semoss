@@ -1455,7 +1455,7 @@ public class ExportToExcelReactor extends TableToXLSXReactor {
 
 		String prefixName = Utility.getRandomString(8);
 		String exportName = AbstractExportTxtReactor.getExportFileName(user, prefixName, "png");
-		String imageLocation = this.insight.getInsightFolder() + DIR_SEPARATOR + exportName;
+		String imageLocation = getExportFile(exportName).getPath();
 
 		if (driver == null) {
 			driver = this.insight.getChromeDriver().makeChromeDriver(baseUrl, imageUrl + sheetAppender + panelAppender,

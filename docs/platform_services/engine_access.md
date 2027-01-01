@@ -194,12 +194,24 @@ Guarded by [SandboxEngineAccessUnitTests](../../test/prerna/util/SandboxEngineAc
 | A project's loader names its project | `aProjectsLoaderNamesItsProject` |
 | An engine object a custom reactor creates or extends and calls itself reaches other engines with the user's permission or the app's, like the reactor's own calls | `anEngineObjectACustomReactorDrivesItselfActsAsItsProject` |
 
+Platform code that works on a project without calling one of its methods, such as reading a file in its folder, asks `EngineAccessGuard.requireProjectPermission` first, which follows the same rules. `UploadInputUtility.getFilePath` does: reading a file of a project needs `READ_ONLY` and writing it needs `EDIT`, held by the user signed in on the thread, by the app whose custom code calls the method, or by the agent whose run is going on. Guarded by [ProjectFilePermissionUnitTests](../../test/prerna/util/ProjectFilePermissionUnitTests.java):
+
+| Rule | Test |
+| --- | --- |
+| A user reads the files of a project they can view, and needs `EDIT` to write one. The user is the one signed in on the thread, or on a pooled thread with none the user of the insight the thread names | `aUserReadsAProjectTheyCanViewAndNeedsEditPermissionToWrite`, `theUserIsTheOneSignedInOnTheThreadAndNotTheOneOfTheInsight`, `aPooledThreadReadsForTheUserOfTheInsightItNames` |
+| An agent reads the files of a project that gives it `READ_ONLY`, and needs `EDIT` to write one | `anAgentReadsAProjectThatGivesItReadPermission`, `anAgentNeedsEditPermissionToWrite`, `anAgentTheProjectGivesNothingIsRefused` |
+| A custom reactor reads the files of a project that gives its app `READ_ONLY`, and needs `EDIT` to write one | `customCodeReadsAProjectThatGivesItsAppReadPermission`, `customCodeNeedsEditPermissionToWrite` |
+| A custom reactor reads and writes the files of its own project | `customCodeReadsAndWritesItsOwnProject` |
+| A custom reactor inside an agent's run does not use the permissions given to the agent, and with no signed in user it is refused | `customCodeInsideAnAgentsRunDoesNotUseTheAgentsPermission`, `customCodeWithNoSignedInUserIsRefused` |
+| A platform reactor that a custom reactor runs is checked as the user | `aPlatformReactorThatCustomCodeRunsIsCheckedAsTheUser` |
+| The Java worker, which has no security database, reads the projects the server gave it | `theJavaWorkerReadsAProjectTheServerGaveItWithoutASecurityDatabase` |
+
 The sandbox adds rules of its own, in [SandboxReplacedCallsUnitTests](../../test/prerna/util/SandboxReplacedCallsUnitTests.java) and [SandboxBlockedClassesUnitTests](../../test/prerna/util/SandboxBlockedClassesUnitTests.java):
 
 | Rule | Test |
 | --- | --- |
 | The query utility an RDBMS engine hands out (`getQueryUtil()`) builds SQL for a custom reactor, and its user name, password, connection properties and connection URL stay with the engine | `anEnginesCredentialsCannotBeReadOrChangedThroughItsQueryUtility` |
-| The classes that build the proxy and keep the call's state, `EngineProxyFactory`, `PipelineInvocationHandler`, `RunningEngineCall` and `AgentRunOperation`, cannot be used by a custom reactor | `platformStateAndInternalHelpersAreBlocked` |
+| The classes that build the proxy, check the call and keep its state, `EngineProxyFactory`, `PipelineInvocationHandler`, `EngineAccessGuard`, `RunningEngineCall` and `AgentRunOperation`, cannot be used by a custom reactor | `platformStateAndInternalHelpersAreBlocked` |
 | A custom reactor reads what the thread says about the request it serves and never changes it: the signed in user, the insight, session, route and job, the context project and the thread's whole map | `theSignedInUserCannotBeChanged`, `theRequestTheThreadServesCannotBeChanged` |
 | A custom reactor cannot use `InsightStore`, which holds every open insight of every user | `platformStateAndInternalHelpersAreBlocked` |
 
@@ -238,8 +250,8 @@ try (Connection connection = database.getConnection();
 
 | Level | What the app's custom reactors, the agent's runs, or the other engine's code, can do |
 | --- | --- |
-| `READ_ONLY` | Call the engine's read methods: run a query through the platform's query classes, ask a model or embed with it, list and download from a storage engine, search a vector database. On a project: read it, such as an agent loading a skill's files or an app opening another app's insights |
-| `EDIT` | Everything above, and write: get the connection and prepared statements, insert, update and delete, add to and delete from a storage engine, add and remove documents. On a project: also its runtime, such as compiling its reactors |
+| `READ_ONLY` | Call the engine's read methods: run a query through the platform's query classes, ask a model or embed with it, list and download from a storage engine, search a vector database. On a project: read it, such as an agent loading a skill's files, or an app reading another app's files or opening its insights |
+| `EDIT` | Everything above, and write: get the connection and prepared statements, insert, update and delete, add to and delete from a storage engine, add and remove documents. On a project: also write its files, and its runtime, such as compiling its reactors |
 
 A grantee is never an owner of an engine or a project, so their settings and secrets stay with their owners, and an engine or project is never given a permission on itself. A usage limit is only on a model's permission. The one engine whose work needs another engine's settings is a proxy vector database, which opens a copy of its target with them: Editor from the target lets it; see [an engine's settings stay with its owners](#an-engines-settings-stay-with-its-owners).
 

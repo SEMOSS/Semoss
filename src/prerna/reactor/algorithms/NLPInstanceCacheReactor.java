@@ -33,6 +33,9 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Vector;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import prerna.algorithm.api.SemossDataType;
 import prerna.ds.r.RSyntaxHelper;
 import prerna.engine.api.IDatabaseEngine;
@@ -52,15 +55,21 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
 
+/**
+ * Collects the distinct values of the text columns of a database and saves them
+ * in {@code unique-values-table.rds} in the AnalyticsRoutineScripts folder,
+ * where the natural language search looks values up. It takes one table with
+ * some of its columns, or every text column of the database when no columns are
+ * given. Columns that are in the file are skipped, unless
+ * {@code updateExistingValues} is true. For example:
+ *
+ * <pre>
+ * NLPInstanceCache(database=["databaseId"], table=["Title"], columns=["Title"], updateExistingValues=[false]);
+ * </pre>
+ */
 public class NLPInstanceCacheReactor extends AbstractRFrameReactor {
 
-	/**
-	 * Reads in the Databases and Creates an RDS file of all unique instances in the
-	 * AnalyticsRoutineScripts Folder
-	 */
-
-	// NLPInstanceCache(app=["2c8c41da-391a-4aa8-a170-9925211869c8"],table=[],columns=[],updateExistingValues=[false]);
-	// NLPInstanceCache(app=["2c8c41da-391a-4aa8-a170-9925211869c8"],table=["Title"],columns=["Title"],updateExistingValues=[false]);
+	private static final Logger classLogger = LogManager.getLogger(NLPInstanceCacheReactor.class);
 
 	private static final String UPDATE_EXISTING_VALUES = "updateExistingValues";
 	protected static final String CLASS_NAME = NLPInstanceCacheReactor.class.getName();
@@ -92,6 +101,21 @@ public class NLPInstanceCacheReactor extends AbstractRFrameReactor {
 			allValues = true;
 		}
 
+		// none of the columns the caller gave holds text
+		if (!allValues && columnsToUpdate.isEmpty()) {
+			return new NounMetadata(true, PixelDataType.BOOLEAN);
+		}
+
+		// a concept (or table) in RDBMS/R has no meaning - the data is in the
+		// properties (columns)
+		IDatabaseEngine database = Utility.getDatabase(databaseId);
+		boolean ignoreData = MetadataUtility.ignoreConceptData(database.getDatabaseType());
+		if (!allValues && !ignoreData && !columnsToUpdate.contains(table)) {
+			// in an RDF/Graph database the concept has values of its own, which are saved
+			// with its name as the column
+			columnsToUpdate.add(table);
+		}
+
 		// check for rds file
 		String baseFolder = Utility.getBaseFolder().replace("\\", "/");
 		String filePath = baseFolder + "/R/AnalyticsRoutineScripts/unique-values-table.rds";
@@ -108,7 +132,7 @@ public class NLPInstanceCacheReactor extends AbstractRFrameReactor {
 		// desired
 		if (rdsExists) {
 			// creates the rds table to rbind to later
-			this.rJavaTranslator.runR(rdsFrame + " <- readRDS(\"" + filePath + "\");");
+			this.rJavaTranslator.runR(rdsFrame + " <- readRDS(" + RSyntaxHelper.quote(filePath) + ");");
 
 			// if updating existing, then remove the current values
 			// otherwise, skip the duplicate columns to improve performance
@@ -121,10 +145,10 @@ public class NLPInstanceCacheReactor extends AbstractRFrameReactor {
 					String uniqueColsTables = rdsFrameTrim + " <- unique(" + rdsFrame
 							+ "[c(\"Table\", \"Column\", \"AppID\")])";
 					this.rJavaTranslator.runR(uniqueColsTables);
-					String existingColsScript = rdsFrameTrim + "[" + rdsFrameTrim + "$AppID == \"" + databaseId
-							+ "\",]$Column;";
-					String existingTablesScript = rdsFrameTrim + "[" + rdsFrameTrim + "$AppID == \"" + databaseId
-							+ "\",]$Table;";
+					String existingColsScript = rdsFrameTrim + "[" + rdsFrameTrim + "$AppID == "
+							+ RSyntaxHelper.quote(databaseId) + ",]$Column;";
+					String existingTablesScript = rdsFrameTrim + "[" + rdsFrameTrim + "$AppID == "
+							+ RSyntaxHelper.quote(databaseId) + ",]$Table;";
 					String[] existingCols = this.rJavaTranslator.getStringArray(existingColsScript);
 					String[] existingTables = this.rJavaTranslator.getStringArray(existingTablesScript);
 
@@ -140,8 +164,9 @@ public class NLPInstanceCacheReactor extends AbstractRFrameReactor {
 					// in this case, we know the table of the columns and columnsToUpdate is not
 					// null
 					// so just remove those columns that match by app id, table, and column
-					String existingColsScript = "unique(" + rdsFrame + "[" + rdsFrame + "$AppID == \"" + databaseId
-							+ "\" & " + rdsFrame + "$Table == \"" + table + "\" ,]$Column);";
+					String existingColsScript = "unique(" + rdsFrame + "[" + rdsFrame + "$AppID == "
+							+ RSyntaxHelper.quote(databaseId) + " & " + rdsFrame + "$Table == "
+							+ RSyntaxHelper.quote(table) + " ,]$Column);";
 					String[] existingCols = this.rJavaTranslator.getStringArray(existingColsScript);
 					columnsToUpdate.removeAll(Arrays.asList(existingCols));
 				}
@@ -149,8 +174,8 @@ public class NLPInstanceCacheReactor extends AbstractRFrameReactor {
 				String removeScript = "";
 				if (allValues) {
 					// in this case, we can just delete all values for this db
-					removeScript = rdsFrame + " <- " + rdsFrame + "[( " + "!( " + rdsFrame + "$AppID==\"" + databaseId
-							+ "\")),];";
+					removeScript = rdsFrame + " <- " + rdsFrame + "[( " + "!( " + rdsFrame + "$AppID=="
+							+ RSyntaxHelper.quote(databaseId) + ")),];";
 				} else {
 					// in this case, we need to delete based on cols and tables provided
 					// Assumption: The User used the UI and, therefore, only one table is possible
@@ -159,8 +184,9 @@ public class NLPInstanceCacheReactor extends AbstractRFrameReactor {
 					for (String col : columnsToUpdate) {
 						removeScript += amp;
 						amp = " & ";
-						removeScript += "!(" + rdsFrame + "$AppID==\"" + databaseId + "\" & " + rdsFrame + "$Column==\""
-								+ col + "\" & " + rdsFrame + "$Table==\"" + table + "\")";
+						removeScript += "!(" + rdsFrame + "$AppID==" + RSyntaxHelper.quote(databaseId) + " & "
+								+ rdsFrame + "$Column==" + RSyntaxHelper.quote(col) + " & " + rdsFrame + "$Table=="
+								+ RSyntaxHelper.quote(table) + ")";
 					}
 					removeScript += " ),];";
 				}
@@ -168,19 +194,15 @@ public class NLPInstanceCacheReactor extends AbstractRFrameReactor {
 			}
 		}
 
-		if ((columnsToUpdate == null || columnsToUpdate.isEmpty()) && !allValues) {
+		// every column the caller gave is in the file
+		if (!allValues && columnsToUpdate.isEmpty()) {
+			this.rJavaTranslator.executeEmptyR("rm( " + rdsFrame + " ); gc();");
 			return new NounMetadata(true, PixelDataType.BOOLEAN);
 		}
 
-		// store and change working directory
 		String retFrame = "retFrame_" + Utility.getRandomString(5);
-
-		StringBuilder setupBuilder = new StringBuilder();
-		setupBuilder.append("origDir <- getwd();");
-		setupBuilder.append("setwd(\"" + baseFolder.replace("\\", "/") + "/R/AnalyticsRoutineScripts/\");");
-		setupBuilder.append(retFrame
+		this.rJavaTranslator.runR(retFrame
 				+ " <- data.frame(AppID = character(), Table = character(), Column = character(), Value = character() , stringsAsFactors = FALSE);");
-		this.rJavaTranslator.runR(setupBuilder.toString());
 
 		String tempFrame = "tempFrame_" + Utility.getRandomString(5);
 		// create empty vectors that will populate the temp dfs
@@ -189,10 +211,8 @@ public class NLPInstanceCacheReactor extends AbstractRFrameReactor {
 		List<String> colVector = new ArrayList<String>();
 		List<String> valueVector = new ArrayList<String>();
 
-		// a concept (or table) in RDBMS/R has no meaning - the data is in the
-		// properties (columns)
-		IDatabaseEngine database = Utility.getDatabase(databaseId);
-		boolean ignoreData = MetadataUtility.ignoreConceptData(database.getDatabaseType());
+		int readColumns = 0;
+		int failedColumns = 0;
 
 		// loop through each column with in the app
 		if (allValues) {
@@ -221,7 +241,7 @@ public class NLPInstanceCacheReactor extends AbstractRFrameReactor {
 					continue;
 				}
 
-				// add the columns in batches of 20
+				// add the columns in batches, each written before its 20th column is read
 				counter++;
 				if (counter % 20 == 0) {
 					// add the info
@@ -232,10 +252,16 @@ public class NLPInstanceCacheReactor extends AbstractRFrameReactor {
 					tableVector.clear();
 					colVector.clear();
 					valueVector.clear();
-					counter = 0;
+					// this column is the first of the next batch
+					counter = 1;
 				}
 
-				processSingleColumn(database, colQs, databaseId, appIdVector, tableVector, colVector, valueVector);
+				if (processSingleColumn(database, colQs, databaseId, appIdVector, tableVector, colVector,
+						valueVector)) {
+					readColumns++;
+				} else {
+					failedColumns++;
+				}
 			}
 
 			// process anything left over
@@ -243,18 +269,15 @@ public class NLPInstanceCacheReactor extends AbstractRFrameReactor {
 				addTable(retFrame, tempFrame, appIdVector, tableVector, colVector, valueVector);
 			}
 		} else {
-			if (!ignoreData) {
-				// we have a RDF/Graph database where we need to index the concept itself
-
-				String colQs = table;
-				processSingleColumn(database, colQs, databaseId, appIdVector, tableVector, colVector, valueVector);
-			}
-
-			// loop through the passed in columns
 			for (String col : columnsToUpdate) {
-				// now add all the other columns
-				String colQs = table + "__" + col;
-				processSingleColumn(database, colQs, databaseId, appIdVector, tableVector, colVector, valueVector);
+				// the name of the table stands for the concept itself in an RDF/Graph database
+				String colQs = !ignoreData && col.equals(table) ? table : table + "__" + col;
+				if (processSingleColumn(database, colQs, databaseId, appIdVector, tableVector, colVector,
+						valueVector)) {
+					readColumns++;
+				} else {
+					failedColumns++;
+				}
 			}
 
 			// add table at the end since we only do 1 table when specifying columns
@@ -263,22 +286,29 @@ public class NLPInstanceCacheReactor extends AbstractRFrameReactor {
 
 		// create gc string
 		gc += retFrame + "," + tempFrame;
+		if (rdsExists) {
+			gc += " , " + rdsFrame;
+			if (allValues && !updateExistingValues) {
+				gc += " , " + rdsFrameTrim;
+			}
+		}
+
+		// the file stays as it is when no column could be read
+		if (failedColumns > 0 && readColumns == 0) {
+			this.rJavaTranslator.executeEmptyR("rm( " + gc + " ); gc();");
+			throw new IllegalArgumentException("Could not read the values of any column of database " + databaseId);
+		}
 
 		// now save it to an RDS Files
 		StringBuilder saveBuilder = new StringBuilder();
 		if (rdsExists) {
-			gc += " , " + rdsFrame + rdsFrameTrim;
 			saveBuilder.append(retFrame + " <- rbind(" + retFrame + "," + rdsFrame + ");");
 		}
-		saveBuilder.append("saveRDS(" + retFrame + ", file = \"unique-values-table.rds\");");
-
-		// reset wd and run
-		saveBuilder.append("setwd(origDir);");
+		saveBuilder.append("saveRDS(" + retFrame + ", file = " + RSyntaxHelper.quote(filePath) + ");");
 		this.rJavaTranslator.runR(saveBuilder.toString());
 
 		// garbage cleanup
-		this.rJavaTranslator.executeEmptyR("rm( " + gc + " , origDir ); gc();");
-		System.out.println("");
+		this.rJavaTranslator.executeEmptyR("rm( " + gc + " ); gc();");
 
 		// return true
 		NounMetadata noun = new NounMetadata(true, PixelDataType.BOOLEAN);
@@ -287,7 +317,23 @@ public class NLPInstanceCacheReactor extends AbstractRFrameReactor {
 		return noun;
 	}
 
-	private void processSingleColumn(IDatabaseEngine database, String colQs, String databaseId,
+	/**
+	 * Adds the distinct values of one column to the four lists, which are the
+	 * columns of the table that is written. Every list gets one entry per value. A
+	 * column without values adds nothing, and a column that cannot be read is
+	 * logged and adds nothing.
+	 *
+	 * @param database         the database of the column
+	 * @param colQs            the column, as {@code Table__Column} or only the name
+	 *                         of a table
+	 * @param databaseId       the id of the database
+	 * @param databaseIdVector gets the id of the database
+	 * @param tableVector      gets the table
+	 * @param colVector        gets the column
+	 * @param valueVector      gets the value, shortened when it is long
+	 * @return whether the column could be read
+	 */
+	private boolean processSingleColumn(IDatabaseEngine database, String colQs, String databaseId,
 			List<String> databaseIdVector, List<String> tableVector, List<String> colVector, List<String> valueVector) {
 		// init variables for the col
 		SelectQueryStruct qs = new SelectQueryStruct();
@@ -302,20 +348,24 @@ public class NLPInstanceCacheReactor extends AbstractRFrameReactor {
 		qs.setDistinct(true);
 
 		// get the data for the db
-		IRawSelectWrapper iterator = null;
-		try {
-			iterator = WrapperManager.getInstance().getRawWrapper(database, qs);
+		List<String> values = new ArrayList<>();
+		try (IRawSelectWrapper iterator = WrapperManager.getInstance().getRawWrapper(database, qs)) {
+			while (iterator.hasNext()) {
+				// a longer value is cut to its first 50 characters
+				String value = iterator.next().getValues()[0].toString();
+				if (value.length() > 50) {
+					value = value.substring(0, 50);
+				}
+				values.add(value.replace("\\", "/"));
+			}
 		} catch (Exception e) {
-			return;
-		}
-
-		// all values are null in this column so continue
-		if (!iterator.hasNext()) {
-			return;
+			classLogger.warn("Could not read the values of column {} in database {}", Utility.cleanLogString(colQs),
+					databaseId, e);
+			return false;
 		}
 
 		// for each value, create a row in our data table (i.e. add to the vector)
-		while (iterator.hasNext()) {
+		for (String value : values) {
 			databaseIdVector.add(databaseId);
 			if (colQs.contains("__")) {
 				String[] split = colQs.split("__");
@@ -325,35 +375,21 @@ public class NLPInstanceCacheReactor extends AbstractRFrameReactor {
 				tableVector.add(colQs);
 				colVector.add(colQs);
 			}
-
-			// only add the first 50 characters of a value
-			String value = iterator.next().getValues()[0].toString();
-			if (value.length() > 50) {
-				value = value.substring(0, 49);
-			}
-
-			// clean up some strings to work with R syntax
-			if (value.contains("\\")) {
-				value = value.replace("\\", "/");
-			}
-
-			if (value.contains("\"")) {
-				value = value.replace("\"", "\\\"");
-			}
-
 			valueVector.add(value);
 		}
+		return true;
 	}
 
 	/**
-	 * Process the table
-	 * 
-	 * @param rdsFrame
-	 * @param tempFrame
-	 * @param databaseIdVector
-	 * @param tableVector
-	 * @param colVector
-	 * @param valueVector
+	 * Adds the collected values to an R frame as rows, one for each entry of the
+	 * lists.
+	 *
+	 * @param rdsFrame         the R variable of the frame to add the rows to
+	 * @param tempFrame        the R variable to use for the new rows
+	 * @param databaseIdVector the id of the database of each value
+	 * @param tableVector      the table of each value
+	 * @param colVector        the column of each value
+	 * @param valueVector      the values
 	 */
 	private void addTable(String rdsFrame, String tempFrame, List<String> databaseIdVector, List<String> tableVector,
 			List<String> colVector, List<String> valueVector) {
@@ -379,17 +415,22 @@ public class NLPInstanceCacheReactor extends AbstractRFrameReactor {
 	}
 
 	/**
-	 * Get specific string columns in the table - make sure they are strings
-	 * 
-	 * @param databaseId
-	 * @param table
-	 * @return
+	 * Get the columns the caller asked for, leaving out the ones that do not hold
+	 * strings
+	 *
+	 * @param databaseId the id of the database
+	 * @param table      the table of the columns
+	 * @return the string columns, or null when the caller gave no columns
+	 * @throws IllegalArgumentException when columns are given without their table
 	 */
 	private List<String> getSpecificColumns(String databaseId, String table) {
 		// see if defined as individual key
 		GenRowStruct columnGrs = this.store.getGenRowStruct(this.keysToGet[2]);
 		if (columnGrs != null) {
 			if (columnGrs.size() > 0) {
+				if (table == null || table.isEmpty()) {
+					throw new IllegalArgumentException("Must provide the table of the columns");
+				}
 				List<Object> values = columnGrs.getAllValues();
 				List<String> strValues = new Vector<String>();
 				for (Object obj : values) {
@@ -412,8 +453,8 @@ public class NLPInstanceCacheReactor extends AbstractRFrameReactor {
 
 	/**
 	 * Determine if we should override existing values
-	 * 
-	 * @return
+	 *
+	 * @return the value of the input, or false when it was not given
 	 */
 	private boolean updateExistingValues() {
 		GenRowStruct grs = this.store.getGenRowStruct(this.keysToGet[3]);

@@ -50,6 +50,11 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
 
+/**
+ * Writes the recipe of a saved insight to a text file, one step per line, and
+ * returns the key to download it with. The user must be able to view the
+ * insight, and the file is deleted when the open insight closes.
+ */
 public class DownloadInsightRecipeReactor extends AbstractInsightReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(DownloadInsightRecipeReactor.class);
@@ -72,20 +77,18 @@ public class DownloadInsightRecipeReactor extends AbstractInsightReactor {
 		// pull the insight from the security db
 		Insight newInsight = SecurityInsightUtils.getInsight(projectId, rdbmsId);
 
-		// get a random file name
+		// the file is named with the insight and the time it is made
 		Date date = new Date();
 		SimpleDateFormat formatter = new SimpleDateFormat("yyyy_MM_dd_HH_mm_ss_SSSS");
 		formatter.setTimeZone(TimeZone.getTimeZone(Utility.getApplicationTimeZoneId()));
 		String modifiedDate = formatter.format(date);
-		String fileLocation = this.insight.getInsightFolder() + DIR_SEPARATOR
-				+ Utility.normalizePath("insight_recipe_" + rdbmsId + "_" + modifiedDate) + ".txt";
-		File recipeFile = new File(fileLocation);
-		recipeFile.getParentFile().mkdirs();
+		File recipeFile = getExportFile("insight_recipe_" + rdbmsId + "_" + modifiedDate + ".txt");
+		String fileLocation = recipeFile.getPath();
 		try {
 			recipeFile.createNewFile();
 		} catch (IOException e) {
 			classLogger.error("Failed to create the recipe file {}", fileLocation, e);
-			throw new IllegalArgumentException("Error occurred creating new file with message: " + e.getMessage());
+			throw new IllegalArgumentException("Error occurred creating the recipe file", e);
 		}
 
 		List<String> recipeSteps = newInsight.getPixelList().getPixelRecipe();
@@ -100,10 +103,14 @@ public class DownloadInsightRecipeReactor extends AbstractInsightReactor {
 			for (String step : recipeSteps) {
 				pw.println(step);
 			}
+			// a PrintWriter does not throw, it only remembers that a write failed
+			if (pw.checkError()) {
+				throw new IOException("Not every step was written");
+			}
 		} catch (Exception e) {
-			classLogger.error("Failed to write the recipe of insight {} to {}", rdbmsId, fileLocation, e);
-			throw new IllegalArgumentException(
-					"Error occurred writing the recipe to file with message: " + e.getMessage());
+			classLogger.error("Failed to write the recipe of insight {} to {}", Utility.cleanLogString(rdbmsId),
+					fileLocation, e);
+			throw new IllegalArgumentException("Error occurred writing the recipe to file", e);
 		}
 
 		// store the insight file
@@ -113,7 +120,7 @@ public class DownloadInsightRecipeReactor extends AbstractInsightReactor {
 
 		NounMetadata retNoun = new NounMetadata(downloadKey, PixelDataType.CONST_STRING,
 				PixelOperationType.FILE_DOWNLOAD);
-		retNoun.addAdditionalReturn(NounMetadata.getSuccessNounMessage("Successfully generated the csv file"));
+		retNoun.addAdditionalReturn(NounMetadata.getSuccessNounMessage("Successfully generated the recipe file"));
 		return retNoun;
 	}
 }

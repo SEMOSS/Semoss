@@ -44,6 +44,11 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
 import prerna.util.Utility;
 
+/**
+ * Finds the values of a saved lookup table that are closest to each of the
+ * given instances. Returns a map from each instance to its matches, where each
+ * match is a map from the column name to the value.
+ */
 public class LookupMatchReactor extends AbstractRFrameReactor {
 	private static final String CLASS_NAME = LookupMatchReactor.class.getName();
 	private Logger logger = null;
@@ -53,6 +58,7 @@ public class LookupMatchReactor extends AbstractRFrameReactor {
 	public LookupMatchReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FILE_NAME.getKey(), ReactorKeysEnum.SPACE.getKey(),
 				ReactorKeysEnum.INSTANCE_KEY.getKey(), COUNT };
+		this.keyRequired = new int[] { 1, 0, 1, 0 };
 	}
 
 	@Override
@@ -77,7 +83,10 @@ public class LookupMatchReactor extends AbstractRFrameReactor {
 		// perform the operations
 		String assetFolder = AssetUtility.getRootFolderPath(this.insight, space, true);
 		String fileName = Utility.normalizePath(this.keyValue.get(keysToGet[0]));
-		String filePath = assetFolder + "/" + fileName;
+		String catalogFile = Utility.fileInFolder(assetFolder, fileName + ".qs").getPath().replace("\\", "/");
+		// the other files of the lookup table are next to it, and their names start
+		// with this path
+		String catalogPath = catalogFile.substring(0, catalogFile.length() - ".qs".length());
 
 		// get the output frame
 		String rand = Utility.getRandomString(6);
@@ -97,32 +106,34 @@ public class LookupMatchReactor extends AbstractRFrameReactor {
 		script.append(RSyntaxHelper.setWorkingDirectory(assetFolder));
 		// load catalog
 		// TODO check if the file is qs
-		script.append(RSyntaxHelper.qread(catalog, filePath + ".qs"));
+		script.append(RSyntaxHelper.qread(catalog, catalogFile));
 		script.append(matchFrame + " <- fuzzy_lookup(catalog=" + catalog + ",");
-		script.append("catalog_fn=" + "\"" + fileName + "\"" + ", ");
+		script.append("catalog_fn=" + RSyntaxHelper.quote(catalogPath) + ", ");
 		script.append("request=" + RSyntaxHelper.createStringRColVec(instances) + ", ");
 		script.append("topMatches=" + count);
 		script.append(")");
 
-		logger.info("Finding matches for " + instances.toString() + "in the lookup table.");
+		logger.info("Finding matches for {} in the lookup table.", Utility.cleanLogString(instances.toString()));
 
-		// run it
-		this.rJavaTranslator.runR(script.toString());
-		this.addExecutedCode(script.toString());
-
-		// get the data
-		String[] matchCols = this.rJavaTranslator.getColumns(matchFrame);
+		String[] matchCols = new String[0];
 		List<Object[]> matchData = new ArrayList<Object[]>();
+		try {
+			// run it
+			this.rJavaTranslator.runR(script.toString());
+			this.addExecutedCode(script.toString());
 
-		Boolean matchFrameExists = this.rJavaTranslator.getBoolean("exists(\"" + matchFrame + "\")");
-		if (matchFrameExists) {
-			matchData = this.rJavaTranslator.getBulkDataRow(matchFrame, matchCols);
+			// get the data
+			Boolean matchFrameExists = this.rJavaTranslator.getBoolean("exists(\"" + matchFrame + "\")");
+			if (matchFrameExists) {
+				matchCols = this.rJavaTranslator.getColumns(matchFrame);
+				matchData = this.rJavaTranslator.getBulkDataRow(matchFrame, matchCols);
+			}
+		} finally {
+			// clean up r temp variables
+			// change the working directory to the original
+			this.rJavaTranslator.runR(
+					"rm(" + matchFrame + ", " + catalog + ");gc();" + RSyntaxHelper.setWorkingDirectory(currentWd));
 		}
-
-		// clean up r temp variables
-		// change the working directory to the original
-		this.rJavaTranslator
-				.runR("rm(" + matchFrame + ", " + catalog + ");gc();" + RSyntaxHelper.setWorkingDirectory(currentWd));
 
 		// convert to {instance:[{}]} (easier processing)
 		Map<String, List<Map<String, Object>>> returnData = new HashMap<String, List<Map<String, Object>>>();
@@ -158,6 +169,12 @@ public class LookupMatchReactor extends AbstractRFrameReactor {
 		return new NounMetadata(returnData, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 	}
 
+	/**
+	 * Reads how many matches to return for each instance.
+	 *
+	 * @return the number as text, or 5 when none is given
+	 * @throws IllegalArgumentException when the value is not a number
+	 */
 	private String getCount() {
 		GenRowStruct grs = this.store.getGenRowStruct(COUNT);
 		if (grs != null && !grs.isEmpty()) {
@@ -172,20 +189,25 @@ public class LookupMatchReactor extends AbstractRFrameReactor {
 		return "5";
 	}
 
+	/**
+	 * Reads the values to look up.
+	 *
+	 * @return the values as text, in the order given
+	 * @throws IllegalArgumentException when none are given, or one of them is null
+	 */
 	private List<String> getInstances() {
 		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.INSTANCE_KEY.getKey());
 
 		if (grs != null && !grs.isEmpty()) {
-			try {
-				List<String> values = new Vector<String>();
-				for (NounMetadata n : grs.vector) {
-					values.add(n.getValue().toString());
+			List<String> values = new Vector<String>();
+			for (NounMetadata n : grs.vector) {
+				if (n.getValue() == null) {
+					throw new IllegalArgumentException("Instances need to be defined");
 				}
-
-				return values;
-			} catch (ClassCastException e) {
-				throw new IllegalArgumentException("Instances need to be defined");
+				values.add(n.getValue().toString());
 			}
+
+			return values;
 		}
 
 		throw new IllegalArgumentException("Instances need to be defined");

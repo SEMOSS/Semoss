@@ -35,6 +35,7 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Hashtable;
@@ -82,14 +83,13 @@ import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.cluster.util.ClusterUtil;
 import prerna.security.InstallCertNow;
+import prerna.util.Constants;
 import prerna.util.Utility;
 
 /**
- * Static utility methods for working with local git repositories and their
- * GitHub remotes via JGit and the GitHub Java APIs. Provides helpers to check
- * remote repository existence, configure/list remotes, fetch/pull and push,
- * inspect commit history, read file content at a given commit, and stage and
- * commit changes.
+ * Works with local git repositories and their remotes through JGit. Provides
+ * helpers to configure/list remotes, clone, fetch/pull and push, inspect commit
+ * history, read file content at a given commit, and stage and commit changes.
  */
 public class GitRepoUtils {
 
@@ -127,7 +127,7 @@ public class GitRepoUtils {
 			config.setBoolean("core", null, "symlinks", false);
 			config.save();
 		} catch (IOException e) {
-			classLogger.error("Failed to add git remote: {}", e.getMessage(), e);
+			classLogger.error("Failed to add the git remote {} to {}", repoName, localRepository, e);
 			throw new IllegalArgumentException("Error with adding the remote repository");
 		}
 	}
@@ -252,9 +252,8 @@ public class GitRepoUtils {
 			}
 			fetch.call();
 
-			// reject a poisoned remote commit (one containing any symbolic link) BEFORE
-			// touching the local working tree, so a rejected sync is a no-op and the
-			// symlink object is never reset into HEAD nor propagated to the cluster
+			// a commit with a symbolic link is refused before the working tree is touched,
+			// so a refused sync leaves the local folder and the cluster as they were
 			ObjectId remoteCommit = thisRepo.resolve(remoteName + "/" + targetBranch);
 			if (remoteCommit == null) {
 				throw new IOException("Could not resolve " + remoteName + "/" + targetBranch + " after fetch");
@@ -308,10 +307,9 @@ public class GitRepoUtils {
 	 */
 	public static String cloneToDir(File targetDir, String remoteUrl, String branch, CredentialsProvider cp)
 			throws GitAPIException, IOException {
-		// clone without writing the working tree so we can reject symbolic links based
-		// on the commit tree before anything touches disk, and force
-		// core.symlinks=false
-		// so a symlink entry could never be materialized as a real link on checkout
+		// clone without writing the working tree, so the commit can be checked for
+		// symbolic links first. With core.symlinks=false a checkout writes such an
+		// entry as a plain file
 		try (Git cloned = Git.cloneRepository().setURI(remoteUrl).setDirectory(targetDir).setBranch(branch)
 				.setCloneAllBranches(false).setDepth(1).setNoCheckout(true).setCredentialsProvider(cp).call()) {
 			Repository repo = cloned.getRepository();
@@ -325,10 +323,10 @@ public class GitRepoUtils {
 				throw new IOException("Cloned repository has no HEAD commit");
 			}
 
-			// airtight: refuse to materialize a tree that contains any symbolic link
+			// only a tree without symbolic links is written to disk
 			assertNoSymlinks(repo, head, remoteUrl);
 
-			// now safe to write the (verified, symlink-free) working tree
+			// the tree was checked, so the working tree can be written
 			cloned.checkout().setName(head.getName()).setForced(true).call();
 
 			return head.getName();
@@ -337,11 +335,10 @@ public class GitRepoUtils {
 
 	/**
 	 * Walks the tree of {@code commitId} and throws if it contains any symbolic
-	 * link entry (git file mode {@code 120000}). A checked-out symlink can point
-	 * outside the repository (e.g. to {@code /etc/passwd} or a mounted secret), so
-	 * copying or serving the working tree could exfiltrate host files. The check
-	 * reads tree metadata only, so it runs before any working tree is written and a
-	 * rejection leaves the filesystem untouched.
+	 * link entry (git file mode {@code 120000}), so every file of a synced
+	 * repository is in the repository itself. The check reads tree metadata only,
+	 * so it runs before any working tree is written and a rejection leaves the
+	 * filesystem untouched.
 	 *
 	 * @param repo      the repository the commit lives in
 	 * @param commitId  the commit whose tree should be validated
@@ -413,7 +410,7 @@ public class GitRepoUtils {
 				returnList.add(remoteMap);
 			}
 		} catch (IOException e) {
-			classLogger.error("Failed to list configured git remotes: {}", e.getMessage(), e);
+			classLogger.error("Failed to list the git remotes of {}", localRepositoryDir, e);
 		}
 
 		return returnList;
@@ -441,25 +438,24 @@ public class GitRepoUtils {
 				}
 			}
 		} catch (IOException e) {
-			classLogger.error("Failed to read configured remote URL: {}", e.getMessage(), e);
+			classLogger.error("Failed to read the URL of the git remote {} of {}", Utility.cleanLogString(remoteName),
+					localRepositoryName, e);
 		}
 
 		return null;
 	}
 
 	/**
-	 * Finds a commit in the given repository whose object id contains the supplied
-	 * id fragment. Walks the full commit log (all refs) and returns the first
-	 * commit whose id string contains {@code id}, or {@code null} if none match.
+	 * Finds a commit in the given repository by its id or the start of its id.
+	 * Walks the full commit log (all refs) and returns the first commit whose id
+	 * starts with {@code id}, or {@code null} if none match.
 	 *
 	 * @param gitFolder path to the local git working directory
-	 * @param id        a full or partial commit id to search for within commit
-	 *                  object ids
+	 * @param id        the full commit id, or its first characters
 	 * @return the matching {@link RevCommit}, or {@code null} if no commit matches
 	 * @throws Exception if the repository cannot be opened or the log cannot be
 	 *                   read
 	 */
-	// find a particular commit in the folder
 	public static RevCommit findCommit(String gitFolder, String id) throws Exception {
 		RevCommit comm = null;
 		try (Git thisGit = Git.open(new File(gitFolder))) {
@@ -467,7 +463,7 @@ public class GitRepoUtils {
 			Iterator<RevCommit> commits = lg.call().iterator();
 			while (commits.hasNext()) {
 				comm = commits.next();
-				if ((comm.getId() + "").contains(id)) {
+				if (comm.getName().startsWith(id)) {
 					break;
 				}
 				comm = null;
@@ -486,7 +482,6 @@ public class GitRepoUtils {
 	 * @return {@code true} if the certificate was installed, {@code false} if the
 	 *         URL was malformed or the install failed
 	 */
-	// install the certificate
 	public static boolean addCertForDomain(String repoName) {
 		try {
 			URI uri = new URI(repoName);
@@ -496,10 +491,10 @@ public class GitRepoUtils {
 			InstallCertNow.please(domain, null, null);
 			return true;
 		} catch (URISyntaxException use) {
-			classLogger.error("Failed to install certificate for repository domain: {}", use.getMessage(), use);
+			classLogger.error("Failed to install certificate for repository domain", use);
 			return false;
 		} catch (Exception e) {
-			classLogger.error("Failed to install certificate for repository domain: {}", e.getMessage(), e);
+			classLogger.error("Failed to install certificate for repository domain", e);
 			return false;
 		}
 	}
@@ -548,11 +543,13 @@ public class GitRepoUtils {
 				builder.add(row);
 			}
 		} catch (NoHeadException nhe) {
-			classLogger.error("Failed to list commit history: {}", nhe.getMessage(), nhe);
+			classLogger.error("Failed to list the commits of {} in {}", Utility.cleanLogString(fileName), gitFolder,
+					nhe);
 		} catch (IOException ioe) {
-			classLogger.error("Failed to list commit history: {}", ioe.getMessage(), ioe);
+			classLogger.error("Failed to list the commits of {} in {}", Utility.cleanLogString(fileName), gitFolder,
+					ioe);
 		} catch (GitAPIException e) {
-			classLogger.error("Failed to list commit history: {}", e.getMessage(), e);
+			classLogger.error("Failed to list the commits of {} in {}", Utility.cleanLogString(fileName), gitFolder, e);
 		}
 
 		return builder;
@@ -561,11 +558,11 @@ public class GitRepoUtils {
 	/**
 	 * Returns the commit history of the repository as a list of maps with commit
 	 * metadata. Each map contains a formatted {@code date} (via
-	 * {@link GitAssetUtils#getDate(int)}), the author {@code user}, the full commit
-	 * {@code message}, and the first 6 characters of the commit {@code id}. When
-	 * {@code fileName} is non-null and non-empty the log is restricted to commits
-	 * touching that path. Returns whatever has been collected (logging) if the
-	 * repository or log cannot be read.
+	 * {@link GitAssetUtils#getDate(long)}), the author {@code user}, the full
+	 * commit {@code message}, and the first 6 characters of the commit {@code id}.
+	 * When {@code fileName} is non-null and non-empty the log is restricted to
+	 * commits touching that path. Returns whatever has been collected (logging) if
+	 * the repository or log cannot be read.
 	 *
 	 * @param gitFolder path to the local git working directory
 	 * @param fileName  optional repo-relative path to limit history to a single
@@ -588,18 +585,21 @@ public class GitRepoUtils {
 			while (commits.hasNext()) {
 				RevCommit comm = commits.next();
 				Map<String, Object> commitMap = new HashMap();
-				commitMap.put("date", GitAssetUtils.getDate(comm.getCommitTime()));
+				// git keeps the time in seconds
+				commitMap.put("date", GitAssetUtils.getDate(comm.getCommitTime() * 1_000L));
 				commitMap.put("user", comm.getAuthorIdent().getName());
 				commitMap.put("message", comm.getFullMessage());
 				commitMap.put("id", comm.toObjectId().toString().replace("commit ", "").substring(0, 6));
 				commitList.add(commitMap);
 			}
 		} catch (NoHeadException nhe) {
-			classLogger.error("Failed to read commit details: {}", nhe.getMessage(), nhe);
+			classLogger.error("Failed to read the commits of {} in {}", Utility.cleanLogString(fileName), gitFolder,
+					nhe);
 		} catch (IOException ioe) {
-			classLogger.error("Failed to read commit details: {}", ioe.getMessage(), ioe);
+			classLogger.error("Failed to read the commits of {} in {}", Utility.cleanLogString(fileName), gitFolder,
+					ioe);
 		} catch (GitAPIException e) {
-			classLogger.error("Failed to read commit details: {}", e.getMessage(), e);
+			classLogger.error("Failed to read the commits of {} in {}", Utility.cleanLogString(fileName), gitFolder, e);
 		}
 
 		return commitList;
@@ -608,26 +608,23 @@ public class GitRepoUtils {
 	/**
 	 * Reads the text content of a file from the repository, either from the working
 	 * tree or from a specific commit. When {@code commId} is {@code null} the
-	 * current file is read from disk under {@code gitFolder} (falling back to the
-	 * legacy {@code version/assets/} location if the direct path is missing). When
+	 * current file is read from disk under {@code gitFolder}, or under its
+	 * {@code version/assets/} folder when the direct path is missing. When
 	 * {@code commId} is provided the matching commit is resolved via
 	 * {@link #findCommit(String, String)} and the blob is read from that commit's
 	 * tree. All opened resources (readers, repository, object reader) are closed in
-	 * a finally block. Returns {@code null} if the file does not exist or reading
-	 * fails (errors are logged).
+	 * a finally block. Returns {@code null} if the current file does not exist or
+	 * reading fails (errors are logged).
 	 *
-	 * @param commId    full or partial commit id to read the file from;
-	 *                  {@code null} reads the current working-tree copy
+	 * @param commId    the commit id to read the file from, or its first
+	 *                  characters; {@code null} reads the current working-tree copy
 	 * @param fileName  repo-relative path of the file to read
 	 * @param gitFolder path to the local git working directory
 	 * @return the file content as a string, or {@code null} if unavailable
+	 * @throws IllegalArgumentException if there is no such commit, the commit does
+	 *                                  not have the file, or the path leads out of
+	 *                                  the folder
 	 */
-	// gets a particular file
-	// showing file content for a particular ID
-	// this will be utilized where the user goes
-	// ok what did the user abcd check in for this file without the needing to
-	// revert / reset
-	// frankly we should have a way for the user to go back and forth
 	public static String getFile(String commId, String fileName, String gitFolder) {
 		String output = null;
 		FileReader fis = null;
@@ -636,14 +633,13 @@ public class GitRepoUtils {
 		ObjectReader objectReader = null;
 		try {
 
-			RevCommit comm = null;
 			if (commId == null) {
 				// there is a good possibility the user has not saved this !?
-				File file = new File(gitFolder + "/" + fileName);
+				File file = Utility.fileInFolder(gitFolder, fileName);
 
 				if (!file.exists()) {
-					// this could be an old insight try with the /version/assets
-					file = new File(gitFolder + "/version/assets/" + fileName);
+					// an insight can keep its files in version/assets
+					file = Utility.fileInFolder(gitFolder + "/version/assets", fileName);
 				}
 
 				if (file.exists()) {
@@ -660,41 +656,49 @@ public class GitRepoUtils {
 			} else {
 				thisGit = Git.open(new File(gitFolder));
 
-				comm = findCommit(gitFolder, commId);
-
-				TreeWalk treeWalk = TreeWalk.forPath(thisGit.getRepository(), fileName, comm.getTree());
-				ObjectId blobId = treeWalk.getObjectId(0);
+				ObjectId blobId = findFileInCommit(thisGit, commId, fileName, gitFolder);
 
 				objectReader = thisGit.getRepository().newObjectReader();
 				ObjectLoader objectLoader = objectReader.open(blobId);
 				byte[] bytes = objectLoader.getBytes();
 				output = new String(bytes);
 			}
+		} catch (IllegalArgumentException iae) {
+			// says what is wrong with the version or the path
+			throw iae;
 		} catch (MissingObjectException moe) {
-			classLogger.error("Failed to read file content from commit: {}", moe.getMessage(), moe);
+			classLogger.error("Failed to read the file {} in {} at commit {}", Utility.cleanLogString(fileName),
+					gitFolder, Utility.cleanLogString(commId), moe);
 		} catch (IncorrectObjectTypeException iote) {
-			classLogger.error("Failed to read file content from commit: {}", iote.getMessage(), iote);
+			classLogger.error("Failed to read the file {} in {} at commit {}", Utility.cleanLogString(fileName),
+					gitFolder, Utility.cleanLogString(commId), iote);
 		} catch (CorruptObjectException coe) {
-			classLogger.error("Failed to read file content from commit: {}", coe.getMessage(), coe);
+			classLogger.error("Failed to read the file {} in {} at commit {}", Utility.cleanLogString(fileName),
+					gitFolder, Utility.cleanLogString(commId), coe);
 		} catch (LargeObjectException loe) {
-			classLogger.error("Failed to read file content from commit: {}", loe.getMessage(), loe);
+			classLogger.error("Failed to read the file {} in {} at commit {}", Utility.cleanLogString(fileName),
+					gitFolder, Utility.cleanLogString(commId), loe);
 		} catch (IOException ioe) {
-			classLogger.error("Failed to read file content from commit: {}", ioe.getMessage(), ioe);
+			classLogger.error("Failed to read the file {} in {} at commit {}", Utility.cleanLogString(fileName),
+					gitFolder, Utility.cleanLogString(commId), ioe);
 		} catch (Exception e) {
-			classLogger.error("Failed to read file content from commit: {}", e.getMessage(), e);
+			classLogger.error("Failed to read the file {} in {} at commit {}", Utility.cleanLogString(fileName),
+					gitFolder, Utility.cleanLogString(commId), e);
 		} finally {
 			if (fis != null) {
 				try {
 					fis.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to read file content from commit: {}", e.getMessage(), e);
+					classLogger.error("Failed to close the file {} in {}", Utility.cleanLogString(fileName), gitFolder,
+							e);
 				}
 			}
 			if (br != null) {
 				try {
 					br.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to read file content from commit: {}", e.getMessage(), e);
+					classLogger.error("Failed to close the file {} in {}", Utility.cleanLogString(fileName), gitFolder,
+							e);
 				}
 			}
 			if (thisGit != null) {
@@ -710,63 +714,92 @@ public class GitRepoUtils {
 	}
 
 	/**
+	 * Finds a file the way it was in a commit.
+	 *
+	 * @param thisGit   the open repository
+	 * @param commId    the commit id, or its first characters
+	 * @param fileName  repo-relative path of the file
+	 * @param gitFolder path to the local git working directory
+	 * @return the id of the content of the file
+	 * @throws IllegalArgumentException if there is no such commit, or the commit
+	 *                                  does not have the file
+	 * @throws Exception                if the repository cannot be read
+	 */
+	private static ObjectId findFileInCommit(Git thisGit, String commId, String fileName, String gitFolder)
+			throws Exception {
+		RevCommit comm = findCommit(gitFolder, commId);
+		if (comm == null) {
+			throw new IllegalArgumentException("There is no version " + commId);
+		}
+		try (TreeWalk treeWalk = TreeWalk.forPath(thisGit.getRepository(), fileName, comm.getTree())) {
+			if (treeWalk == null) {
+				throw new IllegalArgumentException("Version " + commId + " does not have the file " + fileName);
+			}
+			return treeWalk.getObjectId(0);
+		}
+	}
+
+	/**
 	 * Reads the raw bytes of a file from the repository, either from the working
 	 * tree or from a specific commit. When {@code commId} is {@code null} the
 	 * current file is read from disk under {@code gitFolder}. When {@code commId}
 	 * is provided the matching commit is resolved via
 	 * {@link #findCommit(String, String)} and the blob is read from that commit's
 	 * tree. The repository and object reader are closed in a finally block. Returns
-	 * {@code null} if the file does not exist or reading fails (errors are logged).
+	 * {@code null} if the current file does not exist or reading fails (errors are
+	 * logged).
 	 *
-	 * @param commId    full or partial commit id to read the file from;
-	 *                  {@code null} reads the current working-tree copy
+	 * @param commId    the commit id to read the file from, or its first
+	 *                  characters; {@code null} reads the current working-tree copy
 	 * @param fileName  repo-relative path of the file to read
 	 * @param gitFolder path to the local git working directory
 	 * @return the file content as a byte array, or {@code null} if unavailable
+	 * @throws IllegalArgumentException if there is no such commit, the commit does
+	 *                                  not have the file, or the path leads out of
+	 *                                  the folder
 	 */
-	// gets a particular file
-	// showing file content for a particular ID
-	// this will be utilized where the user goes
-	// ok what did the user abcd check in for this file without the needing to
-	// revert / reset
-	// frankly we should have a way for the user to go back and forth
 	public static byte[] getBinary(String commId, String fileName, String gitFolder) {
 		byte[] bytes = null;
 		Git thisGit = null;
 		ObjectReader objectReader = null;
 		try {
 
-			RevCommit comm = null;
 			if (commId == null) {
 				// there is a good possibility the user has not saved this !?
-				File file = new File(gitFolder + "/" + fileName);
+				File file = Utility.fileInFolder(gitFolder, fileName);
 				if (file.exists()) {
 					bytes = FileUtils.readFileToByteArray(file);
 				}
 			} else {
 				thisGit = Git.open(new File(gitFolder));
 
-				comm = findCommit(gitFolder, commId);
-
-				TreeWalk treeWalk = TreeWalk.forPath(thisGit.getRepository(), fileName, comm.getTree());
-				ObjectId blobId = treeWalk.getObjectId(0);
+				ObjectId blobId = findFileInCommit(thisGit, commId, fileName, gitFolder);
 
 				objectReader = thisGit.getRepository().newObjectReader();
 				ObjectLoader objectLoader = objectReader.open(blobId);
 				bytes = objectLoader.getBytes();
 			}
+		} catch (IllegalArgumentException iae) {
+			// says what is wrong with the version or the path
+			throw iae;
 		} catch (MissingObjectException moe) {
-			classLogger.error("Failed to read binary file content from commit: {}", moe.getMessage(), moe);
+			classLogger.error("Failed to read the binary file {} in {} at commit {}", Utility.cleanLogString(fileName),
+					gitFolder, Utility.cleanLogString(commId), moe);
 		} catch (IncorrectObjectTypeException iote) {
-			classLogger.error("Failed to read binary file content from commit: {}", iote.getMessage(), iote);
+			classLogger.error("Failed to read the binary file {} in {} at commit {}", Utility.cleanLogString(fileName),
+					gitFolder, Utility.cleanLogString(commId), iote);
 		} catch (CorruptObjectException coe) {
-			classLogger.error("Failed to read binary file content from commit: {}", coe.getMessage(), coe);
+			classLogger.error("Failed to read the binary file {} in {} at commit {}", Utility.cleanLogString(fileName),
+					gitFolder, Utility.cleanLogString(commId), coe);
 		} catch (LargeObjectException loe) {
-			classLogger.error("Failed to read binary file content from commit: {}", loe.getMessage(), loe);
+			classLogger.error("Failed to read the binary file {} in {} at commit {}", Utility.cleanLogString(fileName),
+					gitFolder, Utility.cleanLogString(commId), loe);
 		} catch (IOException ioe) {
-			classLogger.error("Failed to read binary file content from commit: {}", ioe.getMessage(), ioe);
+			classLogger.error("Failed to read the binary file {} in {} at commit {}", Utility.cleanLogString(fileName),
+					gitFolder, Utility.cleanLogString(commId), ioe);
 		} catch (Exception e) {
-			classLogger.error("Failed to read binary file content from commit: {}", e.getMessage(), e);
+			classLogger.error("Failed to read the binary file {} in {} at commit {}", Utility.cleanLogString(fileName),
+					gitFolder, Utility.cleanLogString(commId), e);
 		} finally {
 			if (thisGit != null) {
 				thisGit.close();
@@ -796,134 +829,118 @@ public class GitRepoUtils {
 	 *                                  cannot be staged
 	 */
 	public static void addAllFiles(String gitFolder, boolean ignoreTheIgnoreFiles) {
-		Git thisGit = null;
-		Status status = null;
-		try {
-			thisGit = Git.open(new File(gitFolder));
-			status = thisGit.status().call();
+		try (Git thisGit = Git.open(new File(gitFolder))) {
+			Status status = thisGit.status().call();
+
+			AddCommand ac = thisGit.add();
+			boolean added = false;
+
+			// get new files
+			Iterator<String> upFiles = status.getUntracked().iterator();
+			while (upFiles.hasNext()) {
+				String daFile = upFiles.next();
+				if (ignoreTheIgnoreFiles || !GitUtils.isIgnore(daFile)) {
+					added = true;
+					ac.addFilepattern(daFile);
+				}
+			}
+
+			// get the modified files
+			Iterator<String> modFiles = status.getModified().iterator();
+			while (modFiles.hasNext()) {
+				String daFile = modFiles.next();
+				if (ignoreTheIgnoreFiles || !GitUtils.isIgnore(daFile)) {
+					added = true;
+					ac.addFilepattern(daFile);
+				}
+			}
+
+			if (added) {
+				try {
+					ac.call();
+				} catch (GitAPIException e) {
+					classLogger.error("Failed to stage the changed files in {}", gitFolder, e);
+					throw new IllegalArgumentException("Unable to add files to the Git repository", e);
+				}
+			}
 		} catch (IOException | NoWorkTreeException | GitAPIException e) {
-			classLogger.error("Failed to stage files in git repository: {}", e.getMessage(), e);
-			throw new IllegalArgumentException("Unable to connect to Git directory at " + gitFolder);
+			classLogger.error("Failed to read the git status of {}", gitFolder, e);
+			throw new IllegalArgumentException("Unable to connect to the Git repository", e);
 		}
-
-		AddCommand ac = thisGit.add();
-		boolean added = false;
-
-		// get new files
-		Iterator<String> upFiles = status.getUntracked().iterator();
-		while (upFiles.hasNext()) {
-			String daFile = upFiles.next();
-			if (ignoreTheIgnoreFiles || !GitUtils.isIgnore(daFile)) {
-				added = true;
-				ac.addFilepattern(daFile);
-			}
-		}
-
-		// get the modified files
-		Iterator<String> modFiles = status.getModified().iterator();
-		while (modFiles.hasNext()) {
-			String daFile = modFiles.next();
-			if (ignoreTheIgnoreFiles || !GitUtils.isIgnore(daFile)) {
-				added = true;
-				ac.addFilepattern(daFile);
-			}
-		}
-
-		if (added) {
-			try {
-				ac.call();
-			} catch (GitAPIException e) {
-				classLogger.error("Failed to stage files in git repository: {}", e.getMessage(), e);
-				throw new IllegalArgumentException("Unable to add files to Git directory at " + gitFolder);
-			}
-		}
-
-		thisGit.close();
 	}
 
 	/**
-	 * Stages a specific set of files in the given repository. Each pattern is
-	 * trimmed to the portion after a {@code version} segment (when present) and
-	 * then normalized via {@link #normalizeGitFilePattern(String)} before being
-	 * added. No-op when {@code files} is {@code null} or empty. Opens the
-	 * repository and closes it before returning; add failures are logged rather
-	 * than thrown.
+	 * Stages a specific set of files in the given repository. No-op when
+	 * {@code files} is {@code null} or empty. Opens the repository and closes it
+	 * before returning; add failures are logged rather than thrown.
 	 *
 	 * @param localRepository path to the local git working directory
-	 * @param files           list of file paths/patterns to stage
+	 * @param files           the files or folders to stage, each as a full path or
+	 *                        as a path relative to the repository, which may start
+	 *                        with the {@code version} folder
 	 * @throws IllegalArgumentException if the repository cannot be opened
 	 */
 	public static void addSpecificFiles(String localRepository, List<String> files) {
 		if (files == null || files.isEmpty()) {
 			return;
 		}
-		Git thisGit = null;
-		try {
-			thisGit = Git.open(new File(Utility.normalizePath(localRepository)));
+		try (Git thisGit = Git.open(new File(Utility.normalizePath(localRepository)))) {
+			AddCommand ac = thisGit.add();
+			List<String> normalizedPatterns = new ArrayList<>();
+			for (String file : files) {
+				String daFile = pathInRepository(localRepository, file);
+				ac.addFilepattern(daFile);
+				normalizedPatterns.add(daFile);
+			}
+			classLogger.debug("Git add file patterns {} in repo {}",
+					Utility.cleanLogString(normalizedPatterns.toString()), localRepository);
+			try {
+				ac.call();
+			} catch (GitAPIException e) {
+				classLogger.error("Failed to stage files {} in repo {}",
+						Utility.cleanLogString(normalizedPatterns.toString()), localRepository, e);
+			}
 		} catch (IOException e) {
 			classLogger.error("Unable to connect to Git directory at {}", localRepository, e);
-			throw new IllegalArgumentException("Unable to connect to Git directory at " + localRepository);
+			throw new IllegalArgumentException("Unable to connect to the Git repository", e);
 		}
-		AddCommand ac = thisGit.add();
-		List<String> normalizedPatterns = new ArrayList<>();
-		for (String daFile : files) {
-			if (daFile.contains("version")) {
-				daFile = daFile.substring(daFile.indexOf("version") + 8);
-			}
-			daFile = normalizeGitFilePattern(daFile);
-			ac.addFilepattern(daFile);
-			normalizedPatterns.add(daFile);
-		}
-		classLogger.debug("Git add file patterns {} in repo {}", normalizedPatterns, localRepository);
-		try {
-			ac.call();
-		} catch (GitAPIException e) {
-			classLogger.error("Failed to stage files {} in repo {}", normalizedPatterns, localRepository, e);
-		}
-		thisGit.close();
 	}
 
 	/**
-	 * Stages a specific set of files in the given repository. Each file's absolute
-	 * path is trimmed to the portion after a {@code version} segment (when present)
-	 * and then normalized via {@link #normalizeGitFilePattern(String)} before being
-	 * added. No-op when {@code files} is {@code null} or empty. Opens the
-	 * repository and closes it before returning; add failures are logged rather
-	 * than thrown.
+	 * Stages a specific set of files in the given repository. No-op when
+	 * {@code files} is {@code null} or empty. Opens the repository and closes it
+	 * before returning; add failures are logged rather than thrown.
 	 *
 	 * @param localRepository path to the local git working directory
-	 * @param files           array of files to stage
+	 * @param files           the files or folders to stage, each with a full path
+	 *                        or a path relative to the repository, which may start
+	 *                        with the {@code version} folder
 	 * @throws IllegalArgumentException if the repository cannot be opened
 	 */
 	public static void addSpecificFiles(String localRepository, File[] files) {
 		if (files == null || files.length == 0) {
 			return;
 		}
-		Git thisGit = null;
-		try {
-			thisGit = Git.open(new File(localRepository));
+		try (Git thisGit = Git.open(new File(localRepository))) {
+			AddCommand ac = thisGit.add();
+			List<String> normalizedPatterns = new ArrayList<>();
+			for (File f : files) {
+				String daFile = pathInRepository(localRepository, f.getPath());
+				ac.addFilepattern(daFile);
+				normalizedPatterns.add(daFile);
+			}
+			classLogger.debug("Git add file patterns {} in repo {}",
+					Utility.cleanLogString(normalizedPatterns.toString()), localRepository);
+			try {
+				ac.call();
+			} catch (GitAPIException e) {
+				classLogger.error("Failed to stage files {} in repo {}",
+						Utility.cleanLogString(normalizedPatterns.toString()), localRepository, e);
+			}
 		} catch (IOException e) {
 			classLogger.error("Unable to connect to Git directory at {}", localRepository, e);
-			throw new IllegalArgumentException("Unable to connect to Git directory at " + localRepository);
+			throw new IllegalArgumentException("Unable to connect to the Git repository", e);
 		}
-		AddCommand ac = thisGit.add();
-		List<String> normalizedPatterns = new ArrayList<>();
-		for (File f : files) {
-			String daFile = f.getAbsolutePath();
-			if (daFile.contains("version")) {
-				daFile = daFile.substring(daFile.indexOf("version") + 8);
-			}
-			daFile = normalizeGitFilePattern(daFile);
-			ac.addFilepattern(daFile);
-			normalizedPatterns.add(daFile);
-		}
-		classLogger.debug("Git add file patterns {} in repo {}", normalizedPatterns, localRepository);
-		try {
-			ac.call();
-		} catch (GitAPIException e) {
-			classLogger.error("Failed to stage files {} in repo {}", normalizedPatterns, localRepository, e);
-		}
-		thisGit.close();
 	}
 
 	/**
@@ -1010,13 +1027,13 @@ public class GitRepoUtils {
 
 				CommitCommand cc = thisGit.commit();
 				cc.setMessage(message).setAuthor(author, email).call();
-				classLogger.debug("Committed to {} with message '{}'", gitFolder, message);
+				classLogger.debug("Committed to {} with message '{}'", gitFolder, Utility.cleanLogString(message));
 			} catch (GitAPIException e) {
 				classLogger.error("Failed to commit in {}", gitFolder, e);
 			}
 		} catch (IOException e) {
 			classLogger.error("Unable to connect to Git directory at {}", gitFolder, e);
-			throw new IllegalArgumentException("Unable to connect to Git directory at " + gitFolder);
+			throw new IllegalArgumentException("Unable to connect to the Git repository", e);
 		}
 
 	}
@@ -1155,16 +1172,17 @@ public class GitRepoUtils {
 			}
 
 			thisGit.commit().setMessage(message).setAuthor(author, email).call();
-			classLogger.debug("Committed all changes to {} with message '{}'", gitFolder, message);
+			classLogger.debug("Committed all changes to {} with message '{}'", gitFolder,
+					Utility.cleanLogString(message));
 		} catch (IOException | GitAPIException e) {
 			classLogger.error("Failed to add+commit all changes in {}", gitFolder, e);
-			throw new IllegalArgumentException("Unable to add+commit all changes in Git directory at " + gitFolder);
+			throw new IllegalArgumentException("Unable to add+commit all changes in the Git repository", e);
 		}
 	}
 
 	/**
-	 * Initializes a new git repository in the given folder. First writes a default
-	 * {@code .gitignore} via {@link #addGitIgnore(String)}, then runs
+	 * Initializes a new git repository in the given folder. First makes sure the
+	 * folder has a {@code .gitignore} via {@link #addGitIgnore(String)}, then runs
 	 * {@code git init} on the folder and immediately opens and closes it to
 	 * finalize creation. When running in cluster mode the folder is validated via
 	 * {@link ClusterUtil#validateFolder(String)}. Failures are logged rather than
@@ -1181,19 +1199,20 @@ public class GitRepoUtils {
 				ClusterUtil.validateFolder(folder);
 			}
 		} catch (IllegalStateException ise) {
-			classLogger.error("Failed to initialize git repository: {}", ise.getMessage(), ise);
+			classLogger.error("Failed to initialize the git repository {}", folder, ise);
 		} catch (GitAPIException gae) {
-			classLogger.error("Failed to initialize git repository: {}", gae.getMessage(), gae);
+			classLogger.error("Failed to initialize the git repository {}", folder, gae);
 		} catch (IOException e) {
-			classLogger.error("Failed to initialize git repository: {}", e.getMessage(), e);
+			classLogger.error("Failed to initialize the git repository {}", folder, e);
 		}
 	}
 
 	/**
 	 * Creates a {@code .gitignore} file in the given folder pre-populated with a
 	 * standard set of ignore patterns (OS metadata, log/cache/temp/pid files,
-	 * compiled python, npm/yarn debug logs, and {@code node_modules}). Failures are
-	 * logged rather than thrown.
+	 * compiled python, npm/yarn debug logs, and {@code node_modules}). A folder
+	 * that has a {@code .gitignore} keeps it as it is. Failures are logged rather
+	 * than thrown.
 	 *
 	 * @param folder path to the directory in which to create the {@code .gitignore}
 	 */
@@ -1216,6 +1235,9 @@ public class GitRepoUtils {
 		// @formatter:on
 
 		File f = new File(folder, ".gitignore");
+		if (f.exists()) {
+			return;
+		}
 		try (FileWriter fw = new FileWriter(f); BufferedWriter bw = new BufferedWriter(fw);) {
 			f.createNewFile();
 			for (String ignore : ignoreList) {
@@ -1223,8 +1245,30 @@ public class GitRepoUtils {
 				bw.newLine();
 			}
 		} catch (Exception ex) {
-			classLogger.error("Failed to create gitignore file: {}", ex.getMessage(), ex);
+			classLogger.error("Failed to create the .gitignore file in {}", folder, ex);
 		}
+	}
+
+	/**
+	 * Gives the path of a file the way git names it, which is relative to the
+	 * repository and with forward slashes.
+	 *
+	 * @param localRepository path to the local git working directory
+	 * @param file            a full path below the repository, or a path relative
+	 *                        to the repository that may start with the
+	 *                        {@code version} folder
+	 * @return the path relative to the repository
+	 */
+	static String pathInRepository(String localRepository, String file) {
+		Path repository = Path.of(localRepository).toAbsolutePath().normalize();
+		Path fullPath = Path.of(file).toAbsolutePath().normalize();
+		if (fullPath.startsWith(repository)) {
+			return normalizeGitFilePattern(repository.relativize(fullPath).toString());
+		}
+		// the version folder is the repository itself
+		String path = normalizeGitFilePattern(file);
+		String versionFolder = Constants.VERSION_FOLDER + "/";
+		return path.startsWith(versionFolder) ? path.substring(versionFolder.length()) : path;
 	}
 
 	/**

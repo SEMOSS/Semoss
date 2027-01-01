@@ -43,23 +43,24 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.om.ClientProcessWrapper;
+import prerna.util.CmdExecUtil;
 
 /**
  * Runs shell commands <b>inside</b> the user's OpenShell sandbox.
  *
  * <p>
  * Why this exists: {@code CmdExecUtil} executes commands with Apache
- * {@code commons-exec} on Tomcat's own machine, inside a chroot. That is correct
- * for the legacy jail and wrong for a sandbox — measured 2026-10-22, a
- * {@code Command("hostname")} pixel returned the host's identity while
- * {@code Py()} returned the sandbox's. The terminal was simply not part of the
- * migration.
+ * {@code commons-exec} on Tomcat's own machine, inside a chroot. That is
+ * correct for the chroot jail and wrong for a sandbox, where a
+ * {@code Command("hostname")} pixel has to return the same machine as
+ * {@code Py()} does.
  *
  * <p>
- * The command is run with {@code openshell sandbox exec}, which starts a process
- * inside the sandbox. That is deliberately <b>not</b> the worker socket: a shell
- * command must not queue behind a running python block on the same connection,
- * and shell output does not require the python worker to be healthy.
+ * The command is run with {@code openshell sandbox exec}, which starts a
+ * process inside the sandbox. That is deliberately <b>not</b> the worker
+ * socket: a shell command must not queue behind a running python block on the
+ * same connection, and shell output does not require the python worker to be
+ * healthy.
  *
  * <p>
  * The sandbox is started on demand if it is not running yet, so a terminal
@@ -70,6 +71,7 @@ public final class OpenShellShellRunner {
 
 	private static final Logger classLogger = LogManager.getLogger(OpenShellShellRunner.class);
 
+	/** How long one command may run before it is stopped. */
 	private static final int DEFAULT_TIMEOUT_SECONDS = 60;
 	/** Most output returned to the terminal for one command. */
 	private static final int MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
@@ -78,14 +80,27 @@ public final class OpenShellShellRunner {
 		// static utility
 	}
 
-	/** Outcome of one shell command. */
+	/**
+	 * What the terminal shows after one command, the directory it is then in, and
+	 * whether the command succeeded.
+	 */
 	public static final class Result {
 		private final String output;
 		private final String workingDir;
+		private final boolean success;
 
-		Result(String output, String workingDir) {
+		/**
+		 * Holds what one command gave back.
+		 *
+		 * @param output     the text to show, which is the error text when the command
+		 *                   failed
+		 * @param workingDir the directory the next command starts in
+		 * @param success    whether the command ran and ended with exit code 0
+		 */
+		Result(String output, String workingDir, boolean success) {
 			this.output = output;
 			this.workingDir = workingDir;
+			this.success = success;
 		}
 
 		public String getOutput() {
@@ -95,14 +110,28 @@ public final class OpenShellShellRunner {
 		public String getWorkingDir() {
 			return workingDir;
 		}
+
+		public boolean isSuccess() {
+			return success;
+		}
 	}
 
 	/**
-	 * Execute one command in the sandbox belonging to {@code user}.
+	 * Runs one command in the sandbox belonging to {@code user}, and starts the
+	 * sandbox first when it is not running. {@code cd}, {@code pwd} and
+	 * {@code reset} are answered here, since each command runs in a shell of its
+	 * own. {@code cd} and any other command get the host's latest files before they
+	 * run, and the files that a command other than {@code cd} changed are copied
+	 * back to the host after it.
 	 *
 	 * @param user       the session user; used to make sure the sandbox exists
-	 * @param workingDir directory to run in (an absolute path inside the sandbox)
-	 * @param command    the command line, as typed at the terminal
+	 * @param workingDir directory to run in (an absolute path inside the sandbox);
+	 *                   the root when null or blank
+	 * @param command    the command line, as typed at the terminal; null or blank
+	 *                   runs nothing
+	 * @return the output, the directory the terminal is then in, and whether the
+	 *         command succeeded. It never throws: when the command cannot be run,
+	 *         the output says why and the directory stays the same
 	 */
 	public static Result execute(User user, String workingDir, String command) {
 		String dir = workingDir == null || workingDir.trim().isEmpty() ? "/" : workingDir.trim();
@@ -110,8 +139,8 @@ public final class OpenShellShellRunner {
 			// Same on-demand rule as Py(): the first shell command in a session is
 			// allowed to create the sandbox.
 			user.getPythonSocketClient(true);
-			// The sandbox the user's worker is actually in: a user-scoped one is named by the
-			// registry, not derived from this instance's chroot folder.
+			// The sandbox the user's worker is actually in: a user-scoped one is named by
+			// the registry, not derived from this instance's chroot folder.
 			ClientProcessWrapper cpw = user.getPythonClientProcessWrapper();
 			String sandboxName = cpw == null ? null : cpw.getOpenShellSandboxName();
 			if (sandboxName == null) {
@@ -120,28 +149,13 @@ public final class OpenShellShellRunner {
 
 			String trimmed = command == null ? "" : command.trim();
 			if (trimmed.isEmpty()) {
-				return new Result("", dir);
+				return new Result("", dir, true);
 			}
 			if (equalsIgnoreCase(trimmed, "pwd")) {
-				return new Result(dir, dir);
+				return new Result(dir, dir, true);
 			}
 			if (equalsIgnoreCase(trimmed, "reset")) {
-				return new Result(dir, dir);
-			}
-			if (trimmed.startsWith("cd ") || trimmed.equals("cd")) {
-				String target = trimmed.length() > 2 ? trimmed.substring(3).trim() : "/";
-				if (target.equals("~")) {
-					target = "/";
-				}
-				Outcome resolved = runInSandbox(sandboxName, dir, "cd " + target + " && pwd");
-				String newDir = firstLine(resolved.output);
-				// Only a clean exit with an absolute path is a directory change; anything else
-				// is an error message and the working directory stays where it was.
-				if (resolved.exitCode != 0 || !newDir.startsWith("/")) {
-					return new Result(resolved.output.isEmpty() ? "Directory doesn't exist: " + target
-							: resolved.output, dir);
-				}
-				return new Result(newDir, newDir);
+				return new Result(dir, dir, true);
 			}
 			// Same boundary as a python block: host-side changes go in first.
 			if (cpw != null) {
@@ -152,10 +166,31 @@ public final class OpenShellShellRunner {
 					classLogger.warn("Refresh before shell command failed", refreshError);
 				}
 			}
-			String output = runInSandbox(sandboxName, dir, trimmed).output;
+			if (trimmed.startsWith("cd ") || trimmed.equals("cd")) {
+				String target = trimmed.length() > 2 ? trimmed.substring(3).trim() : "/";
+				if (target.equals("~")) {
+					target = "/";
+				}
+				Outcome resolved = runInSandbox(sandboxName, dir, "cd " + target + " && pwd");
+				// pwd runs last, so the directory is the last line. The lines before it come
+				// from the login shell or from the rest of the line that was typed.
+				String printed = resolved.output.stripTrailing();
+				int lastLineStart = printed.lastIndexOf('\n') + 1;
+				String newDir = printed.substring(lastLineStart).trim();
+				// Only a clean exit with an absolute path is a directory change; anything else
+				// is an error message and the working directory stays where it was.
+				if (resolved.exitCode != 0 || !newDir.startsWith("/")) {
+					return new Result(
+							resolved.output.isEmpty() ? "Directory doesn't exist: " + target : resolved.output, dir,
+							false);
+				}
+				String before = printed.substring(0, lastLineStart).stripTrailing();
+				return new Result(before.isEmpty() ? newDir : before, newDir, true);
+			}
+			Outcome outcome = runInSandbox(sandboxName, dir, trimmed);
 			// Shell writes are not requests on the python socket, so they do not pass the
-			// fetch-back hook there. Reconcile here too -- this is the path a `git commit`
-			// or a `cat > file` takes, and losing that work is exactly what we are fixing.
+			// fetch-back hook there. Reconcile here too, which brings what a `git commit`
+			// or a `cat > file` wrote back to the host.
 			if (cpw != null) {
 				try {
 					cpw.fetchBackChangedPaths();
@@ -164,20 +199,18 @@ public final class OpenShellShellRunner {
 					classLogger.warn("Write-back after shell command failed", reconcileError);
 				}
 			}
-			return new Result(output, dir);
+			return new Result(outcome.output, dir, outcome.exitCode == 0);
 		} catch (Exception e) {
-			return new Result("Shell execution in sandbox failed: " + e.getClass().getSimpleName() + ": "
-					+ e.getMessage(), dir);
+			classLogger.warn("Could not run a shell command in the OpenShell sandbox", e);
+			return new Result(
+					"Shell execution in sandbox failed: " + e.getClass().getSimpleName() + ": " + e.getMessage(), dir,
+					false);
 		}
 	}
 
+	/** Compares two texts without regard to case. False when the first is null. */
 	private static boolean equalsIgnoreCase(String left, String right) {
 		return left != null && left.equalsIgnoreCase(right);
-	}
-
-	private static String firstLine(String text) {
-		int newline = text.indexOf('\n');
-		return (newline < 0 ? text : text.substring(0, newline)).trim();
 	}
 
 	/** Exit code and (capped) combined output of one sandbox command. */
@@ -185,6 +218,13 @@ public final class OpenShellShellRunner {
 		private final int exitCode;
 		private final String output;
 
+		/**
+		 * Holds how one command ended.
+		 *
+		 * @param exitCode the command's exit code, or -1 when it ran out of time or was
+		 *                 interrupted
+		 * @param output   stdout and stderr together, up to {@link #MAX_OUTPUT_BYTES}
+		 */
 		Outcome(int exitCode, String output) {
 			this.exitCode = exitCode;
 			this.output = output;
@@ -192,22 +232,33 @@ public final class OpenShellShellRunner {
 	}
 
 	/**
-	 * One `openshell sandbox exec` invocation.
+	 * Runs one command with {@code openshell sandbox exec} and waits for it, for at
+	 * most {@link #DEFAULT_TIMEOUT_SECONDS}.
 	 *
 	 * <p>
 	 * {@code bash -lc} on purpose: the command string users type is a shell line
-	 * (pipes, redirects, &&), and a login shell gives a predictable PATH inside the
-	 * image. The working directory is applied by the shell itself rather than by
-	 * {@code --workdir}, because the directory may be a path that only exists in
-	 * the sandbox after an earlier upload.
+	 * (pipes, redirects, {@code &&}), and a login shell gives a predictable PATH
+	 * inside the image. The working directory is applied by the shell itself rather
+	 * than by {@code --workdir}, because the directory may be a path that only
+	 * exists in the sandbox after an earlier upload.
 	 *
 	 * <p>
-	 * Output goes to a temp file, not a pipe: a pipe nobody reads while waiting fills at
-	 * 64 KB and blocks the command until the timeout, losing everything it printed.
+	 * Output goes to a temp file, not a pipe: a pipe nobody reads while waiting
+	 * fills at 64 KB and blocks the command until the timeout, losing everything it
+	 * printed.
+	 *
+	 * @param sandboxName the sandbox to run in
+	 * @param workingDir  the directory to start in; the shell starts in its own
+	 *                    default directory when the sandbox does not have it
+	 * @param command     the shell line to run
+	 * @return the exit code and the output
+	 * @throws IOException when the CLI cannot be started or its output cannot be
+	 *                     read
 	 */
 	private static Outcome runInSandbox(String sandboxName, String workingDir, String command) throws IOException {
-		List<String> argv = new ArrayList<>(Arrays.asList(OpenShellTransport.cliPath(), "sandbox", "exec", "-n", sandboxName,
-				"--", "bash", "-lc", "cd " + shellQuote(workingDir) + " 2>/dev/null; " + command));
+		List<String> argv = new ArrayList<>(
+				Arrays.asList(OpenShellTransport.cliPath(), "sandbox", "exec", "-n", sandboxName, "--", "bash", "-lc",
+						"cd " + CmdExecUtil.quoteArgument(workingDir) + " 2>/dev/null; " + command));
 		Path capture = Files.createTempFile("openshell-shell-", ".out");
 		try {
 			ProcessBuilder builder = new ProcessBuilder(argv);
@@ -221,8 +272,8 @@ public final class OpenShellShellRunner {
 			try {
 				if (!process.waitFor(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
 					process.destroyForcibly();
-					return new Outcome(-1, readCapped(capture) + "\ncommand timed out after " + DEFAULT_TIMEOUT_SECONDS
-							+ "s");
+					return new Outcome(-1,
+							readCapped(capture) + "\ncommand timed out after " + DEFAULT_TIMEOUT_SECONDS + "s");
 				}
 			} catch (InterruptedException e) {
 				Thread.currentThread().interrupt();
@@ -235,7 +286,9 @@ public final class OpenShellShellRunner {
 		}
 	}
 
-	/** The command's output, cut at {@link #MAX_OUTPUT_BYTES} with a note saying so. */
+	/**
+	 * The command's output, cut at {@link #MAX_OUTPUT_BYTES} with a note saying so.
+	 */
 	private static String readCapped(Path capture) throws IOException {
 		long size = Files.size(capture);
 		byte[] bytes;
@@ -249,13 +302,17 @@ public final class OpenShellShellRunner {
 		return text;
 	}
 
-	private static String shellQuote(String value) {
-		return "'" + value.replace("'", "'\\''") + "'";
-	}
-
-	/** Exposed for tests: the exact argv shape used for one command. */
+	/**
+	 * The argument list the CLI is started with for one command, without running
+	 * it.
+	 *
+	 * @param sandboxName the sandbox to run in
+	 * @param workingDir  the directory to start in
+	 * @param command     the shell line to run
+	 * @return the CLI and its arguments, in order
+	 */
 	public static List<String> describeCommand(String sandboxName, String workingDir, String command) {
 		return Arrays.asList(OpenShellTransport.cliPath(), "sandbox", "exec", "-n", sandboxName, "--", "bash", "-lc",
-				"cd " + shellQuote(workingDir) + " 2>/dev/null; " + command);
+				"cd " + CmdExecUtil.quoteArgument(workingDir) + " 2>/dev/null; " + command);
 	}
 }

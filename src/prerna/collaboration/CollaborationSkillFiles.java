@@ -28,6 +28,7 @@
 package prerna.collaboration;
 
 import java.io.IOException;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -59,16 +60,18 @@ import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 
 /**
- * The owner's skills as drafts in the chat's own room folder: OpenSkill copies a published skill into
- * skills/&lt;slug&gt;/, the model writes there with its file tools, and PublishSkill checks the folder and mirrors
- * it into the skill, keeping a version in the skill's git history.
+ * The owner's skills as drafts in the chat's own room folder: OpenSkill copies
+ * a published skill into skills/&lt;slug&gt;/, the model writes there with its
+ * file tools, and PublishSkill checks the folder and mirrors it into the skill,
+ * keeping a version in the skill's git history.
  */
 public final class CollaborationSkillFiles {
 
 	private static final Logger classLogger = LogManager.getLogger(CollaborationSkillFiles.class);
 
 	public static final String DRAFTS = "skills";
-	// written next to a draft once it has a skill, so publishing again updates rather than duplicates
+	// written next to a draft once it has a skill, so publishing again updates
+	// rather than duplicates
 	static final String ID_FILE = ".skill-id";
 	static final int MAX_FILES = 20;
 	static final int MAX_FILE_CHARS = 30_000;
@@ -83,11 +86,14 @@ public final class CollaborationSkillFiles {
 	private CollaborationSkillFiles() {
 	}
 
-	/** Copies one of the user's own skills into the room as skills/&lt;slug&gt;/, replacing any older draft. */
+	/**
+	 * Copies one of the user's own skills into the room as skills/&lt;slug&gt;/,
+	 * replacing any older draft.
+	 */
 	public static Map<String, Object> open(User user, String roomId, String skillId) {
 		if (!CollaborationSkills.isMine(user, skillId)) {
-			throw new IllegalArgumentException("Pick one of your own " + CollaborationBrand.name() + " skills; " + skillId
-					+ " is not one of them");
+			throw new IllegalArgumentException("Pick one of your own " + CollaborationBrand.name() + " skills; "
+					+ skillId + " is not one of them");
 		}
 		SkillProjects.SkillInfo info = SkillProjects.resolve(skillId);
 		if (info.skillDir == null) {
@@ -96,6 +102,7 @@ public final class CollaborationSkillFiles {
 		Path source = info.skillDir.normalize();
 		Path draft = draftsRoot(roomId).resolve(info.slug);
 		try {
+			// the copy starts from an empty folder, so no file of an older draft is left
 			deleteTree(draft);
 			Map<String, String> files = read(source);
 			for (Map.Entry<String, String> file : files.entrySet()) {
@@ -114,18 +121,19 @@ public final class CollaborationSkillFiles {
 					+ "PublishSkill with that path. Nothing changes for the owner until then.");
 			return out;
 		} catch (IOException e) {
-			throw new IllegalStateException("Could not open the skill: " + e.getMessage(), e);
+			throw new IllegalStateException("Could not open the skill " + info.slug, e);
 		}
 	}
 
 	/**
-	 * Publishes a draft folder from the room: a new skill the first time, else the skill it was opened from. The
-	 * skill's files become exactly the draft's.
+	 * Publishes a draft folder from the room: a new skill the first time, else the
+	 * skill it was opened from. The skill's files become exactly the draft's.
 	 */
 	public static Map<String, Object> publish(User user, String roomId, String path) {
 		Path drafts = draftsRoot(roomId);
 		Path draft = drafts.getParent().resolve(path == null ? "" : path.trim()).normalize();
-		// only a folder directly under skills/, never a staged skill or anything else in the room
+		// only a folder directly under skills/, never
+		// a staged skill or anything else in the room
 		if (!drafts.equals(draft.getParent()) || !Files.isDirectory(draft, LinkOption.NOFOLLOW_LINKS)) {
 			throw new IllegalArgumentException("No skill folder at " + path + "; write one as " + DRAFTS
 					+ "/<name>/SKILL.md in this chat's folder first");
@@ -154,6 +162,14 @@ public final class CollaborationSkillFiles {
 				}
 			}
 			skillId = String.valueOf(CollaborationSkills.create(user, fm.name, fm.description, body).get("id"));
+			try {
+				// kept with the draft before its files are published, so publishing again after
+				// a failure updates this skill
+				Files.writeString(draft.resolve(ID_FILE), skillId, StandardCharsets.UTF_8);
+			} catch (IOException e) {
+				throw new IllegalStateException("Created the skill " + fm.name.trim() + " (" + skillId
+						+ ") but could not save its id in " + DRAFTS + "/" + draft.getFileName(), e);
+			}
 		}
 
 		SkillProjects.SkillInfo info = SkillProjects.resolve(skillId);
@@ -178,42 +194,50 @@ public final class CollaborationSkillFiles {
 				Files.createDirectories(target.getParent());
 				Files.writeString(target, file.getValue(), StandardCharsets.UTF_8);
 			}
-			Files.writeString(draft.resolve(ID_FILE), skillId, StandardCharsets.UTF_8);
 			result = new LinkedHashMap<>(CollaborationSkills.describe(skillId));
 			result.put("status", created ? "created" : "updated");
 			result.put("path", DRAFTS + "/" + draft.getFileName());
 			result.putAll(changes(before, files));
 		} catch (IOException e) {
-			throw new IllegalStateException("Could not publish the skill: " + e.getMessage(), e);
+			throw new IllegalStateException("Could not publish the skill " + info.name, e);
 		}
 		commit(skillId, info.displayName, created ? "created" : "updated");
 		SkillProjects.pushContent(skillId);
 		UserAuditTrailUtils.recordResourceEvent(user, AuditEventType.SKILL_UPDATE, AuditTargetType.SKILL, skillId,
 				info.displayName, skillId, null, null, Map.of("published", true));
-		result.put("note", "Published. Tell the owner in a sentence or two what the skill does; no need to read it "
-				+ "back. To change it later in this chat, edit the files under " + DRAFTS + "/" + draft.getFileName()
-				+ " and call PublishSkill again.");
+		result.put("note",
+				"Published. Tell the owner in a sentence or two what the skill does; no need to read it "
+						+ "back. To change it later in this chat, edit the files under " + DRAFTS + "/"
+						+ draft.getFileName() + " and call PublishSkill again.");
 		return result;
 	}
 
-	/** The instructions of one of the user's own skills: SKILL.md below its frontmatter. */
+	/**
+	 * The instructions of one of the user's own skills: SKILL.md below its
+	 * frontmatter.
+	 */
 	static String instructions(String skillId) {
 		SkillProjects.SkillInfo info = SkillProjects.resolve(skillId);
 		if (info.skillDir == null) {
 			throw new IllegalStateException("The skill has no files");
 		}
 		try {
-			return Skill.stripFrontmatter(
-					Files.readString(info.skillDir.resolve(Skill.SKILL_FILE), StandardCharsets.UTF_8)).strip();
+			return Skill
+					.stripFrontmatter(Files.readString(info.skillDir.resolve(Skill.SKILL_FILE), StandardCharsets.UTF_8))
+					.strip();
 		} catch (IOException e) {
-			throw new IllegalStateException("Could not read the skill: " + e.getMessage(), e);
+			throw new IllegalStateException("Could not read the skill " + skillId, e);
 		}
 	}
 
-	/** Saves new instructions for one of the user's own skills, keeping its name, description and other files. */
+	/**
+	 * Saves new instructions for one of the user's own skills, keeping its name,
+	 * description and other files.
+	 */
 	static void saveInstructions(User user, String skillId, String body, String note) {
 		if (!CollaborationSkills.isMine(user, skillId)) {
-			throw new IllegalArgumentException("Not one of your own " + CollaborationBrand.name() + " skills: " + skillId);
+			throw new IllegalArgumentException(
+					"Not one of your own " + CollaborationBrand.name() + " skills: " + skillId);
 		}
 		SkillProjects.SkillInfo info = SkillProjects.resolve(skillId);
 		if (info.skillDir == null || body == null || body.isBlank()) {
@@ -224,7 +248,7 @@ public final class CollaborationSkillFiles {
 		try {
 			Files.writeString(info.skillDir.resolve(Skill.SKILL_FILE), text, StandardCharsets.UTF_8);
 		} catch (IOException e) {
-			throw new IllegalStateException("Could not save the skill: " + e.getMessage(), e);
+			throw new IllegalStateException("Could not save the skill " + info.name, e);
 		}
 		commit(skillId, info.displayName, note);
 		SkillProjects.pushContent(skillId);
@@ -232,11 +256,25 @@ public final class CollaborationSkillFiles {
 				info.displayName, skillId, null, null, Map.of("learned", true));
 	}
 
-	// the skill a draft was opened from or published as, when it is still the user's own
+	/**
+	 * Finds the skill a draft was opened from or published as.
+	 *
+	 * @param user  the user who publishes the draft
+	 * @param draft the folder of the draft
+	 * @return the skill id, or null when the draft has no readable id file and so
+	 *         becomes a new skill
+	 * @throws IllegalArgumentException when the skill is not one of the user's own,
+	 *                                  or the id file is a link or a folder
+	 */
 	private static String draftSkillId(User user, Path draft) {
 		Path idFile = draft.resolve(ID_FILE);
-		if (!Files.isRegularFile(idFile, LinkOption.NOFOLLOW_LINKS)) {
+		if (!Files.exists(idFile, LinkOption.NOFOLLOW_LINKS)) {
 			return null;
+		}
+		// the id of a new skill is written to this file, so it has to be a plain one
+		if (!Files.isRegularFile(idFile, LinkOption.NOFOLLOW_LINKS)) {
+			throw new IllegalArgumentException(
+					"The " + ID_FILE + " of this folder is not a plain file; remove it before publishing");
 		}
 		try {
 			String skillId = Files.readString(idFile, StandardCharsets.UTF_8).trim();
@@ -251,8 +289,9 @@ public final class CollaborationSkillFiles {
 	}
 
 	/**
-	 * Every file of a draft as path to text, after checking it: SKILL.md at the top, the rest under references/,
-	 * templates/ or scripts/, plain names, text types, within the size limits. Hidden files are left out.
+	 * Every file of a draft as path to text, after checking it: SKILL.md at the
+	 * top, the rest under references/, templates/ or scripts/, plain names, text
+	 * types, within the size limits. Hidden files are left out.
 	 */
 	static Map<String, String> check(Path draft) {
 		Map<String, String> files = new TreeMap<>();
@@ -276,7 +315,19 @@ public final class CollaborationSkillFiles {
 					wrong.add(rel + " (" + problem + ")");
 					continue;
 				}
-				String text = Files.readString(file, StandardCharsets.UTF_8);
+				// a character takes at most 3 bytes, so a larger file is over the limit
+				// without reading it
+				if (Files.size(file) > 3L * MAX_FILE_CHARS) {
+					wrong.add(rel + " (over " + MAX_FILE_CHARS + " characters)");
+					continue;
+				}
+				String text;
+				try {
+					text = Files.readString(file, StandardCharsets.UTF_8);
+				} catch (CharacterCodingException e) {
+					wrong.add(rel + " (not UTF-8 text)");
+					continue;
+				}
 				if (text.length() > MAX_FILE_CHARS) {
 					wrong.add(rel + " (over " + MAX_FILE_CHARS + " characters)");
 					continue;
@@ -285,7 +336,8 @@ public final class CollaborationSkillFiles {
 				files.put(rel, text);
 			}
 		} catch (IOException | RuntimeException e) {
-			throw new IllegalArgumentException("Could not read the skill folder: " + e.getMessage());
+			throw new IllegalArgumentException("Could not read the skill folder " + DRAFTS + "/" + draft.getFileName(),
+					e);
 		}
 		if (!wrong.isEmpty()) {
 			throw new IllegalArgumentException("Fix or remove these before publishing: " + String.join("; ", wrong)
@@ -303,7 +355,12 @@ public final class CollaborationSkillFiles {
 		return files;
 	}
 
-	// why a file cannot be part of a skill, or null when it can
+	/**
+	 * Tells why a file cannot be part of a skill: its folder, its name or its type.
+	 *
+	 * @param rel the path of the file in the draft, with forward slashes
+	 * @return the reason in a few words, or null when the file can be part of it
+	 */
 	private static String problem(String rel) {
 		if (Skill.SKILL_FILE.equals(rel)) {
 			return null;
@@ -325,6 +382,10 @@ public final class CollaborationSkillFiles {
 		return null;
 	}
 
+	/**
+	 * Whether the file, or any folder on its path, has a name that starts with a
+	 * dot.
+	 */
 	private static boolean hidden(String rel) {
 		for (String part : rel.split("/")) {
 			if (part.startsWith(".")) {
@@ -334,6 +395,9 @@ public final class CollaborationSkillFiles {
 		return false;
 	}
 
+	/**
+	 * Whether the path goes through one of the {@link #SKIPPED} folders.
+	 */
 	private static boolean skipped(String rel) {
 		for (String part : rel.split("/")) {
 			if (SKIPPED.contains(part)) {
@@ -343,30 +407,58 @@ public final class CollaborationSkillFiles {
 		return false;
 	}
 
+	/**
+	 * Gives the folder that holds the drafts of a chat. The folder may not exist
+	 * yet.
+	 *
+	 * @param roomId the id of the chat's room
+	 * @return the absolute path of the {@link #DRAFTS} folder in the room folder
+	 * @throws IllegalStateException    when there is no room id
+	 * @throws IllegalArgumentException when the folder is a link that leads out of
+	 *                                  the room folder
+	 */
 	private static Path draftsRoot(String roomId) {
 		if (roomId == null || roomId.isBlank()) {
 			throw new IllegalStateException("This only works inside a chat");
 		}
-		return Path.of(Room.roomFolderPath(roomId)).toAbsolutePath().normalize().resolve(DRAFTS);
+		return Utility.resolveWithin(Path.of(Room.roomFolderPath(roomId)), DRAFTS);
 	}
 
-	// the published files of a skill, as path to text, without hidden ones
+	/**
+	 * Reads the published files of a skill. Hidden files, files of a skipped
+	 * folder, and links that lead out of the folder are left out.
+	 *
+	 * @param dir the folder of the skill
+	 * @return the text of each file by its path in the folder, empty when there is
+	 *         no folder
+	 * @throws IOException           when a file cannot be read
+	 * @throws IllegalStateException when a file is not text
+	 */
 	private static Map<String, String> read(Path dir) throws IOException {
 		Map<String, String> files = new TreeMap<>();
 		if (!Files.isDirectory(dir)) {
 			return files;
 		}
 		try (Stream<Path> walk = Files.walk(dir)) {
-			for (Path file : walk.filter(Files::isRegularFile).toList()) {
+			for (Path file : walk.filter(Files::isRegularFile).filter(found -> !Utility.isLinkOutOfFolder(dir, found))
+					.toList()) {
 				String rel = dir.relativize(file).toString().replace('\\', '/');
 				if (!hidden(rel) && !skipped(rel)) {
-					files.put(rel, Files.readString(file, StandardCharsets.UTF_8));
+					try {
+						files.put(rel, Files.readString(file, StandardCharsets.UTF_8));
+					} catch (CharacterCodingException e) {
+						throw new IllegalStateException("The skill holds a file that is not text: " + rel, e);
+					}
 				}
 			}
 		}
 		return files;
 	}
 
+	/**
+	 * Deletes a folder with everything in it. A link in it is deleted itself and
+	 * its target is left alone. Does nothing when the folder does not exist.
+	 */
 	private static void deleteTree(Path path) throws IOException {
 		if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
 			return;
@@ -378,6 +470,14 @@ public final class CollaborationSkillFiles {
 		}
 	}
 
+	/**
+	 * Deletes a folder when it is empty, then each parent that became empty, up to
+	 * but not including the skill's folder. Stops at the first folder that has
+	 * content or cannot be deleted.
+	 *
+	 * @param dir    the folder of the skill, which always stays
+	 * @param folder the folder to start at
+	 */
 	private static void dropEmptyFolders(Path dir, Path folder) {
 		Path current = folder;
 		while (current != null && !current.equals(dir) && current.startsWith(dir)) {
@@ -398,6 +498,15 @@ public final class CollaborationSkillFiles {
 		}
 	}
 
+	/**
+	 * Compares the files of a skill before and after publishing.
+	 *
+	 * @param before the text of each file by its path before publishing
+	 * @param after  the text of each file by its path after publishing
+	 * @return the paths that were {@code added}, {@code changed} and {@code
+	 *         removed}, and under {@code files} all paths the skill has after
+	 *         publishing
+	 */
 	private static Map<String, Object> changes(Map<String, String> before, Map<String, String> after) {
 		List<String> added = new ArrayList<>();
 		List<String> changed = new ArrayList<>();
@@ -423,7 +532,10 @@ public final class CollaborationSkillFiles {
 		return out;
 	}
 
-	/** Keeps a version of each change in the skill's git history, as the workbench's commit hook does. */
+	/**
+	 * Keeps a version of each change in the skill's git history, as the workbench's
+	 * commit hook does.
+	 */
 	private static void commit(String skillId, String name, String note) {
 		try {
 			IEngine project = Utility.getProject(skillId);
@@ -435,9 +547,10 @@ public final class CollaborationSkillFiles {
 			if (gitFolder == null || !Files.isDirectory(Path.of(gitFolder, ".git"))) {
 				return;
 			}
-			GitRepoUtils.addAllChangesAndCommit(gitFolder, false, CollaborationBrand.name() + " skill " + name + ": " + note);
+			GitRepoUtils.addAllChangesAndCommit(gitFolder, false,
+					CollaborationBrand.name() + " skill " + name + ": " + note);
 		} catch (Exception e) {
-			classLogger.warn("Could not record a version of skill {}: {}", skillId, e.getMessage());
+			classLogger.warn("Could not record a version of skill {}", skillId, e);
 		}
 	}
 }

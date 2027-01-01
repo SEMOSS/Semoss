@@ -31,6 +31,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.Map;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
 
 import org.json.JSONObject;
@@ -53,6 +54,11 @@ import prerna.util.Utility;
 import prerna.util.ZipUtils;
 import prerna.util.git.GitRepoUtils;
 
+/**
+ * Unzips a zip file in a project's assets folder into the folder it is in,
+ * commits the files to git, pushes them to cloud storage and returns what was
+ * saved. The user must be able to edit the project.
+ */
 public class UnzipAppAssetFileReactor extends AbstractReactor {
 
 	public UnzipAppAssetFileReactor() {
@@ -72,6 +78,9 @@ public class UnzipAppAssetFileReactor extends AbstractReactor {
 					"Project " + projectId + " does not exist or user does not have access to edit assets.");
 		}
 		IProject project = Utility.getProject(projectId);
+		if (project == null) {
+			throw new IllegalArgumentException("Could not find or load project = " + projectId);
+		}
 
 		String fileRelativePath = Utility.normalizePath(this.keyValue.get(this.keysToGet[1]));
 		if (fileRelativePath == null || fileRelativePath.isEmpty()) {
@@ -83,23 +92,27 @@ public class UnzipAppAssetFileReactor extends AbstractReactor {
 
 		String assetFolder = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
 				project.getEngineId(), project.getEngineName());
-		String zipFileLocation = assetFolder.replace("\\", "/") + "/" + fileRelativePath;
-
-		File zipFile = new File(zipFileLocation);
-		if (zipFile.exists() && !zipFile.isFile()) {
+		File zipFile = Utility.fileInFolder(assetFolder, fileRelativePath);
+		String zipFileLocation = zipFile.getPath();
+		if (!zipFile.isFile()) {
 			throw new IllegalArgumentException("Cannot find zip file '" + fileRelativePath + "'");
 		}
 
 		Map<String, String> extractedNames;
 		try {
-			// a Digital Twin's files are capped, and what a zip holds is counted whole, whatever it replaces
+			// a Digital Twin's files are capped, and what a zip holds is counted whole,
+			// whatever it replaces
 			try (ZipFile zip = new ZipFile(zipFile)) {
 				WorkTwinFiles.requireRoom(project, zip.stream().mapToLong(ZipEntry::getSize).sum());
 			}
 			extractedNames = ZipUtils.unzip(zipFileLocation, zipFile.getParent(),
 					getBoolean(ReactorKeysEnum.OVERRIDE.getKey(), false));
+		} catch (ZipException e) {
+			// says what is wrong with the zip, such as a limit it passes
+			throw new IllegalArgumentException(
+					"Unable to unzip file '" + fileRelativePath + "'. Detailed error = " + e.getMessage(), e);
 		} catch (IOException e) {
-			throw new IllegalArgumentException("Unable to unzip file. Detailed error = " + e.getMessage());
+			throw new IllegalArgumentException("Unable to unzip file '" + fileRelativePath + "'", e);
 		}
 
 		// track unzipped files in git
@@ -114,7 +127,8 @@ public class UnzipAppAssetFileReactor extends AbstractReactor {
 		// handle synchronization to the cloud
 		ClusterUtil.pushProjectFolder(project, zipFile.getParent());
 
-		return FileSystemUtil.savedAssetsAsNounMetadata(FileSystemUtil.unzippedAssets(fileRelativePath, extractedNames));
+		return FileSystemUtil
+				.savedAssetsAsNounMetadata(FileSystemUtil.unzippedAssets(fileRelativePath, extractedNames));
 	}
 
 	@Override
@@ -128,7 +142,8 @@ public class UnzipAppAssetFileReactor extends AbstractReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
 				"Unzips a zip file located in the projects assets folder and commits the extracted files to git")
-				.key(ReactorKeysEnum.PROJECT, "The unique id for the project/app").key(ReactorKeysEnum.FILE_PATH,
+				.key(ReactorKeysEnum.PROJECT, "The unique id for the project/app")
+				.key(ReactorKeysEnum.FILE_PATH,
 						"The relative file path of the zip file within the project's assets folder to extract")
 				.key(ReactorKeysEnum.OVERRIDE,
 						key -> key.type(Boolean.class).description(FileSystemUtil.OVERRIDE_UNZIP_DESCRIPTION))

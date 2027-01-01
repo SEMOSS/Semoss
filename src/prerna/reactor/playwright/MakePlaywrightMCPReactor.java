@@ -99,10 +99,12 @@ public class MakePlaywrightMCPReactor extends AbstractReactor {
 		Path recordingsDir = PlaywrightUtility.initRecordingsDir(projectId);
 		File dir = recordingsDir.toFile();
 
-		// Collect all JSON files
-		File[] files = dir.listFiles((d, name) -> name.toLowerCase().endsWith(".json"));
+		// Collect all JSON files, without a link that leads out of the folder
+		File[] files = dir.listFiles(found -> found.getName().toLowerCase().endsWith(".json")
+				&& !Utility.isLinkOutOfFolder(recordingsDir, found.toPath()));
 		if (files == null || files.length == 0) {
-			throw new IllegalArgumentException("No Playwright recording files found in: " + recordingsDir);
+			throw new IllegalArgumentException("No Playwright recording files found in the "
+					+ PlaywrightUtility.RECORDINGS_FOLDER_NAME + " folder of project " + projectId);
 		}
 		Arrays.sort(files, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
 
@@ -130,7 +132,7 @@ public class MakePlaywrightMCPReactor extends AbstractReactor {
 				GENERATOR_ID, true);
 		JSONObject mcpJson = PlaywrightMCPToolBuilder.wrapMcpJson(mergedTools);
 
-		File outputFile = new File(outputFileLoc);
+		File outputFile = Utility.fileInFolder(projectAssetFolder, MCPUtility.PIXEL_MCP_RELATIVE_PATH);
 		if (!outputFile.getParentFile().exists() || !outputFile.getParentFile().isDirectory()) {
 			outputFile.getParentFile().mkdirs();
 		}
@@ -140,8 +142,7 @@ public class MakePlaywrightMCPReactor extends AbstractReactor {
 			writer.write(prettyJson);
 		} catch (IOException e) {
 			classLogger.error("Unable to write pixel_mcp.json file to '{}'", outputFileLoc, e);
-			throw new IllegalArgumentException(
-					"Unable to write pixel_mcp.json file. Detailed error = " + e.getMessage());
+			throw new IllegalArgumentException("Unable to write pixel_mcp.json file", e);
 		}
 
 		// Make the selected app discoverable as an MCP toolbox in Playground. This

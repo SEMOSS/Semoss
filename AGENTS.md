@@ -91,10 +91,21 @@ the value to a folder by hand and does not add a check of its own, such as a sea
 | Several of a caller's files to read, in a reactor | `AbstractReactor.readInsightFiles` |
 | A place to save a caller's file, in a reactor | `AbstractReactor.getInsightFileToSave` |
 | A place to save an export the user downloads, in a reactor | `AbstractReactor.getExportFile` |
+| A file the insight exported, to send, download or delete it | `Insight.getExportFileLocation` |
+| A file or folder in the insight, the user's assets or a project, for a reactor with a `space` input | `AbstractReactor.getSpaceFile`, or `UploadInputUtility.getFilePath` in an upload or storage reactor |
+| A plot that a Python or R script saved in the insight folder | `AbstractReactor.takePlotImage` |
 | An address in a page that an export renders, such as a picture or a frame | `AbstractReactor.exportCanLoad` |
 | The address of a page to take a picture of, in a reactor | `AbstractReactor.requireScreenshotAddress` |
 | An existing file in any other folder | `Utility.resolveContainedFile` |
 | A path in any other folder that may not exist yet | `Utility.resolveWithin` |
+| The same, where a leading slash or a blank path is the folder itself | `Utility.fileInFolder` |
+| Each file found while going through a folder, to zip, search or upload it | `Utility.isLinkOutOfFolder` |
+| A folder to list or search, or a file or folder to download, in a room, an insight or an assets folder | `FileSystemUtil.browseFileSystem`, `search` or `prepareAssetForDownload` |
+| A path in an assets folder, for a user who may only have view access | `FileSystemUtil.resolveReadableAssetPath` |
+| A folder to copy with everything in it | `FileSystemUtil.copyDirectory` |
+| An address that a browser on the server opens | `Utility.isWebAddress` |
+| The settings of an engine or a project to create or save, which can name files | `SmssFileSettingsGuard.requireUserCanCreate` or `requireUserCanSave` |
+| A full path that something else opens just as it is written, such as a database driver | `Utility.isFullPathInFolder` |
 | One name directly in a folder, such as an engine id | `Utility.childPath` |
 | A file name that may carry folders, to keep only its last part | `Utility.baseName` |
 | A path the server built, to tidy, compare or log | `Utility.normalizePath` |
@@ -116,6 +127,18 @@ Path cached = Utility.resolveWithin(cacheFolder, path);
   `AbstractReactor` methods do not name the folder on the server.
 - **An export.** The folder is one in the insight folder. Folders the path names are made when they are
   missing.
+- **What `space` means.** It names whose files the path is in: the insight when it is blank or
+  `INSIGHT`, the user's own assets when it is `USER`, or else the project with that id. Pass whether the
+  reactor changes something, since a project then asks for edit permission.
+- **A value that goes into a script or a command.** Write it as text of that language, so it cannot end
+  the text and add code: `RSyntaxHelper.quote` for R, `PyUtils.pyQuote` for Python, and
+  `CmdExecUtil.quoteArgument` for a shell.
+- **A folder a script can write to.** Treat what a Python or R script leaves there, or returns, like any
+  other input from a caller. Choose the file's name in Java, and read the file with the methods above.
+  When going through the folder, leave out what `Utility.isLinkOutOfFolder` finds.
+- **A platform method that takes a server path as text.** A custom reactor can call it with any path.
+  Add it to `SemossClassLoader.PLATFORM_PATH_ARGUMENTS`, so the path is looked up in the user's sandbox
+  folder.
 - **A page that an export renders.** Chrome, IText and Docx4j open what the HTML refers to by themselves,
   so each one asks `exportCanLoad` before it opens an address. Web addresses load, and a local file loads
   only from the insight folder. A renderer added later asks it too.

@@ -75,8 +75,8 @@ await runPixel(
 
 - Recipients: `to`, `cc`, `bcc` (at least one required). `from` falls back to the server's configured SMTP sender; `smtpHost`/`smtpPort`/`username`/`password` are only needed to override server config.
 - `html=[true]` sends an HTML body; `mustache=[true]` + `mustacheVars` template the message.
-- `attachments` are file paths resolved against the insight space by default, or another space via `space` - so a `ToPdf` output in the same insight can be attached by name.
-- The message body can also come from a file: `filePath` + `space` instead of `message`.
+- `attachments` are file paths relative to the insight folder, so a `ToPdf` output in the same insight can be attached by name. To attach a file of a project or of the user, copy it into the insight first with `CopyAppAssetsToInsight` or `CopyUserAssetsToInsight`.
+- The message body can also come from a file: `filePath` + `space` instead of `message`. `space` is only for this file.
 
 Email depends on the server having SMTP configured - surface the pixel error to the user rather than assuming delivery.
 

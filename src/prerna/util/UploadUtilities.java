@@ -43,6 +43,7 @@ import java.util.Calendar;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -117,6 +118,14 @@ public final class UploadUtilities {
 	 * drop it from the details and no engine reads a setting by this name.
 	 */
 	public static final String CATALOG_NAME_KEY = "CATALOG_NAME";
+
+	/**
+	 * The engine details keys that a caller has no say in: the catalog name, see
+	 * {@link #CATALOG_NAME_KEY}, and the id, name and class that the server gives a
+	 * new engine.
+	 */
+	private static final Set<String> RESERVED_DETAILS = Set.of(CATALOG_NAME_KEY, Constants.ENGINE,
+			Constants.ENGINE_ALIAS, Constants.ENGINE_TYPE);
 
 	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping()
 			.setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create();
@@ -802,7 +811,7 @@ public final class UploadUtilities {
 	public static File createTemporaryExternalRdbmsSmss(String databaseId, String databaseName, File owlFile,
 			String dbClassName, RdbmsTypeEnum dbType, String connectionUrl, Map<String, Object> connectionDetails,
 			Map<String, Object> jdbcPropertiesMap) throws IOException {
-		removeCatalogName(connectionDetails);
+		removeReservedDetails(connectionDetails);
 
 		ISecrets secretStore = SecretsFactory.getSecretConnector();
 
@@ -1106,7 +1115,7 @@ public final class UploadUtilities {
 			bufferedWriter.write(newLine);
 
 			if (properties != null) {
-				removeCatalogName(properties);
+				removeReservedDetails(properties);
 				if (secretStore != null) {
 					properties.put(Constants.ENGINE, engineId);
 					properties.put(Constants.ENGINE_ALIAS, engineName);
@@ -1141,14 +1150,15 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Remove the reserved catalog name key, in any case, from engine details before
-	 * they are written to an smss file or the secret store. See
-	 * {@link #CATALOG_NAME_KEY}.
+	 * Remove the {@link #RESERVED_DETAILS}, in any case, from engine details before
+	 * they are written to an smss file or the secret store. A later line of an smss
+	 * file wins over an earlier one with the same key, so a detail by one of these
+	 * names would replace the value the server wrote.
 	 *
 	 * @param details the engine details sent by the caller
 	 */
-	static void removeCatalogName(Map<String, Object> details) {
-		details.keySet().removeIf(CATALOG_NAME_KEY::equalsIgnoreCase);
+	static void removeReservedDetails(Map<String, Object> details) {
+		details.keySet().removeIf(key -> key != null && RESERVED_DETAILS.contains(key.toUpperCase(Locale.ENGLISH)));
 	}
 
 	private static void writeSmssProperty(BufferedWriter bufferedWriter, String key, Object value) throws IOException {

@@ -46,6 +46,12 @@ import prerna.util.AssetUtility;
 import prerna.util.Utility;
 import prerna.util.unoserver.Unoserver;
 
+/**
+ * Converts a document in a space, such as the insight or a project, to another
+ * format with the unoserver service, and saves the result in the same space.
+ * Without an output path the new file goes next to the document, under the same
+ * name with the extension of the format. A file already there is replaced.
+ */
 public class ConvertFileUnoserverReactor extends AbstractReactor {
 
 	public ConvertFileUnoserverReactor() {
@@ -67,31 +73,36 @@ public class ConvertFileUnoserverReactor extends AbstractReactor {
 		if (targetFormat == null || (targetFormat = targetFormat.trim()).isEmpty()) {
 			targetFormat = Unoserver.DEFAULT_TARGET_FORMAT;
 		}
+		// both "pdf" and ".pdf" name the format
 		while (targetFormat.startsWith(".")) {
 			targetFormat = targetFormat.substring(1);
 		}
 
 		String baseFolder = AssetUtility.getRootFolderPath(this.insight, space, true);
-		File sourceFile = new File(baseFolder + "/" + fileRelativePath);
+		File sourceFile = Utility.fileInFolder(baseFolder, fileRelativePath);
 		if (!sourceFile.exists() || !sourceFile.isFile()) {
 			throw new IllegalArgumentException("Cannot find file '" + fileRelativePath + "'");
 		}
 
+		// without an output path, the new file goes next to the original under the same
+		// name
 		File targetFile = null;
 		String convertedRelativePath = null;
 		if (outputRelativePath == null
 				|| (outputRelativePath = Utility.normalizePath(outputRelativePath.trim())).isEmpty()) {
 			String outputFileName = FilenameUtils.getBaseName(sourceFile.getName()) + "." + targetFormat;
-			targetFile = new File(sourceFile.getParentFile(), outputFileName);
+			targetFile = Utility.fileInFolder(sourceFile.getParent(), outputFileName);
 			convertedRelativePath = FilenameUtils.getPath(fileRelativePath) + outputFileName;
 		} else {
-			targetFile = new File(baseFolder + "/" + outputRelativePath);
+			targetFile = Utility.fileInFolder(baseFolder, outputRelativePath);
 			convertedRelativePath = outputRelativePath;
 		}
 
 		Unoserver unoserver = new Unoserver();
 		File convertedFile = unoserver.convertToFile(sourceFile, targetFormat, targetFile);
 
+		// the other servers get the new file too, through the storage of the space it
+		// is in
 		if (ClusterUtil.IS_CLUSTER) {
 			if (AssetUtility.USER_SPACE_KEY.equalsIgnoreCase(space)) {
 				AuthProvider provider = user.getPrimaryLogin();
@@ -99,7 +110,7 @@ public class ConvertFileUnoserverReactor extends AbstractReactor {
 				if (projectId != null && !(projectId.isEmpty())) {
 					ClusterUtil.pushUserAsset(projectId);
 				}
-			} else if (space == null || space.trim().isEmpty() || space.equals(AssetUtility.INSIGHT_SPACE_KEY)) {
+			} else if (!AssetUtility.isProject(space)) {
 				if (this.insight.getRoomId() != null) {
 					ClusterUtil.pushRoomAsync(this.insight.getRoomId());
 				} else if (this.insight.isSavedInsight()) {

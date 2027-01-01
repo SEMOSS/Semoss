@@ -43,7 +43,6 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.Callable;
-import java.util.stream.Stream;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -471,11 +470,9 @@ public abstract class AbstractMicrosoftGraphStorageEngine extends AbstractStorag
 		Map<Path, String> candidates = new LinkedHashMap<>();
 		List<String> skipped = new ArrayList<>();
 		if (Files.isDirectory(localRoot)) {
-			try (Stream<Path> stream = Files.walk(localRoot)) {
-				for (Path file : stream.filter(Files::isRegularFile).toList()) {
-					String relative = toRelativeKey(localRoot.relativize(file).toString());
-					addSyncCandidate(file, relative, storageFolder, remoteFiles, candidates, skipped);
-				}
+			for (Path file : listFilesToUpload(localRoot)) {
+				String relative = toRelativeKey(localRoot.relativize(file).toString());
+				addSyncCandidate(file, relative, storageFolder, remoteFiles, candidates, skipped);
 			}
 		} else {
 			String relative = localRoot.getFileName().toString().trim();
@@ -596,25 +593,29 @@ public abstract class AbstractMicrosoftGraphStorageEngine extends AbstractStorag
 	 * A directory keeps its internal structure below the target folder, and a named
 	 * file lands directly in it, which is the same shape the other engines use.
 	 * </p>
+	 *
+	 * @param localFilePath the local file or folder
+	 * @param storageFolder the normalized storage folder to upload into
+	 * @return each local file with the storage path it is uploaded to, empty for a
+	 *         folder without files
+	 * @throws Exception if nothing exists at the local path or the local folder
+	 *                   cannot be read
 	 */
 	private Map<Path, String> collectLocalFiles(String localFilePath, String storageFolder) throws Exception {
 		Map<Path, String> filesToUpload = new LinkedHashMap<>();
-		for (Path localPath : parseLocalPaths(localFilePath)) {
-			if (!Files.exists(localPath)) {
-				classLogger.error("File not found: {}", localPath);
-				continue;
+		Path localPath = getLocalPath(localFilePath);
+		if (!Files.exists(localPath)) {
+			classLogger.error("File not found: {}", localPath);
+			throw new IllegalArgumentException(
+					"The local file or folder to upload does not exist: " + localPath.getFileName());
+		} else if (Files.isDirectory(localPath)) {
+			for (Path file : listFilesToUpload(localPath)) {
+				String relative = toRelativeKey(localPath.relativize(file).toString());
+				filesToUpload.put(file, MicrosoftGraphDriveClient.joinPath(storageFolder, relative));
 			}
-			if (Files.isDirectory(localPath)) {
-				try (Stream<Path> stream = Files.walk(localPath)) {
-					for (Path file : stream.filter(Files::isRegularFile).toList()) {
-						String relative = toRelativeKey(localPath.relativize(file).toString());
-						filesToUpload.put(file, MicrosoftGraphDriveClient.joinPath(storageFolder, relative));
-					}
-				}
-			} else {
-				String name = localPath.getFileName().toString().trim();
-				filesToUpload.put(localPath, MicrosoftGraphDriveClient.joinPath(storageFolder, name));
-			}
+		} else {
+			String name = localPath.getFileName().toString().trim();
+			filesToUpload.put(localPath, MicrosoftGraphDriveClient.joinPath(storageFolder, name));
 		}
 		return filesToUpload;
 	}

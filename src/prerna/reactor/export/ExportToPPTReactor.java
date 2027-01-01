@@ -961,7 +961,7 @@ public class ExportToPPTReactor extends AbstractReactor {
 		String sheetAppender = "&sheet=" + panel.getSheetId();
 		String sessionId = ThreadStore.getSessionId();
 		String exportName = AbstractExportTxtReactor.getExportFileName(user, Utility.getRandomString(8), "png");
-		String imageLocation = this.insight.getInsightFolder() + DIR_SEPARATOR + exportName;
+		String imageLocation = getExportFile(exportName).getPath();
 		if (driver == null) {
 			driver = util.makeChromeDriver(baseUrl, imageUrl + sheetAppender + panelAppender, 800, 600);
 		}

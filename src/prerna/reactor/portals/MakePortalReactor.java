@@ -35,6 +35,10 @@ import java.io.Writer;
 import java.util.Locale;
 import java.util.Properties;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import freemarker.core.TemplateClassResolver;
 import freemarker.template.Configuration;
 import freemarker.template.Template;
 import freemarker.template.TemplateExceptionHandler;
@@ -48,35 +52,37 @@ import prerna.util.AssetUtility;
 import prerna.util.CmdExecUtil;
 import prerna.util.Utility;
 
-//MakePortal("b7ef29ce-92b3-4720-aece-f626ac48c424", "I3P", "Army")
+/**
+ * Creates a portal in a project from a repository of templates. It clones the
+ * repository into a folder of the portal's name in the {@code portals} folder
+ * of the project's assets, writes the values to {@code portal.properties}, and
+ * fills in the {@code pom.xml} templates with them. The user has to be able to
+ * edit the project.
+ *
+ * <p>
+ * Example: {@code MakePortal("b7ef29ce-92b3-4720-aece-f626ac48c424", "I3P",
+ * "Army")}
+ * </p>
+ */
 public class MakePortalReactor extends AbstractReactor {
+
+	private static final Logger classLogger = LogManager.getLogger(MakePortalReactor.class);
 
 	private static final String PORTAL_NAME = "portalName";
 	private static final String CLIENT = "client";
 	private static final String VERSION = "version";
 	private static final String ARCHETYPE = "archetype";
-	// specifies whether to reconfig only or create a new portal from
-	// scratch
-	private static final String RECONF = "reconf";
 
-	// Inputs - portalName - Artifact ID, Client name - Group ID, Version (0.0.1
-	// Default) - Version not given, Archetype (Simple Portal Default) - If not
-	// given
+	// portalName is the artifact id and client the group id of the poms. version is
+	// 0.0.1 and archetype the default repository when they are not given
 
 	public MakePortalReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), PORTAL_NAME, CLIENT, VERSION, ARCHETYPE,
-				RECONF };
-		this.keyRequired = new int[] { 1, 1, 1, 0, 0, 0 };
+		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), PORTAL_NAME, CLIENT, VERSION, ARCHETYPE };
+		this.keyRequired = new int[] { 1, 1, 1, 0, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
-
-		// pulls the template from github.com/semoss/{Archetype}.git
-		// creates a portal name folder in the app_asset/version
-		// writes the details into a properties file
-		// replaces the pom with the specified artifactId etc.
-		// Prints out it is ready to start building source code
 		organizeKeys();
 
 		User user = this.insight.getUser();
@@ -86,7 +92,8 @@ public class MakePortalReactor extends AbstractReactor {
 					"Project does not exist or user does not have access to edit the project");
 		}
 
-		String portalName = keyValue.get(keysToGet[1]);
+		// the portal is a folder of this name directly in the portals folder
+		String portalName = Utility.requireSafePathSegment(keyValue.get(keysToGet[1]), "portal name");
 		String client = keyValue.get(keysToGet[2]);
 
 		String version = "0.0.1";
@@ -99,7 +106,6 @@ public class MakePortalReactor extends AbstractReactor {
 			archetype = keyValue.get(keysToGet[4]);
 		}
 
-		// will come to reconf shortly
 		Properties projectValues = new Properties();
 		projectValues.put(PORTAL_NAME, portalName);
 		projectValues.put(CLIENT, client);
@@ -113,74 +119,123 @@ public class MakePortalReactor extends AbstractReactor {
 			pullGit(projectFolder, archetype, portalName);
 			writePortalProperties(projectFolder + "/portals", projectValues, portalName);
 			convertAllTemplates(projectFolder + "/portals", projectValues, portalName);
+		} catch (IllegalArgumentException e) {
+			// these messages are written for the user
+			throw e;
 		} catch (Exception e) {
-			// TODO Auto-generated catch block
-			// classLogger.error(Constants.STACKTRACE, e);
-			return NounMetadata.getErrorNounMessage(e.getLocalizedMessage());
+			classLogger.error("Failed to create the portal {} in project {}", Utility.cleanLogString(portalName),
+					projectId, e);
+			return NounMetadata.getErrorNounMessage("Unable to create portal " + portalName + " from its repository");
 		}
 
 		return NounMetadata.getSuccessNounMessage("Successfully created portal " + portalName);
 	}
 
-	// app/version/assets/portals
+	/**
+	 * Clones the repository with the starting code of a portal into the folder of
+	 * the portals.
+	 *
+	 * @param projectFolder the assets folder of the project
+	 * @param archetype     the web address of the repository, or the name of one of
+	 *                      the SEMOSS organization on GitHub
+	 * @param portalName    the name of the folder to clone it to
+	 * @throws IllegalArgumentException when the project has a portal of that name,
+	 *                                  or the repository cannot be cloned
+	 */
 	private void pullGit(String projectFolder, String archetype, String portalName) {
-		String mountName = Utility.getRandomString(5);
-
 		String portalFolder = projectFolder + "/portals";
 
 		File portalFolderFile = new File(portalFolder);
 		if (!portalFolderFile.exists()) {
 			portalFolderFile.mkdir();
 		}
+		File newPortal = new File(portalFolderFile, portalName);
+		if (newPortal.exists()) {
+			throw new IllegalArgumentException("The project already has a portal named " + portalName);
+		}
 
 		CmdExecUtil util = new CmdExecUtil(this.insight.getUser(), this.insight.getInsightId(), portalFolder);
 
-		if (!archetype.startsWith("http")) { // this is our local repo pull from it
+		// a name without an address is a repository of SEMOSS on GitHub
+		if (!Utility.isWebAddress(archetype)) {
 			archetype = "https://github.com/semoss/" + archetype;
 		}
 
-		util.executeCommand("git clone " + archetype + " " + portalName);
-
-		// this should complete the process of git
+		String answer = util.executeCommand(
+				"git clone -- " + CmdExecUtil.quoteArgument(archetype) + " " + CmdExecUtil.quoteArgument(portalName));
+		// a clone that fails leaves no folder, and its output says why
+		if (!newPortal.isDirectory()) {
+			classLogger.error("Failed to clone the repository of the portal {}: {}", Utility.cleanLogString(portalName),
+					Utility.cleanLogString(answer));
+			throw new IllegalArgumentException("Unable to clone the repository of portal " + portalName);
+		}
 	}
 
+	/**
+	 * Writes the values that the templates are filled in with to
+	 * {@code portal.properties} in the folder of the portal.
+	 *
+	 * @param projectFolder the folder that holds the portal
+	 * @param projectValues the values
+	 * @param portalName    the name of the portal
+	 * @throws Exception when the file cannot be written
+	 */
 	private void writePortalProperties(String projectFolder, Properties projectValues, String portalName)
 			throws Exception {
-		File file = new File(projectFolder + "/" + portalName + "/portal.properties");
-		PrintWriter pw = new PrintWriter(new FileWriter(file));
-
-		projectValues.list(pw);
-		pw.flush();
-		pw.close();
+		File file = Utility.fileInFolder(projectFolder + "/" + portalName, "portal.properties");
+		try (PrintWriter pw = new PrintWriter(new FileWriter(file))) {
+			projectValues.list(pw);
+		}
 	}
 
+	/**
+	 * Fills in the three {@code pom.xml} templates of a portal: its own, the one of
+	 * the back end, and the one of the front end.
+	 *
+	 * @param projectFolder the folder that holds the portal
+	 * @param projectValues the values to fill in
+	 * @param portalName    the name of the portal
+	 * @throws Exception when a template is missing or cannot be filled in
+	 */
 	private void convertAllTemplates(String projectFolder, Properties projectValues, String portalName)
 			throws Exception {
 		String portalFolder = projectFolder + "/" + portalName;
 		portalFolder = portalFolder.replace("\\", "/");
 
+		// each pom is checked to be inside the folder of the portal before it is
+		// written
+
 		// main pom
 		String inputFile = "pom.xml";
-		String outputFile = portalFolder + "/pom.xml";
-		convertTemplateToProject(projectValues, portalName, portalFolder, inputFile, outputFile);
+		String outputFile = Utility.fileInFolder(portalFolder, "pom.xml").getPath();
+		convertTemplateToProject(projectValues, portalFolder, inputFile, outputFile);
 
 		// be pom
 		String beFolder = portalFolder + "/be";
 		inputFile = "pom.xml";
-		outputFile = beFolder + "/pom.xml";
-		convertTemplateToProject(projectValues, portalName, beFolder, inputFile, outputFile);
+		outputFile = Utility.fileInFolder(portalFolder, "be/pom.xml").getPath();
+		convertTemplateToProject(projectValues, beFolder, inputFile, outputFile);
 
 		// fe pom
 		String feFolder = portalFolder + "/fe";
 		inputFile = "pom.xml";
-		outputFile = feFolder + "/pom.xml";
-		convertTemplateToProject(projectValues, portalName, feFolder, inputFile, outputFile);
+		outputFile = Utility.fileInFolder(portalFolder, "fe/pom.xml").getPath();
+		convertTemplateToProject(projectValues, feFolder, inputFile, outputFile);
 
 	}
 
-	private void convertTemplateToProject(Properties projectValues, String archetype, String templateDir,
-			String inputFileName, String outputFileName) throws Exception {
-		// navigate to the archetype folder
+	/**
+	 * Fills in one template and writes the result to a file, which can be the
+	 * template itself.
+	 *
+	 * @param projectValues  the values to fill in
+	 * @param templateDir    the folder of the template
+	 * @param inputFileName  the file name of the template
+	 * @param outputFileName the full path of the file to write
+	 * @throws Exception when the template is missing or cannot be filled in
+	 */
+	private void convertTemplateToProject(Properties projectValues, String templateDir, String inputFileName,
+			String outputFileName) throws Exception {
 		Configuration cfg = new Configuration();
 
 		cfg.setIncompatibleImprovements(new Version(2, 3, 20));
@@ -188,8 +243,9 @@ public class MakePortalReactor extends AbstractReactor {
 		cfg.setLocale(Locale.US);
 		cfg.setTemplateExceptionHandler(TemplateExceptionHandler.RETHROW_HANDLER);
 		cfg.setDirectoryForTemplateLoading(new File(templateDir));
+		// a template only fills in values and creates no Java objects
+		cfg.setNewBuiltinClassResolver(TemplateClassResolver.ALLOWS_NOTHING_RESOLVER);
 
-		// there are three templates here - main pom followed by BE followed by FE
 		Template t = cfg.getTemplate(inputFileName);
 		Writer out = new StringWriter();
 		t.process(projectValues, out);
@@ -200,9 +256,6 @@ public class MakePortalReactor extends AbstractReactor {
 		try (FileWriter outputWriter = new FileWriter(new File(outputFileName))) {
 
 			outputWriter.write(outputString);
-
-			outputWriter.flush();
-			outputWriter.close();
 		}
 	}
 }

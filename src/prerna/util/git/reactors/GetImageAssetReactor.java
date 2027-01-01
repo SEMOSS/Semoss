@@ -71,44 +71,42 @@ public class GetImageAssetReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		organizeKeys();
 
-		// check if user is logged in
 		String space = this.keyValue.get(this.keysToGet[2]);
 		String assetFolder = AssetUtility.getRootFolderPath(this.insight, space, false);
 
-		// relative path is used for git if the insight is saved
-		String assetDir = "";
-		if (space == null || AssetUtility.INSIGHT_SPACE_KEY.equalsIgnoreCase(space)) {
-			if (this.insight.isSavedInsight()) {
-				assetDir = AssetUtility.getAssetRelativePath(this.insight, space);
-			} else {
-				// get temp insight folder
-				assetFolder = this.insight.getInsightFolder();
-			}
-		} else {
-			// user space + app holds assets in assets folder
-			assetDir = "assets";
-		}
-
 		// specify a file
 		String asset = Utility.normalizePath(keyValue.get(keysToGet[0]));
+		File image = Utility.fileInFolder(assetFolder, asset);
 		// grab the version
 		String version = null;
 		if (keyValue.containsKey(keysToGet[1])) {
 			version = keyValue.get(keysToGet[1]);
 		}
 
-		// I need a better way than output
-		// probably write the file and volley the file ?
-		byte[] output = GitRepoUtils.getBinary(version, assetDir + "/" + asset, assetFolder);
-		// try to see if I can convert to a string data URI and give it
+		byte[] output = null;
+		if (version == null) {
+			output = GitRepoUtils.getBinary(null, asset, assetFolder);
+		} else {
+			String repository = AssetUtility.getRepositoryFolder(assetFolder, space);
+			String path = image.getPath().replace("\\", "/");
+			if (path.startsWith(repository + "/")) {
+				output = GitRepoUtils.getBinary(version, path.substring(repository.length() + 1), repository);
+			}
+		}
+		if (output == null) {
+			throw new IllegalArgumentException("Unable to read image " + asset);
+		}
+		// the tag holds the image as a data URI
 		StringWriter sw = new StringWriter();
 		String encodedString = Base64.getEncoder().encodeToString(output);
-		String mimeType = "image/png";
+		String mimeType = null;
 		try {
-			mimeType = Files.probeContentType(new File(assetFolder + "/" + assetDir + "/" + asset).toPath());
+			mimeType = Files.probeContentType(image.toPath());
 		} catch (IOException e) {
-			// TODO Auto-generated catch block
-			classLogger.error("Failed to probe content type for image asset {}", asset, e);
+			classLogger.error("Failed to probe content type for image asset {}", Utility.cleanLogString(asset), e);
+		}
+		if (mimeType == null) {
+			mimeType = "image/png";
 		}
 
 		sw.write("<img src='data:" + mimeType + ";base64," + encodedString + "'>");

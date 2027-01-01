@@ -943,7 +943,7 @@ class PandasFrameUnitTests {
 			joinCols.add(joinMap);
 			List<String> comparators = List.of("==");
 
-			frame.merge("merged", "left", "right", "inner", joinCols, comparators, false);
+			frame.merge("merged", "left", "right", "inner.join", joinCols, comparators, false);
 
 			verify(mockTranslator).runScript(anyString());
 		}

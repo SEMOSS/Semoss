@@ -36,6 +36,8 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.utils.SecurityEngineUtils;
+import prerna.cluster.util.ClusterUtil;
+import prerna.cluster.util.CopyFilesToEngineRunner;
 import prerna.engine.api.IVectorDatabaseEngine;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
@@ -46,6 +48,11 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
 
+/**
+ * Saves a file in the documents folder of a vector database, as the document
+ * its entries come from. The file is found there by the name of the source,
+ * which is the name of the file unless the caller sends another one.
+ */
 public class VectorAttachFileToSourceReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(VectorAttachFileToSourceReactor.class);
@@ -79,16 +86,19 @@ public class VectorAttachFileToSourceReactor extends AbstractReactor {
 			fileName = FilenameUtils.getName(fileLocation);
 		}
 
-		String finalVectorDbFile = vectorDbDocumentFilePath + "/" + fileName;
-
 		File source = new File(fileLocation);
-		File dest = new File(finalVectorDbFile);
+		File dest = Utility.fileInFolder(vectorDbDocumentFilePath, fileName);
 		try {
 			FileUtils.copyFile(source, dest);
 		} catch (IOException e) {
 			classLogger.error("Could not copy {} to {}", source, dest, e);
-			throw new IllegalArgumentException(
-					"Error occurred while copying file. Detailed message = " + e.getMessage());
+			throw new IllegalArgumentException("Unable to copy file '"
+					+ this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey()) + "' into the vector database", e);
+		}
+		if (ClusterUtil.IS_CLUSTER) {
+			// the other servers get the document through the storage of the engine
+			Thread.ofVirtual().start(new CopyFilesToEngineRunner(engineId, vectorDatabase.getCatalogType(),
+					new String[] { dest.getAbsolutePath() }));
 		}
 		return new NounMetadata(true, PixelDataType.BOOLEAN);
 	}

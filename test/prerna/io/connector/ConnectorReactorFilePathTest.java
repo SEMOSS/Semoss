@@ -136,7 +136,8 @@ class ConnectorReactorFilePathTest {
 	@ParameterizedTest(name = "{0}: {1}")
 	@MethodSource("everythingElse")
 	void anythingElseIsRefusedBeforeTheProviderIsCalled(Upload upload, String path) throws Exception {
-		assertEquals("No file exists in the insight folder at: " + path, failure(upload, path));
+		assertEquals("No file exists in the insight folder at: " + path + ". Paths are relative to the insight folder",
+				failure(upload, path));
 	}
 
 	static List<Upload> everyUpload() {

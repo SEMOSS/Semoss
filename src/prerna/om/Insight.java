@@ -29,6 +29,8 @@ package prerna.om;
 
 import java.io.File;
 import java.io.Serializable;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -52,6 +54,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
 import prerna.algorithm.api.ITableDataFrame;
+import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
@@ -83,6 +86,13 @@ import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.insight.InsightUtility;
 
+/**
+ * One open insight, which is the workspace a user's pixels run in. It holds the
+ * user, the recipe of pixels that ran, the variables and frames they made, the
+ * sheets and panels, the running tasks, the uploaded and exported files, the
+ * project context, and the R, Python and shell helpers. A saved insight also
+ * has the id of its project and its own id there.
+ */
 public class Insight implements Serializable {
 
 	private static final long serialVersionUID = 1L;
@@ -150,9 +160,9 @@ public class Insight implements Serializable {
 	private transient PyTranslator pyTranslator;
 
 	/*
-	 * TODO: find a better way of doing this keep a list of all the files that are
-	 * used to create this insight this is important so we can save those files into
-	 * full databases if the insight is saved
+	 * TODO: find a better way to keep the list of files that are used to create
+	 * this insight. The list is needed to save those files into full databases when
+	 * the insight is saved
 	 */
 	private transient String insightFolder;
 	private transient boolean insightFolderGranted;
@@ -202,17 +212,15 @@ public class Insight implements Serializable {
 	////////////////////////////////////////////////////////////////
 
 	/**
-	 * Creates a new transient (unsaved) insight with default task-queue capacity. A
-	 * default sheet is added so legacy pixels that omit an explicit sheet still
-	 * work correctly.
+	 * Creates a new transient (unsaved) insight with the default recipe capacity. A
+	 * default sheet is added, which pixels that do not name a sheet use.
 	 */
 	public Insight() {
 		loadDefaultSettings(500);
 
 		{
-			// add a default insight
-			// this is because old pixels didn't have an insight sheet
-			// and dont want those recipes to break
+			// add a default sheet
+			// a recipe whose pixels do not name a sheet puts its panels on this one
 			insightSheets.put(DEFAULT_SHEET_ID, new InsightSheet(DEFAULT_SHEET_ID, DEFAULT_SHEET_LABEL));
 		}
 	}
@@ -243,8 +251,8 @@ public class Insight implements Serializable {
 
 	/**
 	 * Initializes fields that are common to all constructors: pixel list, task
-	 * store, and a fresh insight ID. Also applies any server-level pragma defaults
-	 * and, when chroot is enabled, symlinks the insight folder for the user.
+	 * store, and a fresh insight ID. Also applies the cache pragma of the server,
+	 * X_CACHE, when it is set.
 	 *
 	 * @param capacity initial capacity for the pixel list
 	 */
@@ -253,15 +261,10 @@ public class Insight implements Serializable {
 		this.taskStore = new TaskStore();
 		this.insightId = GUID.v7().toUUID().toString();
 
-		// put the pragmap
+		// the cache pragma every insight on this server starts with
 		if (Utility.getDIHelperProperty("X_CACHE") != null
 				&& !Utility.getDIHelperProperty("X_CACHE").trim().isEmpty()) {
 			this.pragmap.put("xCache", Utility.getDIHelperProperty("X_CACHE").trim());
-		}
-		// put the pragmap
-		if (this.user != null) {
-			// asks for the folder, which grants it to the user's sandbox
-			getInsightFolder();
 		}
 	}
 
@@ -354,15 +357,14 @@ public class Insight implements Serializable {
 				try {
 					runner.runPixel(pixelString, this);
 				} catch (SemossPixelException e) {
-					classLogger.error("Pixel execution halted for insight '{}', pixel: '{}'. Reason: {}",
-							this.insightId, pixelString, e.getMessage(), e);
+					classLogger.error("Pixel execution halted for insight '{}', pixel: '{}'", this.insightId,
+							Utility.cleanLogString(pixelString), e);
 					if (!e.isContinueThreadOfExecution()) {
 						break;
 					}
 				} catch (Exception e) {
-					classLogger.error(
-							"Unexpected error during pixel execution for insight '{}', pixel: '{}'. Error: {}",
-							this.insightId, pixelString, e.getMessage(), e);
+					classLogger.error("Unexpected error during pixel execution for insight '{}', pixel: '{}'",
+							this.insightId, Utility.cleanLogString(pixelString), e);
 				}
 			}
 		}
@@ -477,92 +479,88 @@ public class Insight implements Serializable {
 		synchronized (this) {
 			// set the mode
 			setRunSavedInsightMode(true);
+			try {
+				Map<String, NounMetadata> currentParameters = this.varStore.pullParameters();
+				Map<String, NounMetadata> preAppliedParameters = this.varStore.pullPreAppliedParameters();
 
-			Map<String, NounMetadata> currentParameters = this.varStore.pullParameters();
-			Map<String, NounMetadata> preAppliedParameters = this.varStore.pullPreAppliedParameters();
-
-			// always add the insight config
-			boolean hasInsightConfig = false;
-			if (appendInsightConfig) {
-				NounMetadata noun = varStore.get(SetInsightConfigReactor.INSIGHT_CONFIG);
-				if (noun != null) {
-					Gson gson = new GsonBuilder().disableHtmlEscaping().create();
-					StringBuilder builder = new StringBuilder("META | SetInsightConfig(");
-					builder.append(gson.toJson(noun.getValue()));
-					builder.append(");");
-					Pixel pixel = this.pixelList.addPixel(builder.toString());
-					pixel.setMeta(true);
-					hasInsightConfig = true;
+				// always add the insight config
+				boolean hasInsightConfig = false;
+				if (appendInsightConfig) {
+					NounMetadata noun = varStore.get(SetInsightConfigReactor.INSIGHT_CONFIG);
+					if (noun != null) {
+						Gson gson = new GsonBuilder().disableHtmlEscaping().create();
+						StringBuilder builder = new StringBuilder("META | SetInsightConfig(");
+						builder.append(gson.toJson(noun.getValue()));
+						builder.append(");");
+						Pixel pixel = this.pixelList.addPixel(builder.toString());
+						pixel.setMeta(true);
+						hasInsightConfig = true;
+					}
 				}
-			}
 
-			// clear the insight
-			// dropping frames and everything in the varstore
-			InsightUtility.clearInsight(this, false);
-			// clear the sheets and add the default one
-			this.insightSheets.clear();
-			if (!this.isSavedInsight()) {
-				this.insightSheets.put(DEFAULT_SHEET_ID, new InsightSheet(DEFAULT_SHEET_ID, DEFAULT_SHEET_LABEL));
-			}
-			// clear the panels
-			this.insightPanels.clear();
-			if (appendPanel0) {
-				this.insightPanels.put("0", new InsightPanel("0", DEFAULT_SHEET_ID));
-			}
-
-			// copy over the recipe to a new list
-			// and clear the current container
-			// maintain the pixelIds so they are consistent
-			List<String> currentPixelIds = this.pixelList.getNonMetaPixelIds();
-			List<Map<String, Object>> currentPixelPositions = this.pixelList.getNonMetaPixelPositions();
-			// grab all the pixel recipes
-			List<String> currentRecipe = this.pixelList.getPixelRecipe();
-			// int counterVal = this.pixelList.getCounter();
-
-			// create a new pixelList
-			this.pixelList = new PixelList(currentRecipe.size());
-
-			// add back the insight parameters
-			// so that we can set the value inside of them
-			for (String paramKey : currentParameters.keySet()) {
-				this.varStore.put(paramKey, currentParameters.get(paramKey));
-			}
-
-			// add back the preApplied parameters
-			// so that we can set the value inside of them
-			for (String paramKey : preAppliedParameters.keySet()) {
-				this.varStore.put(paramKey, preAppliedParameters.get(paramKey));
-			}
-
-			// execution
-			PixelRunner results = getPixelRunner();
-			results.setMaintainErrors(true);
-			runPixel(results, currentRecipe);
-			// now update the pixel list to the new ids
-			// realize the pixel objects are the same
-			List<Pixel> pixelReturns = results.getReturnPixelList();
-			int size = pixelReturns.size();
-			if (hasInsightConfig) {
-				size--;
-			}
-			for (int i = 0; i < size; i++) {
-				String id = currentPixelIds.get(i);
-				Map<String, Object> position = currentPixelPositions.get(i);
-				Pixel p = pixelReturns.get(i);
-				p.setId(id);
-				if (position != null && !position.isEmpty()) {
-					p.setPositionMap(position);
+				// clear the insight
+				// dropping frames and everything in the varstore
+				InsightUtility.clearInsight(this, false);
+				// clear the sheets and add the default one
+				this.insightSheets.clear();
+				if (!this.isSavedInsight()) {
+					this.insightSheets.put(DEFAULT_SHEET_ID, new InsightSheet(DEFAULT_SHEET_ID, DEFAULT_SHEET_LABEL));
 				}
-			}
-			this.pixelList.recalculateIdToIndexHash();
-			// and set the counter properly
-			// so that way the counter doesn't exponentially
-			// increase with every rerun
-			// this.pixelList.setCounter(counterVal);
+				// clear the panels
+				this.insightPanels.clear();
+				if (appendPanel0) {
+					this.insightPanels.put("0", new InsightPanel("0", DEFAULT_SHEET_ID));
+				}
 
-			// set the mode back
-			setRunSavedInsightMode(false);
-			return results;
+				// copy over the recipe to a new list
+				// and clear the current container
+				// maintain the pixelIds so they are consistent
+				List<String> currentPixelIds = this.pixelList.getNonMetaPixelIds();
+				List<Map<String, Object>> currentPixelPositions = this.pixelList.getNonMetaPixelPositions();
+				// grab all the pixel recipes
+				List<String> currentRecipe = this.pixelList.getPixelRecipe();
+
+				// create a new pixelList
+				this.pixelList = new PixelList(currentRecipe.size());
+
+				// add back the insight parameters
+				// so that we can set the value inside of them
+				for (String paramKey : currentParameters.keySet()) {
+					this.varStore.put(paramKey, currentParameters.get(paramKey));
+				}
+
+				// add back the preApplied parameters
+				// so that we can set the value inside of them
+				for (String paramKey : preAppliedParameters.keySet()) {
+					this.varStore.put(paramKey, preAppliedParameters.get(paramKey));
+				}
+
+				// execution
+				PixelRunner results = getPixelRunner();
+				results.setMaintainErrors(true);
+				runPixel(results, currentRecipe);
+				// now update the pixel list to the new ids
+				// realize the pixel objects are the same
+				List<Pixel> pixelReturns = results.getReturnPixelList();
+				int size = pixelReturns.size();
+				if (hasInsightConfig) {
+					size--;
+				}
+				for (int i = 0; i < size; i++) {
+					String id = currentPixelIds.get(i);
+					Map<String, Object> position = currentPixelPositions.get(i);
+					Pixel p = pixelReturns.get(i);
+					p.setId(id);
+					if (position != null && !position.isEmpty()) {
+						p.setPositionMap(position);
+					}
+				}
+				this.pixelList.recalculateIdToIndexHash();
+				return results;
+			} finally {
+				// set the mode back
+				setRunSavedInsightMode(false);
+			}
 		}
 	}
 
@@ -626,7 +624,7 @@ public class Insight implements Serializable {
 	 * but does not persist to the session afterward and does not affect other
 	 * concurrent threads.
 	 * <p>
-	 * In a normal (non-scoped) execution the instance fields are updated as before.
+	 * In a normal (non-scoped) execution the instance fields are updated.
 	 *
 	 * @param projectId the project to switch to
 	 * @return true if the context was successfully updated; false if the user lacks
@@ -909,13 +907,15 @@ public class Insight implements Serializable {
 	 * Returns the user's ID for a specific auth provider.
 	 *
 	 * @param provider the auth provider to look up
-	 * @return the user ID string, or "-1" if no user is set
+	 * @return the user ID string, or "-1" if no user is set or the user has no
+	 *         login with the provider
 	 */
 	public String getUserId(AuthProvider provider) {
-		if (this.user == null) {
+		AccessToken token = this.user == null ? null : this.user.getAccessToken(provider);
+		if (token == null) {
 			return "-1";
 		}
-		return user.getAccessToken(provider).getId();
+		return token.getId();
 	}
 
 	/**
@@ -1106,20 +1106,11 @@ public class Insight implements Serializable {
 	 * @param sql          the SQL to execute
 	 * @param srcFrameName the frame to query; null or empty uses the current frame
 	 * @return the query result object
-	 * @throws IllegalArgumentException if the named frame cannot be found
+	 * @throws IllegalArgumentException if the named frame cannot be found, or no
+	 *                                  name is given and there is no current frame
 	 */
 	public Object query(String sql, String srcFrameName) {
-		ITableDataFrame frame = null;
-		if (srcFrameName != null && !srcFrameName.isEmpty()) {
-			NounMetadata noun = this.varStore.get(srcFrameName);
-			if (noun == null) {
-				throw new IllegalArgumentException("Unable to find frame = " + srcFrameName);
-			}
-			frame = (ITableDataFrame) noun.getValue();
-		} else {
-			frame = getCurrentFrame();
-		}
-		return frame.querySQL(sql);
+		return getFrameToQuery(srcFrameName).querySQL(sql);
 	}
 
 	/**
@@ -1128,20 +1119,11 @@ public class Insight implements Serializable {
 	 * @param sql          the SQL to execute
 	 * @param srcFrameName the frame to query; null or empty uses the current frame
 	 * @return the CSV result
-	 * @throws IllegalArgumentException if the named frame cannot be found
+	 * @throws IllegalArgumentException if the named frame cannot be found, or no
+	 *                                  name is given and there is no current frame
 	 */
 	public Object queryCSV(String sql, String srcFrameName) {
-		ITableDataFrame frame = null;
-		if (srcFrameName != null && !srcFrameName.isEmpty()) {
-			NounMetadata noun = this.varStore.get(srcFrameName);
-			if (noun == null) {
-				throw new IllegalArgumentException("Unable to find frame = " + srcFrameName);
-			}
-			frame = (ITableDataFrame) noun.getValue();
-		} else {
-			frame = getCurrentFrame();
-		}
-		return frame.queryCSV(sql);
+		return getFrameToQuery(srcFrameName).queryCSV(sql);
 	}
 
 	/**
@@ -1150,20 +1132,34 @@ public class Insight implements Serializable {
 	 * @param sql          the SQL to execute
 	 * @param srcFrameName the frame to query; null or empty uses the current frame
 	 * @return the JSON result
-	 * @throws IllegalArgumentException if the named frame cannot be found
+	 * @throws IllegalArgumentException if the named frame cannot be found, or no
+	 *                                  name is given and there is no current frame
 	 */
 	public Object queryJSON(String sql, String srcFrameName) {
-		ITableDataFrame frame = null;
+		return getFrameToQuery(srcFrameName).queryJSON(sql);
+	}
+
+	/**
+	 * Finds the frame a SQL query runs on.
+	 *
+	 * @param srcFrameName the name of the frame; null or empty for the current one
+	 * @return the frame
+	 * @throws IllegalArgumentException if the named frame cannot be found, or no
+	 *                                  name is given and there is no current frame
+	 */
+	private ITableDataFrame getFrameToQuery(String srcFrameName) {
 		if (srcFrameName != null && !srcFrameName.isEmpty()) {
 			NounMetadata noun = this.varStore.get(srcFrameName);
 			if (noun == null) {
 				throw new IllegalArgumentException("Unable to find frame = " + srcFrameName);
 			}
-			frame = (ITableDataFrame) noun.getValue();
-		} else {
-			frame = getCurrentFrame();
+			return (ITableDataFrame) noun.getValue();
 		}
-		return frame.queryJSON(sql);
+		ITableDataFrame frame = getCurrentFrame();
+		if (frame == null) {
+			throw new IllegalArgumentException("The insight has no frame to query");
+		}
+		return frame;
 	}
 
 	/**
@@ -1259,13 +1255,14 @@ public class Insight implements Serializable {
 
 	/**
 	 * Sets the final view options (query struct, task options, and formatter) on
-	 * the named panel and records it as the last-touched panel.
+	 * the named panel and records it as the last-touched panel. A panel ID that the
+	 * insight does not have is only recorded.
 	 *
 	 * @param panelId     the target panel ID
 	 * @param qs          the query struct defining what was visualized
 	 * @param taskOptions the task/visualization options
 	 * @param formatter   the output formatter
-	 * @throws NullPointerException if the panel does not exist
+	 * @throws NullPointerException if the ID is registered without a panel
 	 */
 	public void setFinalViewOptions(String panelId, SelectQueryStruct qs, TaskOptions taskOptions,
 			IFormatter formatter) {
@@ -1635,7 +1632,8 @@ public class Insight implements Serializable {
 	 * @throws NullPointerException if no user is bound to this insight
 	 */
 	public CmdExecUtil getCmdUtil() {
-		if (getUser() == null) {
+		User user = getUser();
+		if (user == null) {
 			throw new NullPointerException("No user defined within the insight to get the shell utilities");
 		}
 		if (this.cmdUtil == null) {
@@ -1643,9 +1641,9 @@ public class Insight implements Serializable {
 			if (this.contextProjectId != null) {
 				String appRootFolder = AssetUtility.getProjectAssetsFolder(this.contextProjectName,
 						this.contextProjectId);
-				this.cmdUtil = new CmdExecUtil(this.user, this.insightId, appRootFolder);
+				this.cmdUtil = new CmdExecUtil(user, this.insightId, appRootFolder);
 			} else if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
-				this.cmdUtil = new CmdExecUtil(this.user, this.insightId, "/");
+				this.cmdUtil = new CmdExecUtil(user, this.insightId, "/");
 			}
 		}
 		return this.cmdUtil;
@@ -1744,11 +1742,10 @@ public class Insight implements Serializable {
 				// multiple locations
 				// need to grab from engine
 				this.appFolder = AssetUtility.getProjectAssetsFolder(this.projectName, this.projectId);
-				// if this folder does not exist create it and git init it
+				// if this folder does not exist create it
 				File file = new File(appFolder);
 				if (!file.exists()) {
 					file.mkdir();
-					// GitRepoUtils.init(appFolder);
 				}
 			}
 		}
@@ -1781,8 +1778,8 @@ public class Insight implements Serializable {
 	/**
 	 * Resolves a (possibly relative) file path to an absolute path anchored at the
 	 * insight folder. Paths beginning with {@code INSIGHT_FOLDER} are expanded to
-	 * the real folder path. Relative paths are prefixed with the insight folder and
-	 * the platform directory separator.
+	 * the real folder path. Other paths are prefixed with the insight folder,
+	 * except one that already names an existing file, which is returned as it is.
 	 *
 	 * @param filePath the path to resolve
 	 * @return the absolute path
@@ -1821,11 +1818,12 @@ public class Insight implements Serializable {
 
 	/**
 	 * Returns the absolute filesystem path for an export file registered under the
-	 * given key.
+	 * given key, found as {@link #getInsightFileLocation(InsightFile)} does.
 	 *
 	 * @param uniqueKey the registration key
 	 * @return the absolute file path
-	 * @throws IllegalArgumentException if the key is not found
+	 * @throws IllegalArgumentException if the key is not found, or a symbolic link
+	 *                                  leads to another file
 	 */
 	public String getExportFileLocation(String uniqueKey) {
 		InsightFile insightFile = this.exportInsightFiles.get(uniqueKey);
@@ -1833,8 +1831,29 @@ public class Insight implements Serializable {
 			throw new IllegalArgumentException(
 					"The unique key '" + uniqueKey + "' is an incorrect identifier for the file");
 		}
-		String fileLocation = insightFile.getFilePath();
-		return getAbsoluteInsightFolderPath(fileLocation);
+		return getInsightFileLocation(insightFile);
+	}
+
+	/**
+	 * Finds a file the insight loaded or exported. It is checked each time, since a
+	 * script can put a symbolic link in place of the file, or of a folder above it,
+	 * at any time.
+	 *
+	 * @param insightFile the file as the insight registered it
+	 * @return the absolute file path, which may not exist
+	 * @throws IllegalArgumentException if a symbolic link leads to another file
+	 */
+	public String getInsightFileLocation(InsightFile insightFile) {
+		String fileLocation = Utility.normalizePath(getAbsoluteInsightFolderPath(insightFile.getFilePath()));
+		String folder = Utility.normalizePath(getInsightFolder());
+		if (fileLocation.startsWith(folder + "/")) {
+			return Utility.fileInFolder(folder, fileLocation.substring(folder.length())).getPath();
+		}
+		// a reactor can also export a file it made in another space
+		if (Files.isSymbolicLink(Path.of(fileLocation))) {
+			throw new IllegalArgumentException("The file is a link to another file");
+		}
+		return fileLocation;
 	}
 
 	/**
@@ -2083,13 +2102,16 @@ public class Insight implements Serializable {
 
 	/**
 	 * Enqueues a message to be delivered to the frontend on the next flush.
-	 * Messages are held in a bounded blocking queue; if the queue is full the call
-	 * will block until space is available.
+	 * Messages are held in a queue with a fixed capacity of 1024. A message that
+	 * does not fit is logged and left out.
 	 *
 	 * @param noun the NounMetadata message to enqueue
 	 */
 	public void addDelayedMessage(NounMetadata noun) {
-		this.delayedMessages.add(noun);
+		if (!this.delayedMessages.offer(noun)) {
+			classLogger.warn("Left out a message of insight {} because too many are waiting to be sent: {}",
+					this.insightId, Utility.cleanLogString(noun.getValue() + ""));
+		}
 	}
 
 	/**
@@ -2149,8 +2171,9 @@ public class Insight implements Serializable {
 	}
 
 	/**
-	 * Replaces the SQL and wrapper associated with an existing ID. The old SQL
-	 * entry is removed from the wrapper map and the new one is inserted.
+	 * Replaces the SQL and wrapper associated with an existing ID. The new SQL is
+	 * added to the wrapper map and the entry of the SQL it replaces is removed,
+	 * unless the two are equal.
 	 *
 	 * @param id      the existing wrapper ID
 	 * @param sql     the replacement SQL expression
@@ -2160,6 +2183,9 @@ public class Insight implements Serializable {
 		String origSql = this.id2SQLMapper.get(id);
 		id2SQLMapper.put(id, sql);
 		this.sqlWrapperMap.put(sql, wrapper);
-		this.sqlWrapperMap.remove(origSql);
+		// the same SQL again keeps its entry, which holds the new wrapper
+		if (!sql.equals(origSql)) {
+			this.sqlWrapperMap.remove(origSql);
+		}
 	}
 }

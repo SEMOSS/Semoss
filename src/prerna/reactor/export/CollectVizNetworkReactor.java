@@ -30,6 +30,8 @@ package prerna.reactor.export;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Hashtable;
 import java.util.List;
@@ -49,36 +51,34 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.ConstantDataTask;
 import prerna.util.Utility;
 
+/**
+ * Draws a graph of igraph as an interactive network with visNetwork, and
+ * returns the page that shows it as the data of the task.
+ */
 public class CollectVizNetworkReactor extends TaskBuilderReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CollectVizNetworkReactor.class);
-
-	/**
-	 * This class is responsible for collecting data from a task and returning it
-	 */
 
 	private int limit = 0;
 	private static final String VIZ_NETWORK = "vizNetwork";
 
 	public CollectVizNetworkReactor() {
 		this.keysToGet = new String[] { VIZ_NETWORK };
+		this.keyRequired = new int[] { 1 };
 	}
 
+	@Override
 	public NounMetadata execute() {
 		organizeKeys();
 
 		AbstractRJavaTranslator rJavaTranslator = this.insight
 				.getRJavaTranslator(this.getLogger(this.getClass().getName()));
 		rJavaTranslator.startR();
-		rJavaTranslator.checkPackages(new String[] { "igraph", "visNetwork", "htmlwidgets" });
+		rJavaTranslator.checkPackages(new String[] { "igraph", "visNetwork", "htmlwidgets", "withr" });
 
 		// TODO: come back to how we handle custom selectors....
 
 		this.task = getTask();
-//		if(task instanceof BasicIteratorTask) {
-//			SelectQueryStruct qs = ((BasicIteratorTask) task).getQueryStruct();
-//			ITableDataFrame thisFrame = qs.getFrame();
-//		}
 
 		// we gotta generate the script
 		// that wraps around the input being provided
@@ -106,19 +106,21 @@ public class CollectVizNetworkReactor extends TaskBuilderReactor {
 		builder.append("with_dir(\"").append(filePath).append("\", saveWidget(").append(randomGraphVar)
 				.append(", file=\"").append(randomHtmlFile).append("\"));");
 		rJavaTranslator.executeEmptyR(builder.toString());
+		// the page is in the file, so R does not keep the network
+		rJavaTranslator.executeEmptyR("rm(" + randomGraphVar + ");");
 
-		filePath += randomHtmlFile;
-		// update the File object to full file path
-		filePathF = new File(filePath);
-		// make sure this worked - html file should exist
-		if (!filePathF.exists() || !filePathF.isFile()) {
+		// make sure this worked - html file should exist, and be the one R saved in the
+		// insight folder rather than a link to another file of the server
+		Path htmlFile;
+		try {
+			htmlFile = Utility.resolveContainedFile(this.insight.getInsightFolder(), randomHtmlFile);
+		} catch (IOException | IllegalArgumentException e) {
+			classLogger.error("Could not find the network visualization {} in the insight folder", randomHtmlFile, e);
 			throw new IllegalArgumentException("Error occurred generating the network visualization. "
 					+ "Please check your variable input for the igraph being used");
 		}
 
 		ConstantDataTask cdt = new ConstantDataTask();
-		// TaskOptions options = new TaskOptions(optionMap);
-		// need to do all the sets
 		cdt.setFormat("TABLE");
 		cdt.setTaskOptions(task.getTaskOptions());
 		cdt.setHeaderInfo(task.getHeaderInfo());
@@ -132,18 +134,18 @@ public class CollectVizNetworkReactor extends TaskBuilderReactor {
 		outputMap.put("headers", new String[] {});
 		outputMap.put("rawHeaders", new String[] {});
 		try {
-			outputMap.put("values", new String[] { FileUtils.readFileToString(filePathF, StandardCharsets.UTF_8) });
+			outputMap.put("values", new String[] { Files.readString(htmlFile, StandardCharsets.UTF_8) });
 		} catch (IOException e) {
-			classLogger.error("Failed to read the network visualization from {}", filePathF, e);
-			throw new IllegalArgumentException(
-					"Error occurred reading the html file with full message: " + e.getMessage(), e);
+			classLogger.error("Failed to read the network visualization from {}", htmlFile, e);
+			throw new IllegalArgumentException("Could not read the page of the network visualization", e);
+		} finally {
+			FileUtils.deleteQuietly(htmlFile.toFile());
 		}
 		outputMap.put("visNetwork", visNetworkCommand);
 		outputMap.put("format", "html");
 		// set the output so it can give it
 		cdt.setOutputData(outputMap);
 
-		// delete the pivot later
 		return new NounMetadata(cdt, PixelDataType.FORMATTED_DATA_SET, PixelOperationType.TASK_DATA,
 				PixelOperationType.FILE);
 	}

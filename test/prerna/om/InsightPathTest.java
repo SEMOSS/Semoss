@@ -28,6 +28,7 @@
 package prerna.om;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -39,6 +40,10 @@ import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+/**
+ * Tests how {@link Insight} turns a path that starts with the insight folder
+ * token into a path on disk, and which exported files it hands out.
+ */
 class InsightPathTest {
 
 	@TempDir
@@ -65,6 +70,41 @@ class InsightPathTest {
 		String relative = "missing-" + directory.getFileName() + "/INSIGHT_FOLDER/file.csv";
 		assertEquals(directory + File.separator + relative,
 				insightWithFolder(directory.toString()).getAbsoluteInsightFolderPath(relative));
+	}
+
+	@Test
+	void findsTheFileThatWasExported() throws Exception {
+		Path folder = Files.createDirectories(directory.resolve("insight/reports"));
+		Path inside = Files.writeString(folder.resolve("sales.csv"), "rows");
+		Path elsewhere = Files.writeString(directory.resolve("project.zip"), "zip");
+		Insight insight = insightWithFolder(directory.resolve("insight").toString());
+
+		for (Path exported : new Path[] { inside, elsewhere }) {
+			assertEquals(exported.toString(), insight.getInsightFileLocation(insightFile(exported)));
+		}
+	}
+
+	@Test
+	void refusesAnExportThatWasReplacedWithALink() throws Exception {
+		Path insightFolder = Files.createDirectories(directory.resolve("insight"));
+		Path server = Files.createDirectories(directory.resolve("server"));
+		Path secret = Files.writeString(server.resolve("sales.csv"), "secret");
+		Path replacedFile = Files.createSymbolicLink(insightFolder.resolve("sales.csv"), secret);
+		Path replacedFolder = Files.createSymbolicLink(insightFolder.resolve("reports"), server);
+		Path elsewhere = Files.createSymbolicLink(directory.resolve("project.zip"), secret);
+		Insight insight = insightWithFolder(insightFolder.toString());
+
+		for (Path exported : new Path[] { replacedFile, replacedFolder.resolve("sales.csv"), elsewhere }) {
+			InsightFile file = insightFile(exported);
+			assertThrows(IllegalArgumentException.class, () -> insight.getInsightFileLocation(file),
+					exported.toString());
+		}
+	}
+
+	private static InsightFile insightFile(Path path) {
+		InsightFile file = new InsightFile();
+		file.setFilePath(path.toString());
+		return file;
 	}
 
 	private static Insight insightWithFolder(String folder) {

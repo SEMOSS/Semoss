@@ -28,6 +28,7 @@
 package prerna.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -53,6 +54,9 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+/**
+ * Tests the path, name, text and date methods of {@link Utility}.
+ */
 class UtilityUnitTests {
 
 	@TempDir
@@ -278,6 +282,81 @@ class UtilityUnitTests {
 				() -> Utility.resolveWithin(this.folder, "q1\u0000.txt"));
 
 		assertEquals("Not a path inside the folder: q1\u0000.txt", refused.getMessage());
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "sub/q1.txt, sub/q1.txt", "/sub/q1.txt, sub/q1.txt", "\\sub\\q1.txt, sub/q1.txt",
+			"sub/../q1.txt, q1.txt", "' q1.txt ', q1.txt", "sub, sub" })
+	void aLeadingSlashIsTheRootOfTheFolder(String path, String found) {
+		assertEquals(this.folder.resolve(found).toFile(), Utility.fileInFolder(folderPath(), path));
+	}
+
+	@ParameterizedTest
+	@NullSource
+	@ValueSource(strings = { "", " ", "/", "sub/.." })
+	void aPathThatNamesNothingIsTheFolderItself(String path) {
+		assertEquals(this.folder.toFile(), Utility.fileInFolder(folderPath(), path));
+	}
+
+	@ParameterizedTest
+	// the last two hold full-width dots and a full-width slash, which tidying turns
+	// into plain ones
+	@ValueSource(strings = { "../outside.txt", "/../outside.txt", "..\\outside.txt", "sub/../../outside.txt", "linked",
+			"linked/q1.txt", "broken.txt", "\uFF0E\uFF0E/outside.txt", "sub/..\uFF0F../outside.txt" })
+	void aFileOutsideTheFolderIsRefused(String path) throws IOException {
+		linkOutOfTheFolder();
+
+		assertThrows(IllegalArgumentException.class, () -> Utility.fileInFolder(folderPath(), path));
+	}
+
+	@Test
+	void aFileIsNamedBelowTheFolderAsItWasGiven() throws IOException {
+		Path mounted = Files.createSymbolicLink(this.tempDir.resolve("mounted"), this.folder);
+
+		assertEquals(mounted.resolve("audio.mp3").toFile(), Utility.fileInFolder(mounted.toString(), "audio.mp3"));
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "audio.mp3", "sub", "sub/new.txt", "copy.mp3" })
+	void aFullPathBelowTheFolderIsInIt(String path) throws IOException {
+		Files.createSymbolicLink(this.folder.resolve("copy.mp3"), this.folder.resolve("audio.mp3"));
+
+		assertTrue(Utility.isFullPathInFolder(folderPath(), folderPath() + "/" + path));
+	}
+
+	@ParameterizedTest
+	// the last four would be tidied into the path of another file
+	@ValueSource(strings = { "", "/", "/../outside.txt", "-other/audio.mp3", "/linked", "/linked/q1.txt", "/broken.txt",
+			"/sub/../audio.mp3", "/audio.mp3 ", "/sub\\audio.mp3", "/sub/\uFF0E\uFF0E/audio.mp3" })
+	void aFullPathThatOpensAnythingElseIsNotInTheFolder(String path) throws IOException {
+		linkOutOfTheFolder();
+
+		assertFalse(Utility.isFullPathInFolder(folderPath(), folderPath() + path));
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "audio.mp3", "~/audio.mp3", "/audio.mp3", "q1\u0000.txt" })
+	void aPathThatIsNotAFullOneBelowTheFolderIsNotInIt(String path) {
+		assertFalse(Utility.isFullPathInFolder(folderPath(), path));
+	}
+
+	@Test
+	void onlyALinkThatLeadsOutOfTheFolderIsLeftOut() throws IOException {
+		linkOutOfTheFolder();
+		Path inside = Files.createSymbolicLink(this.folder.resolve("copy.mp3"), this.folder.resolve("audio.mp3"));
+
+		assertTrue(Utility.isLinkOutOfFolder(this.folder, this.folder.resolve("linked")));
+		assertTrue(Utility.isLinkOutOfFolder(this.folder, this.folder.resolve("broken.txt")));
+		assertFalse(Utility.isLinkOutOfFolder(this.folder, inside));
+		assertFalse(Utility.isLinkOutOfFolder(this.folder, this.folder.resolve("audio.mp3")));
+		assertFalse(Utility.isLinkOutOfFolder(this.folder, this.folder.resolve("sub")));
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "https://example.com/a, true", "' HTTP://localhost:9090/ ', true", "file:///etc/hosts, false",
+			"view-source:http://example.com, false", "/etc/hosts, false", "httpfile:///etc/hosts, false", ", false" })
+	void onlyHttpAndHttpsAreWebAddresses(String address, boolean web) {
+		assertEquals(web, Utility.isWebAddress(address));
 	}
 
 	@Test

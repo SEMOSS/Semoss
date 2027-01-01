@@ -40,6 +40,10 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
+/**
+ * Saves the steps recorded in a Playwright session as a recording of a project,
+ * and returns the file name of the recording.
+ */
 public class SaveAllReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(SaveAllReactor.class);
@@ -74,8 +78,7 @@ public class SaveAllReactor extends AbstractReactor {
 		// Try to preserve createdAt if file already exists
 		String base = PlaywrightUtility.sanitizeFilename(
 				name == null || name.isBlank() ? ("script-" + PlaywrightUtility.generateTimestamp()) : name);
-		Path file = PlaywrightUtility.initRecordingsDir(projectId)
-				.resolve(base.endsWith(".json") ? base : (base + ".json"));
+		Path file = PlaywrightUtility.resolveRecordingPath(projectId, base);
 
 		RecordingMeta existingMeta = null;
 		if (Files.exists(file)) {
@@ -97,23 +100,23 @@ public class SaveAllReactor extends AbstractReactor {
 
 		StepsEnvelope env = new StepsEnvelope("1.0", newMeta, playwrightSession.history.steps());
 
-		// TODO: shouldn't be returning the full path
-		String filePath = null;
+		// the other recording reactors find the recording by this name
+		String fileName = file.getFileName().toString();
 		try {
 			PlaywrightUtility.writeStepsEnvelope(file.toFile(), env);
-			filePath = file.toAbsolutePath().toString();
 		} catch (Exception e) {
-			throw new RuntimeException("Failed to save script to: " + file, e);
+			throw new RuntimeException("Failed to save the recording " + fileName, e);
 		}
+		PlaywrightUtility.pushRecordings(projectId);
 
-		return new NounMetadata(filePath, PixelDataType.CONST_STRING);
+		return new NounMetadata(fileName, PixelDataType.CONST_STRING);
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description(
-						"Reactor that replays step that is in order to run by given , sesionId, tabId, and fileName")
+		return super.getReactorDefinition().description(
+				"Save the steps recorded in a Playwright session as a recording of the project, and return the file name of the recording")
+				.key(ReactorKeysEnum.PROJECT, "The project to save the recording in, which needs edit permission")
 				.key("sessionId", "The id of the current session of the playwright")
 				.key("name", "the name of the recorded file").key("title", "The title of the recorded file")
 				.key("description", "The description of the recorded file")

@@ -31,7 +31,6 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -39,7 +38,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.stream.Stream;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -49,6 +47,7 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
+import prerna.cluster.util.DeleteProjectRunner;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
@@ -61,9 +60,16 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.usertracking.AuditEventType;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.AssetUtility;
+import prerna.util.FileSystemUtil;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
 
+/**
+ * Creates a new project as a copy of a template project that the user may
+ * clone. The asset files and the image are copied. For a workspace, its
+ * description, prompt, settings, resources, dependencies and tags are copied as
+ * well, except for the tag that marks a project as managed by the platform.
+ */
 public class CreateAppFromTemplateReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CreateAppFromTemplateReactor.class);
@@ -73,12 +79,6 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 	// PROJECTMETA tag marking a project as platform-managed;
 	// never copied onto a clone
 	private static final String SYSTEM_TAG = "SYSTEM";
-
-	/*
-	 * This class is used to construct a new project using an existing project as a
-	 * template. It can be considered a deep copy in that all insights from the
-	 * template are also copied to the new project
-	 */
 
 	public CreateAppFromTemplateReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.PROJECT.getKey(),
@@ -111,6 +111,9 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 		}
 		// Instantiate an object using the projectTemplate
 		IProject templateProject = Utility.getProject(projectTemplateId);
+		if (templateProject == null) {
+			throw new IllegalArgumentException("Could not find or load project = " + projectTemplateId);
+		}
 
 		// Use the template to populate the parameters needed to create the new project
 		IProject.PROJECT_TYPE projectEnumType = templateProject.getProjectType();
@@ -135,29 +138,16 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 		String templateProjectAssetFolder = AssetUtility.getProjectAssetsFolder(projectTemplateId);
 		String newProjectAssetFolder = AssetUtility.getProjectAssetsFolder(newProject.getProjectId());
 
-		Path sourceDir = Paths.get(templateProjectAssetFolder);
-		Path destinationDir = Paths.get(newProjectAssetFolder);
-
 		try {
-			try (Stream<Path> stream = Files.walk(sourceDir)) {
-				stream.forEach(sourcePath -> {
-					try {
-						Path targetPath = destinationDir.resolve(sourceDir.relativize(sourcePath));
-						if (sourcePath.toFile().isFile()) {
-							targetPath.toFile().getParentFile().mkdirs();
-							Files.copy(sourcePath, targetPath, StandardCopyOption.REPLACE_EXISTING);
-						}
-					} catch (IOException ex) {
-						classLogger.error("Failed to copy project template assets: {}", ex.getMessage(), ex);
-					}
-				});
-			}
+			FileSystemUtil.copyDirectory(new File(templateProjectAssetFolder), new File(newProjectAssetFolder),
+					templateProjectAssetFolder, false);
 
 			// also see for image
 			File templateImage = new File(templateProjectVersionFolder, "image.png");
-			if (templateImage.exists()) {
+			if (templateImage.exists()
+					&& !Utility.isLinkOutOfFolder(Path.of(templateProjectVersionFolder), templateImage.toPath())) {
 				Files.copy(templateImage.toPath(), new File(newProjectVersionFolder, "image.png").toPath(),
-						java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+						StandardCopyOption.REPLACE_EXISTING);
 			}
 
 			if (ClusterUtil.IS_CLUSTER) {
@@ -165,10 +155,11 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 				ClusterUtil.pushProjectFolder(newProject, newProjectVersionFolder);
 			}
 		} catch (IOException e) {
-			classLogger.error("Failed to copy project template assets: {}", e.getMessage(), e);
+			classLogger.error("Failed to copy the assets of template {} to the new project {}",
+					Utility.cleanLogString(projectTemplateId), newProject.getProjectId(), e);
+			deleteNewProject(newProject);
 			throw new IllegalArgumentException(
-					"New project was created but could not transfer over the assets from the template. Errror = "
-							+ e.getMessage());
+					"Could not create the project, because the files of the template could not be copied", e);
 		}
 
 		if (IProject.PROJECT_TYPE.WORKSPACE == projectEnumType) {
@@ -232,13 +223,8 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 			} catch (Exception e) {
 				classLogger.error(
 						"Failed to clone workspace inference log entry from template '{}' to new project '{}'.",
-						projectTemplateId, newProject.getProjectId(), e);
-				try {
-					newProject.delete();
-				} catch (Exception rollbackEx) {
-					classLogger.error("Failed to roll back project '{}' after workspace entry clone failure.",
-							newProject.getProjectId(), rollbackEx);
-				}
+						Utility.cleanLogString(projectTemplateId), newProject.getProjectId(), e);
+				deleteNewProject(newProject);
 				throw new IllegalArgumentException(
 						"Failed to create workspace configuration for cloned agent: " + e.getMessage(), e);
 			}
@@ -250,6 +236,28 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 				newProject.getProjectId(), newProjectName,
 				Map.of("projectType", projectEnumType.name(), "global", global, "creationMethod", "TEMPLATE"));
 		return new NounMetadata(retMap, PixelDataType.UPLOAD_RETURN_MAP, PixelOperationType.MARKET_PLACE_ADDITION);
+	}
+
+	/**
+	 * Deletes the new project when the template could not be copied into it: its
+	 * rows in the security database, its files and its copy in cloud storage. A
+	 * failure is logged and not thrown.
+	 *
+	 * @param newProject the project to delete
+	 */
+	private void deleteNewProject(IProject newProject) {
+		String newProjectId = newProject.getProjectId();
+		try {
+			UploadUtilities.removeProjectFromDIHelper(newProjectId);
+			SecurityProjectUtils.deleteProject(this.insight.getUser(), newProjectId);
+			newProject.delete();
+		} catch (Exception e) {
+			classLogger.error("Failed to delete the new project {} after its template could not be copied",
+					newProjectId, e);
+		}
+		if (ClusterUtil.IS_CLUSTER) {
+			Thread.ofVirtual().start(new DeleteProjectRunner(newProjectId));
+		}
 	}
 
 	@Override

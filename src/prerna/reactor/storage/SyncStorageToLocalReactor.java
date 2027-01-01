@@ -44,6 +44,11 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
 
+/**
+ * Mirrors a storage folder down to a folder in the insight, the user's assets
+ * or a project, which is made when it is missing. Returns true. A project in
+ * {@code space} needs edit permission, and the storage needs view permission.
+ */
 public class SyncStorageToLocalReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(SyncStorageToLocalReactor.class);
@@ -59,7 +64,8 @@ public class SyncStorageToLocalReactor extends AbstractReactor {
 		organizeKeys();
 		IStorageEngine storage = getStorage();
 		String storagePath = this.keyValue.get(ReactorKeysEnum.STORAGE_PATH.getKey());
-		String fileLocation = Utility.normalizePath(UploadInputUtility.getFilePath(this.store, this.insight));
+		String fileLocation = Utility.normalizePath(
+				UploadInputUtility.getFilePath(this.store, this.insight, UploadInputUtility.FILE_PATH, true));
 		if (!(new File(fileLocation).isDirectory())) {
 			new File(fileLocation).mkdirs();
 		}
@@ -68,12 +74,22 @@ public class SyncStorageToLocalReactor extends AbstractReactor {
 			storage.syncStorageToLocal(storagePath, fileLocation);
 			return new NounMetadata(true, PixelDataType.BOOLEAN);
 		} catch (Exception e) {
-			classLogger.error("Failed to sync storagePath={} to local path={} on storage engine={}", storagePath,
-					fileLocation, storage.getEngineId(), e);
+			classLogger.error("Failed to sync storagePath={} to local path={} on storage engine={}",
+					Utility.cleanLogString(storagePath), Utility.cleanLogString(fileLocation), storage.getEngineId(),
+					e);
 			throw new IllegalArgumentException("Error occurred downloading storage file to local", e);
 		}
 	}
 
+	/**
+	 * Finds the storage engine in the inputs, given as an id, as an engine, or
+	 * piped in from another reactor.
+	 *
+	 * @return the storage engine
+	 * @throws IllegalArgumentException when the user may not view the storage of an
+	 *                                  id
+	 * @throws NullPointerException     when no storage was given
+	 */
 	private IStorageEngine getStorage() {
 		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.STORAGE.getKey());
 		if (grs != null && !grs.isEmpty()) {
@@ -101,7 +117,8 @@ public class SyncStorageToLocalReactor extends AbstractReactor {
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Syncronize files in local file path with storage file path")
+		return super.getReactorDefinition()
+				.description("Synchronize a local folder with a storage folder, so the local folder matches storage")
 				.key(ReactorKeysEnum.STORAGE, "The storage engine instance or id")
 				.key(ReactorKeysEnum.STORAGE_PATH, "The storage path to synchronize from")
 				.key(ReactorKeysEnum.FILE_PATH, "The local path to synchronize to");

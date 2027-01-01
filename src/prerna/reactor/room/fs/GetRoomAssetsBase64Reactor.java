@@ -33,8 +33,11 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.FileSystemUtil;
-import prerna.util.Utility;
 
+/**
+ * Reads one file of a room and returns its bytes as base64 text, for files that
+ * are not text, such as an image or a PDF.
+ */
 public class GetRoomAssetsBase64Reactor extends AbstractRoomAssetsReactor {
 
 	public GetRoomAssetsBase64Reactor() {
@@ -51,11 +54,6 @@ public class GetRoomAssetsBase64Reactor extends AbstractRoomAssetsReactor {
 		if (filePath == null || (filePath = filePath.trim()).isEmpty()) {
 			throw new IllegalArgumentException("Must pass a filePath for the file to retrieve");
 		}
-		filePath = filePath.replace("\\", "/");
-		if (!filePath.startsWith("/")) {
-			filePath = "/" + filePath;
-		}
-		filePath = Utility.normalizePath(filePath);
 
 		String output = FileSystemUtil.getAssetAsBase64(roomFolder, filePath);
 		return new NounMetadata(output, PixelDataType.CONST_STRING, PixelOperationType.OPERATION);
@@ -63,9 +61,8 @@ public class GetRoomAssetsBase64Reactor extends AbstractRoomAssetsReactor {
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description(
-						"Retrieve the contents of a file (image, pdf, etc.) in a room's folder as a base64 encoded string")
+		return super.getReactorDefinition().description(
+				"Retrieve the contents of a file (image, pdf, etc.) in a room's folder as a base64 encoded string")
 				.key(ReactorKeysEnum.FILE_PATH, "Path of the file to read, relative to the room's folder.")
 				.output(String.class, "The file's contents, base64 encoded");
 	}

@@ -30,6 +30,7 @@ package prerna.reactor.room.fs;
 import java.io.File;
 import java.io.IOException;
 import java.util.Map;
+import java.util.zip.ZipException;
 
 import org.json.JSONObject;
 
@@ -41,6 +42,12 @@ import prerna.util.FileSystemUtil.SavedAsset;
 import prerna.util.Utility;
 import prerna.util.ZipUtils;
 
+/**
+ * Extracts a zip file of a room into the folder the zip is in, and returns
+ * where each of its top level files and folders was saved. A name that is taken
+ * gets a copy number, such as {@code data (2)}, unless {@code override} is
+ * true.
+ */
 public class UnzipRoomAssetFileReactor extends AbstractRoomAssetsReactor {
 
 	public UnzipRoomAssetFileReactor() {
@@ -62,22 +69,29 @@ public class UnzipRoomAssetFileReactor extends AbstractRoomAssetsReactor {
 			fileRelativePath = fileRelativePath.substring(1);
 		}
 
-		String zipFileLocation = roomFolder.replace("\\", "/") + "/" + fileRelativePath;
-		File zipFile = new File(zipFileLocation);
+		File zipFile = Utility.fileInFolder(roomFolder, fileRelativePath);
+		String zipFileLocation = zipFile.getPath();
 		if (!zipFile.isFile()) {
 			throw new IllegalArgumentException("Cannot find zip file '" + fileRelativePath + "'");
 		}
 
 		Map<String, String> extractedNames;
 		try {
+			// the files go next to the zip, under other names when they are taken and not
+			// to be replaced
 			extractedNames = ZipUtils.unzip(zipFileLocation, zipFile.getParent(),
-					getBoolean(ReactorKeysEnum.OVERRIDE.getKey(), false));
+					readBoolean(ReactorKeysEnum.OVERRIDE.getKey(), false));
+		} catch (ZipException e) {
+			// the message says what is wrong with the zip
+			throw new IllegalArgumentException("Unable to unzip '" + fileRelativePath + "': " + e.getMessage(), e);
 		} catch (IOException e) {
-			throw new IllegalArgumentException("Unable to unzip file. Detailed error = " + e.getMessage());
+			throw new IllegalArgumentException("Unable to unzip '" + fileRelativePath + "'", e);
 		}
 
+		// the other servers get the new files too
 		pushRoom();
-		return FileSystemUtil.savedAssetsAsNounMetadata(FileSystemUtil.unzippedAssets(fileRelativePath, extractedNames));
+		return FileSystemUtil
+				.savedAssetsAsNounMetadata(FileSystemUtil.unzippedAssets(fileRelativePath, extractedNames));
 	}
 
 	@Override

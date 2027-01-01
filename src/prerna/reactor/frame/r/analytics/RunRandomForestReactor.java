@@ -39,6 +39,7 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.ds.OwlTemporalEngineMeta;
 import prerna.ds.r.RDataTable;
+import prerna.ds.r.RSyntaxHelper;
 import prerna.query.interpreters.RInterpreter;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
@@ -54,20 +55,35 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.ConstantDataTask;
 import prerna.sablecc2.om.task.ITask;
 import prerna.sablecc2.om.task.options.TaskOptions;
-import prerna.util.AssetUtility;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
+/**
+ * Builds a random forest model in R from a frame, predicts with a saved model,
+ * or shows another tree of it. The {@code mode} says which:
+ * <ul>
+ * <li>{@code build} trains a model that predicts the {@code classify} column
+ * from the {@code attributes}, saves it under {@code filename} in the space,
+ * and returns a bar chart of the importance of each variable, a dendrogram of
+ * the first tree, and the details of the model. The {@code settings} are the
+ * sample size, the number of sample blocks and the tree depth, where 0 is
+ * unlimited.</li>
+ * <li>{@code predict} adds the prediction of a saved model to the rows of the
+ * frame and returns them as a grid.</li>
+ * <li>{@code updateTree} returns a dendrogram of one tree of a saved model. The
+ * second and third of the {@code tree_settings} are the number of the model and
+ * of the tree.</li>
+ * </ul>
+ *
+ * <pre>
+ * FRAME | RunRandomForest ( classify = [ Nominated ] , attributes = [ "Director" , "Genre" , "Studio" ] ,
+ *     space = [ "insight" ] , panel = [ 1 ] , settings = [ 1000 , 100 , 0 ] , mode = [ "build" ] ,
+ *     filename = [ "my_model" ] , null_handler = [ "as_is" ] ) ;
+ * FRAME | RunRandomForest ( space = [ "insight" ] , panel = [ 1 ] , mode = [ "predict" ] ,
+ *     filename = [ "my_model" ] , null_handler = [ "as_is" ] ) ;
+ * </pre>
+ */
 public class RunRandomForestReactor extends AbstractRFrameReactor {
-
-	/**
-	 * FRAME | RunRandomForest ( classify = [ Nominated ] , attributes = [
-	 * "Director", "Genre" , "RottenTomatoesAudience" , "Studio" , "Title" ] , space
-	 * = [ "insight" ] , panel = [ 1 ] , size = [ 1000 ] , blocks = [ 100 ] , mode =
-	 * [ "build" ] , treeDepth = [0] ) ; FRAME | RunRandomForest ( classify = [
-	 * Nominated ] , attributes = [ "Director", "Genre" , "RottenTomatoesAudience" ,
-	 * "Studio" , "Title" ] , space = [ "insight" ] , panel = [ 1 ] , size = [ 1000
-	 * ] , blocks = [ 100 ] , mode = [ "predict" ] , treeDepth = [0] ) ;
-	 */
 
 	private static final String CLASS_NAME = RunRandomForestReactor.class.getName();
 	private static final String RF_VARIABLE = "RF_VARIABLE_999988888877777";
@@ -101,14 +117,40 @@ public class RunRandomForestReactor extends AbstractRFrameReactor {
 
 		// get file to save model to or predict from or get tree from
 		String fileName = this.keyValue.get(this.keysToGet[6]);
+		if (ValueUtils.isBlank(fileName)) {
+			throw new IllegalArgumentException("Must define the " + FILENAME + " of the model");
+		}
 		// get asset path
 		String space = this.keyValue.get(this.keysToGet[2]);
-		String assetFolder = AssetUtility.getRootFolderPath(this.insight, space, true) + "/" + fileName;
+		String modelFile = getSpaceFile(fileName, space, true).getPath().replace("\\", "/");
 
+		String dtNameIF = "dtFiltered" + Utility.getRandomString(6);
+		try {
+			return runMode(mode, fileName, modelFile, dtNameIF, logger);
+		} finally {
+			// clean up r temp variables
+			this.rJavaTranslator.runR("rm(" + dtNameIF + "," + RF_VARIABLE + "," + COLS + "," + TREE + ");gc();");
+		}
+	}
+
+	/**
+	 * Builds a model, predicts with a saved one, or reads another tree of it.
+	 *
+	 * @param mode      {@code build}, {@code predict} or {@code updateTree}
+	 * @param fileName  the name of the model, as the caller sent it
+	 * @param modelFile the path of the model, with forward slashes
+	 * @param dtNameIF  the name of the R variable to hold the rows of the frame
+	 *                  that pass its filters
+	 * @param logger    the logger of the call
+	 * @return what the mode shows: the three results of a build, or one task
+	 * @throws IllegalArgumentException when the mode is missing or unknown, or one
+	 *                                  of its inputs is missing
+	 * @throws SemossPixelException     when R gives no result back
+	 */
+	private NounMetadata runMode(String mode, String fileName, String modelFile, String dtNameIF, Logger logger) {
 		// initialize vars
 		String targetDt = null;
 		String nullHandlerType = null;
-		String dtNameIF = "dtFiltered" + Utility.getRandomString(6);
 		StringBuilder sb = new StringBuilder();
 		// initialize task
 		List<NounMetadata> tasks = null;
@@ -118,25 +160,26 @@ public class RunRandomForestReactor extends AbstractRFrameReactor {
 		NounMetadata noun = new NounMetadata(barAndGridTask, PixelDataType.FORMATTED_DATA_SET,
 				PixelOperationType.TASK_DATA);
 
-		if (mode.equals("build")) { // check if the model needs to be built
+		// every mode calls functions of this script
+		String scriptFilePath = getBaseFolder() + "\\R\\AnalyticsRoutineScripts\\random_forest.R";
+		scriptFilePath = scriptFilePath.replace("\\", "/");
+		sb.append("source(\"" + scriptFilePath + "\"); ");
+
+		if ("build".equals(mode)) { // check if the model needs to be built
 			// get build inputs
 			String depVar = getClassificationColumn();
 			List<String> attributes = getInputList(1);
 			attributes.remove(depVar);
-			String indVars = "c(";
-			for (int i = 0; i < attributes.size(); i++) {
-				if (i == attributes.size() - 1) {
-					indVars += "\"" + attributes.get(i) + "\"";
-				} else {
-					indVars += "\"" + attributes.get(i) + "\", ";
-				}
-			}
-			indVars += ")";
+			String indVars = RSyntaxHelper.createStringRColVec(attributes);
 			List<String> advancedSettings = getInputList(4);
 			nullHandlerType = getNullHandleType();
-			String sampleSize = advancedSettings.get(0);
-			String sampleBlocks = advancedSettings.get(1);
-			String treeDepth = advancedSettings.get(2);
+			int sampleSize = getWholeNumber(advancedSettings, 0, "sample size");
+			int sampleBlocks = getWholeNumber(advancedSettings, 1, "number of sample blocks");
+			int treeDepth = getWholeNumber(advancedSettings, 2, "tree depth");
+			// the dendrogram goes in the panel after the one of the bar chart
+			String barChartPanelId = ValueUtils.requireNonBlank(getPanelId(), "Must define the panel");
+			String dendrogramChartPanelId = String
+					.valueOf(ValueUtils.parseNonNegativeWholeNumber(barChartPanelId, "panel") + 1);
 
 			// get frame
 			RDataTable frame = (RDataTable) getFrame();
@@ -168,9 +211,6 @@ public class RunRandomForestReactor extends AbstractRFrameReactor {
 			targetDt = implicitFilter ? dtNameIF : dtName;
 
 			// source r scripts
-			String scriptFilePath = getBaseFolder() + "\\R\\AnalyticsRoutineScripts\\random_forest.R";
-			scriptFilePath = scriptFilePath.replace("\\", "/");
-			sb.append("source(\"" + scriptFilePath + "\"); ");
 			String imputeFilePath = getBaseFolder() + "\\R\\AnalyticsRoutineScripts\\ImputeData.R";
 			imputeFilePath = imputeFilePath.replace("\\", "/");
 			sb.append("source(\"" + imputeFilePath + "\"); ");
@@ -179,12 +219,12 @@ public class RunRandomForestReactor extends AbstractRFrameReactor {
 			// build model
 			logger.info("Building random forest model...");
 			// set call to R function
-			sb.append(RF_VARIABLE + " <- rfmodel_mgr( ind_vars=" + indVars + ", dep_var=\"" + depVar + "\", trainFrame="
-					+ targetDt + ", model_fn=\"" + assetFolder + "\", mis_data=\"" + nullHandlerType
-					+ "\", sample_size=" + sampleSize + ", sample_blocks=" + sampleBlocks + ", depth=" + treeDepth
-					+ ");");
+			sb.append(RF_VARIABLE + " <- rfmodel_mgr( ind_vars=" + indVars + ", dep_var=" + RSyntaxHelper.quote(depVar)
+					+ ", trainFrame=" + targetDt + ", model_fn=" + RSyntaxHelper.quote(modelFile) + ", mis_data="
+					+ RSyntaxHelper.quote(nullHandlerType) + ", sample_size=" + sampleSize + ", sample_blocks="
+					+ sampleBlocks + ", depth=" + treeDepth + ");");
 			sb.append(COLS + " <- colnames(" + RF_VARIABLE + "[[2]]);");
-			sb.append(TREE + " <- get_tree(\"" + assetFolder + "\", 1, 1);");
+			sb.append(TREE + " <- get_tree(" + RSyntaxHelper.quote(modelFile) + ", 1, 1);");
 			// execute R
 			this.rJavaTranslator.runR(sb.toString());
 
@@ -215,15 +255,9 @@ public class RunRandomForestReactor extends AbstractRFrameReactor {
 						headerOrdering);
 
 				String[] dendrogramHeaders = this.rJavaTranslator.getStringArray("colnames(" + TREE + ");");
-				List<Object[]> retDendrogramOutput = new Vector<>(500);
-				for (int i = 1; i < dendrogramHeaders.length + 1; i++) {
-					String[] values = this.rJavaTranslator.getStringArray(TREE + "[" + i + ",];");
-					retDendrogramOutput.add(values);
-				}
+				List<Object[]> retDendrogramOutput = getTreePaths(dendrogramHeaders.length);
 
 				// create and return a task
-				String barChartPanelId = getPanelId();
-				String dendrogramChartPanelId = String.valueOf(Integer.parseInt(barChartPanelId) + 1);
 				barAndGridTask = ConstantTaskCreationHelper.getBarChartInfo(barChartPanelId, "Variables",
 						"Importance Values", retBarPlotOutput);
 				this.insight.getTaskStore().addTask(barAndGridTask);
@@ -249,7 +283,7 @@ public class RunRandomForestReactor extends AbstractRFrameReactor {
 				exception.setContinueThreadOfExecution(false);
 				throw exception;
 			}
-		} else if (mode.equals("predict")) { // check if values need to be predicted from an existing model
+		} else if ("predict".equals(mode)) { // check if values need to be predicted from an existing model
 			// get predict inputs
 			nullHandlerType = getNullHandleType();
 
@@ -258,9 +292,6 @@ public class RunRandomForestReactor extends AbstractRFrameReactor {
 			targetDt = frame.getName();
 
 			// source r scripts
-			String scriptFilePath = getBaseFolder() + "\\R\\AnalyticsRoutineScripts\\random_forest.R";
-			scriptFilePath = scriptFilePath.replace("\\", "/");
-			sb.append("source(\"" + scriptFilePath + "\"); ");
 			String imputeFilePath = getBaseFolder() + "\\R\\AnalyticsRoutineScripts\\ImputeData.R";
 			imputeFilePath = imputeFilePath.replace("\\", "/");
 			sb.append("source(\"" + imputeFilePath + "\"); ");
@@ -268,13 +299,20 @@ public class RunRandomForestReactor extends AbstractRFrameReactor {
 
 			logger.info("Predicting from random forest model...");
 			// set call to R function
-			sb.append(RF_VARIABLE + " <- predict_rfmodel( newFrame=" + targetDt + ", model_fn=\"" + assetFolder
-					+ "\", mis_data=\"" + nullHandlerType + "\");");
+			sb.append(RF_VARIABLE + " <- predict_rfmodel( newFrame=" + targetDt + ", model_fn="
+					+ RSyntaxHelper.quote(modelFile) + ", mis_data=" + RSyntaxHelper.quote(nullHandlerType) + ");");
 			// execute R
 			this.rJavaTranslator.runR(sb.toString());
 
 			// create and return grid task if predict was successful
 			double[] runResult = this.rJavaTranslator.getDoubleArray(RF_VARIABLE + "[[1]]");
+			if (runResult == null || runResult.length == 0) {
+				logger.info("Prediction unsuccessful.");
+				SemossPixelException exception = new SemossPixelException(
+						NounMetadata.getErrorNounMessage("Prediction was unsuccessful"));
+				exception.setContinueThreadOfExecution(false);
+				throw exception;
+			}
 			if (runResult[0] == 0) {
 				logger.info("Updating grid...");
 				String panelId = getPanelId();
@@ -301,7 +339,7 @@ public class RunRandomForestReactor extends AbstractRFrameReactor {
 				exception.setContinueThreadOfExecution(false);
 				throw exception;
 			}
-		} else if (mode.equals("updateTree")) { // check if tree needs to be updated
+		} else if ("updateTree".equals(mode)) { // check if tree needs to be updated
 			// get update tree inputs
 			treeSettings = getInputList(7);
 
@@ -314,48 +352,71 @@ public class RunRandomForestReactor extends AbstractRFrameReactor {
 			if (treeSettings == null || treeSettings.isEmpty()) {
 				throw new IllegalArgumentException("Unable to generate tree to view");
 			} else {
-				sb.append(TREE + " <- get_tree(model_fn=\"" + assetFolder + "\", model_nbr=" + treeSettings.get(1)
-						+ ", tree_nbr=" + treeSettings.get(2) + ");");
+				sb.append(TREE + " <- get_tree(model_fn=" + RSyntaxHelper.quote(modelFile) + ", model_nbr="
+						+ getWholeNumber(treeSettings, 1, "model number") + ", tree_nbr="
+						+ getWholeNumber(treeSettings, 2, "tree number") + ");");
 				// execute R
 				this.rJavaTranslator.runR(sb.toString());
 			}
 			String[] dendrogramHeaders = this.rJavaTranslator.getStringArray("colnames(" + TREE + ");");
-			List<Object[]> retDendrogramOutput = new Vector<>(500);
-			for (int i = 1; i < dendrogramHeaders.length + 1; i++) {
-				String[] values = this.rJavaTranslator.getStringArray(TREE + "[" + i + ",];");
-				retDendrogramOutput.add(values);
-			}
+			List<Object[]> retDendrogramOutput = getTreePaths(dendrogramHeaders.length);
 			dendrogramTask = getDendrogramInfo(dendrogramChartPanelId, dendrogramHeaders, retDendrogramOutput);
 			this.insight.getTaskStore().addTask(dendrogramTask);
 
 			noun = new NounMetadata(dendrogramTask, PixelDataType.FORMATTED_DATA_SET, PixelOperationType.TASK_DATA);
 			noun.addAdditionalReturn(NounMetadata.getSuccessNounMessage("Dendrogram updated"));
+		} else {
+			throw new IllegalArgumentException("The " + MODE + " must be build, predict or updateTree");
 		}
 
-		// clean up r temp variables
-		StringBuilder cleanUpScript = new StringBuilder();
-		cleanUpScript.append("rm(" + dtNameIF + ",getRF,getRFResults);");
-		cleanUpScript.append("gc();");
-		this.rJavaTranslator.runR(cleanUpScript.toString());
-
-		if (mode.equals("build")) {
+		if ("build".equals(mode)) {
 			return new NounMetadata(tasks, PixelDataType.VECTOR, PixelOperationType.VECTOR);
 		} else {
 			return noun;
 		}
 	}
 
+	/**
+	 * Reads the tree that the R session holds, where a row is the path from the
+	 * root to one leaf and a column is a level.
+	 *
+	 * @param levels how many levels the tree has
+	 * @return the paths, each with one value for each level
+	 */
+	private List<Object[]> getTreePaths(int levels) {
+		// R keeps a matrix by column, so it is turned to read it path by path
+		String[] values = this.rJavaTranslator.getStringArray("as.vector(t(" + TREE + "))");
+		List<Object[]> paths = new ArrayList<>();
+		for (int start = 0; start < values.length; start += levels) {
+			paths.add(Arrays.copyOfRange(values, start, start + levels));
+		}
+		return paths;
+	}
+
+	/**
+	 * Reads how missing values are handled: {@code impute}, {@code drop} or
+	 * {@code as_is}.
+	 *
+	 * @return the value the caller sent in lower case, or {@code as_is} when there
+	 *         is none
+	 */
 	private String getNullHandleType() {
-		// an action specifying how to handle missing data (options:
-		// "impute","drop","as_is")
 		GenRowStruct alphaGrs = this.store.getGenRowStruct(NULL_HANDLING);
 		if (alphaGrs != null && alphaGrs.size() > 0) {
 			return alphaGrs.get(0).toString().toLowerCase();
 		}
-		// default to .05
+		// missing values stay as they are
 		return "as_is";
 	}
 
+	/**
+	 * Rounds a number to some decimal places, with a half rounded up.
+	 *
+	 * @param value  the number
+	 * @param places how many decimal places to keep
+	 * @return the rounded number
+	 * @throws IllegalArgumentException when the number of places is negative
+	 */
 	private double round(double value, int places) {
 		if (places < 0) {
 			throw new IllegalArgumentException();
@@ -366,10 +427,22 @@ public class RunRandomForestReactor extends AbstractRFrameReactor {
 		return (double) tmp / factor;
 	}
 
+	/**
+	 * Reads the panel to show the result in.
+	 *
+	 * @return the panel's id, or null when the caller sent none
+	 */
 	private String getPanelId() {
 		return getString(keysToGet[3]);
 	}
 
+	/**
+	 * Reads the column the model predicts, by its key or as the first value of the
+	 * call.
+	 *
+	 * @return the name of the column
+	 * @throws IllegalArgumentException when there is none
+	 */
 	private String getClassificationColumn() {
 		String classificationColumn = getStringFromKeyOrCurRow(CLASSIFICATION_COLUMN, 0);
 		if (classificationColumn == null || classificationColumn.isEmpty()) {
@@ -379,6 +452,14 @@ public class RunRandomForestReactor extends AbstractRFrameReactor {
 		return classificationColumn;
 	}
 
+	/**
+	 * Reads all values of a key as text.
+	 *
+	 * @param index where the key is in {@code keysToGet}
+	 * @return the values, or an empty list when the key is missing
+	 * @throws IllegalArgumentException when the attributes are missing, which a
+	 *                                  model cannot be built without
+	 */
 	private List<String> getInputList(int index) {
 		GenRowStruct columnGrs = this.store.getGenRowStruct(keysToGet[index]);
 		if (columnGrs == null) {
@@ -390,8 +471,34 @@ public class RunRandomForestReactor extends AbstractRFrameReactor {
 		return convertAllValuesToString(columnGrs);
 	}
 
+	/**
+	 * Reads one of the settings the caller sent as a list.
+	 *
+	 * @param settings the settings
+	 * @param index    where the setting is in the list
+	 * @param name     what the setting is, in words
+	 * @return the number
+	 * @throws IllegalArgumentException when the setting is missing or is not a
+	 *                                  whole number
+	 */
+	private int getWholeNumber(List<String> settings, int index, String name) {
+		Integer number = index < settings.size() ? ValueUtils.parseNonNegativeWholeNumber(settings.get(index), name)
+				: null;
+		if (number == null) {
+			throw new IllegalArgumentException("Must define the " + name);
+		}
+		return number;
+	}
+
+	/**
+	 * Makes the task that has the user interface draw a tree as a dendrogram.
+	 *
+	 * @param panelId    the panel to draw it in
+	 * @param headers    the name of each level of the tree
+	 * @param dataValues the paths through the tree, with one value for each level
+	 * @return the task, with its data and its options set
+	 */
 	private ITask getDendrogramInfo(String panelId, String[] headers, List<Object[]> dataValues) {
-		// create the weird object the FE needs to paint a bar chart
 		ConstantDataTask task = new ConstantDataTask();
 		task.setId("TEMP_ID");
 		Map<String, Object> returnData = new Hashtable<>();
@@ -415,9 +522,8 @@ public class RunRandomForestReactor extends AbstractRFrameReactor {
 		keyMap.put("alignment", alignmentMap);
 
 		mapOptions.put(panelId, keyMap);
-		// the final mapping looks like this:
-		// taskOptions={0={layout=Column, alignment={tooltip=[], labels=[col1],
-		// value=[col2]}}}
+		// the options for panel 0 look like this:
+		// {0={layout=Dendrogram, alignment={dimension=[level 0, level 1], facet=[]}}}
 
 		// set task options
 		task.setTaskOptions(new TaskOptions(mapOptions));

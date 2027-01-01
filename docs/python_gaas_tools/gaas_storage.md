@@ -40,11 +40,13 @@ All methods that interact with the storage engine translate their operations int
 
 *   **`syncStorageToLocal(self, storagePath: str = None, localPath: str = None, space: Optional[str] = None, insight_id: Optional[str] = None)`**:
     *   **Purpose**: Synchronizes a path from the storage engine to a local application path.
+    *   **Space**: `space` works as in `syncLocalToStorage`. The files are saved in that space, so a project asks for edit permission.
     *   **Pixel Command**: `Storage("<engine_id>")|SyncStorageToLocal(storagePath="<storagePath>",filePath="<localPath>",space="<space>");`
     *   **Output**: Boolean indicating success/failure.
 
 *   **`copyToLocal(self, storagePath: str = None, localPath: str = None, space: Optional[str] = None, insight_id: Optional[str] = None)`**:
     *   **Purpose**: Copies a file from the storage engine (`storagePath`) to a local application folder (`localPath`). (Pixel command uses `PullFromStorage`).
+    *   **Space**: `space` works as in `syncLocalToStorage`. The file is saved in that space, so a project asks for edit permission.
     *   **Pixel Command**: `Storage("<engine_id>")|PullFromStorage(storagePath="<storagePath>",filePath="<localPath>",space="<space>");`
     *   **Output**: Boolean indicating success/failure.
 

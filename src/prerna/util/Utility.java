@@ -2187,6 +2187,8 @@ public final class Utility {
 	 * <li>{@link #resolveContainedFile(String, String)} for a file that exists</li>
 	 * <li>{@link #resolveWithin(Path, String)} for a path that may not exist
 	 * yet</li>
+	 * <li>{@link #fileInFolder(String, String)} for a path where a leading slash or
+	 * a blank path is the folder itself</li>
 	 * <li>{@link #childPath(String, String, String)} for one name, such as an
 	 * id</li>
 	 * </ul>
@@ -2214,7 +2216,7 @@ public final class Utility {
 		String normalizedString = Normalizer.normalize(stringToNormalize, Form.NFKC);
 		normalizedString = FilenameUtils.normalize(normalizedString);
 		if (normalizedString == null) {
-			classLogger.error("File path is null");
+			classLogger.error("Refused a path that climbs above its start: {}", cleanLogString(stringToNormalize));
 			throw new IllegalArgumentException("The filepath passed in is invalid");
 		}
 		normalizedString = normalizedString.replace("\\", "/");
@@ -2285,8 +2287,8 @@ public final class Utility {
 			classLogger.warn("Refused {} that leaves its folder: {}", what, cleanLogString(name));
 			throw new IllegalArgumentException("Not a valid " + what);
 		}
-		// same string form callers had before (folder + separator + name),
-		// from the checked name
+		// the folder is returned the way the caller wrote it, followed by the checked
+		// name
 		return folder + File.separator + child.getFileName();
 	}
 
@@ -2350,6 +2352,101 @@ public final class Utility {
 			throw new IllegalArgumentException("Not a path inside the folder: " + relative);
 		}
 		return target;
+	}
+
+	/**
+	 * Finds the file or folder a caller names in a folder it may use, such as the
+	 * assets of a project. A leading slash is the root of that folder rather than
+	 * of the server, and a blank path is the folder itself. The path can name
+	 * something that does not exist yet.
+	 *
+	 * <p>
+	 * The path is tidied with {@link #normalizePath(String)} before it is checked,
+	 * so tidying the result again cannot change which file it names.
+	 * </p>
+	 *
+	 * @param folder the folder everything has to stay in
+	 * @param path   the path the caller sent, or null for the folder itself
+	 * @return the file or folder, below the folder as it was given
+	 * @throws IllegalArgumentException when the folder is blank, or the path leads
+	 *                                  out of the folder, also through a symbolic
+	 *                                  link
+	 */
+	public static File fileInFolder(String folder, String path) {
+		checkedBaseFolder(folder, "file");
+		String relative = path == null ? "" : normalizePath(path.trim()).replaceFirst("^/+", "");
+		if (relative.isEmpty()) {
+			return new File(folder);
+		}
+		resolveWithin(Path.of(folder), relative);
+		// below the folder as the caller of this method names it, since a link above
+		// the folder would make the real location look like one outside of it
+		return new File(folder, relative);
+	}
+
+	/**
+	 * Checks whether a full path of the server names something below a folder. It
+	 * is for a path that is opened just as it is written, such as by a database
+	 * driver, so a path that {@link #fileInFolder(String, String)} would tidy into
+	 * another one is not accepted.
+	 *
+	 * @param folder the folder everything has to stay in
+	 * @param path   the full path, which can name something that does not exist yet
+	 * @return whether the path is below the folder, also after following symbolic
+	 *         links. The folder itself, and a path that is not a full one, are not
+	 * @throws IllegalArgumentException when the folder is blank
+	 */
+	public static boolean isFullPathInFolder(String folder, String path) {
+		Path base = checkedBaseFolder(folder, "file");
+		try {
+			Path file = Path.of(path);
+			if (!file.isAbsolute() || !file.startsWith(base) || file.equals(base)) {
+				return false;
+			}
+			// a .. in the path, or a character that tidying replaces, gives another path
+			Path checked = fileInFolder(folder, base.relativize(file).toString()).toPath();
+			return checked.toAbsolutePath().normalize().equals(file);
+		} catch (IllegalArgumentException e) {
+			classLogger.debug("The path is not one inside the folder", e);
+			return false;
+		}
+	}
+
+	/**
+	 * Checks whether an address is one of the web, for a browser on the server that
+	 * is about to open it. Such a browser opens any file of the server when the
+	 * address is one of a file.
+	 *
+	 * @param address the full address, or null
+	 * @return whether it starts with {@code http://} or {@code https://}
+	 */
+	public static boolean isWebAddress(String address) {
+		String page = address == null ? "" : address.trim().toLowerCase(Locale.ROOT);
+		return page.startsWith("http://") || page.startsWith("https://");
+	}
+
+	/**
+	 * Checks whether something found while going through a folder, such as to zip
+	 * or to copy it, is a symbolic link that leads out of the folder. A link that
+	 * cannot be resolved counts as one.
+	 *
+	 * @param folder the folder everything has to stay in
+	 * @param found  the file or folder found below it
+	 * @return whether it has to be left out
+	 */
+	public static boolean isLinkOutOfFolder(Path folder, Path found) {
+		if (!Files.isSymbolicLink(found)) {
+			return false;
+		}
+		try {
+			if (found.toRealPath().startsWith(folder.toRealPath())) {
+				return false;
+			}
+		} catch (IOException e) {
+			classLogger.debug("Could not resolve the link {}", cleanLogString(found.toString()), e);
+		}
+		classLogger.info("Left out a link that leads out of its folder: {}", cleanLogString(found.toString()));
+		return true;
 	}
 
 	/**
@@ -2440,7 +2537,7 @@ public final class Utility {
 		try {
 			return existing.toRealPath().resolve(existing.relativize(path)).normalize();
 		} catch (IOException e) {
-			throw new IllegalArgumentException("The folder cannot be resolved: " + path, e);
+			throw new IllegalArgumentException("The folder cannot be resolved: " + path.getFileName(), e);
 		}
 	}
 

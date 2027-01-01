@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.util.git.reactors;
 
+import java.io.File;
+
 import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -68,8 +70,11 @@ public class SearchAssetReactor extends AbstractReactor {
 		// get specific search location
 		String location = assetFolder;
 		if (keyValue.containsKey(keysToGet[1])) {
-			location = assetFolder + "/" + Utility.normalizePath(keyValue.get(keysToGet[1]));
-			location = location.replace("\\", "/");
+			File folder = Utility.fileInFolder(assetFolder, keyValue.get(keysToGet[1]));
+			if (!folder.isDirectory()) {
+				throw new IllegalArgumentException("Cannot find the folder " + keyValue.get(keysToGet[1]));
+			}
+			location = folder.getPath().replace("\\", "/");
 		}
 
 		return new NounMetadata(GitAssetUtils.listAssetMetadata(location, search, assetFolder, null, null),
