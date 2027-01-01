@@ -44,7 +44,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -56,10 +55,8 @@ import prerna.auth.access.UserAccess;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.auth.utils.reactors.admin.AdminCatalogDependencyGraph;
 import prerna.engine.api.IEngine;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.usage.ModelUsageCost;
 import prerna.util.QueryExecutionUtility;
-import prerna.util.SystemEngineRegistry;
 import prerna.util.ValueUtils;
 
 /**
@@ -68,25 +65,15 @@ import prerna.util.ValueUtils;
  * person's access to every engine and project, which matches the access checks
  * of a signed in person.
  */
-public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+class AdminCatalogDependencyMapUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	private static final String NATIVE = AuthProvider.NATIVE.getLabel();
 
-	private IRDBMSEngine securityDb;
-	private List<String> tables = new ArrayList<>();
 	private User admin;
 
 	@BeforeEach
 	void setup() {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
-	}
-
-	@AfterEach
-	void cleanup() throws Exception {
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	/**
@@ -218,11 +205,11 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 		try (MockedStatic<ModelUsageCost> prices = mockStatic(ModelUsageCost.class)) {
 			prices.when(() -> ModelUsageCost.hasKnownPrices(anyString())).thenReturn(false);
 			prices.when(() -> ModelUsageCost.priceEntry(anyString())).thenReturn(null);
-			SecurityEngineUtils.setEngineGranteePermission(admin, "vector1", "VECTOR", "model1", "READ_ONLY", null);
-			SecurityEngineUtils.setEngineGranteePermission(admin, "agent1", "PROJECT", "model1", "EDIT", null);
-			SecurityEngineUtils.setEngineGranteePermission(admin, "blocks1", "PROJECT", "model1", "EDIT", null);
+			SecurityEngineUtils.setEngineDelegatedPermission(admin, "vector1", "VECTOR", "model1", "READ_ONLY", null);
+			SecurityEngineUtils.setEngineDelegatedPermission(admin, "agent1", "PROJECT", "model1", "EDIT", null);
+			SecurityEngineUtils.setEngineDelegatedPermission(admin, "blocks1", "PROJECT", "model1", "EDIT", null);
 		}
-		SecurityProjectUtils.setProjectGranteePermission(admin, "agent1", "PROJECT", "skill1", "READ_ONLY", null);
+		SecurityProjectUtils.setProjectDelegatedPermission(admin, "agent1", "PROJECT", "skill1", "READ_ONLY", null);
 
 		Map<String, Map<String, Object>> edges = byId(
 				AdminCatalogDependencyGraph.read(null, CatalogDependencyDirection.BOTH, null).get("edges"));
@@ -235,12 +222,12 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 		assertNull(edges.get("agent1|vector1|MANUAL").get("delegatedPermission"));
 		assertNull(edges.get("agent1|gone|SKILL").get("delegatedPermission"));
 		assertNull(edges.get("blocks1|model1|BLOCK_ENGINE").get("delegatedPermission"));
-		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermission("vector1", null, "model1", "MODEL",
+		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermissionForLink("vector1", null, "model1", "MODEL",
 				CatalogDependencyRole.EMBEDDER));
 
 		endYesterday("UPDATE ENGINE2ENGINEPERMISSION SET ENDDATE=? WHERE GRANTEEENGINEID=? AND ENGINEID=?", "agent1",
 				"model1");
-		SecurityModelUsageLimitUtils.markChanged();
+		AccessChangeVersion.markChanged();
 
 		edges = byId(AdminCatalogDependencyGraph.read(null, CatalogDependencyDirection.BOTH, null).get("edges"));
 		assertNull(edges.get("agent1|model1|AGENT_MODEL").get("delegatedPermission"));
@@ -436,16 +423,16 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 		try (MockedStatic<ModelUsageCost> prices = mockStatic(ModelUsageCost.class)) {
 			prices.when(() -> ModelUsageCost.hasKnownPrices(anyString())).thenReturn(false);
 			prices.when(() -> ModelUsageCost.priceEntry(anyString())).thenReturn(null);
-			SecurityEngineUtils.setEngineGranteePermission(admin, "agent1", "PROJECT", "vector1", "READ_ONLY", null);
+			SecurityEngineUtils.setEngineDelegatedPermission(admin, "agent1", "PROJECT", "vector1", "READ_ONLY", null);
 		}
 
 		Map<String, Object> catalogAccess = SecurityAdminUtils.getUserCatalogAccess("memberid", NATIVE);
 
-		assertEquals(List.of(
-				Map.of("id", "agent1|gone|SKILL", "access", "GAP", "delegatedTo", List.of()),
-				Map.of("id", "agent1|model1|AGENT_MODEL", "access", "GAP", "delegatedTo", List.of()),
-				Map.of("id", "agent1|vector1|MANUAL", "access", "DELEGATED", "delegatedTo", List.of("agent1")),
-				Map.of("id", "vector1|model1|EMBEDDER", "access", "GAP", "delegatedTo", List.of())),
+		assertEquals(
+				List.of(Map.of("id", "agent1|gone|SKILL", "access", "GAP", "delegatedTo", List.of()),
+						Map.of("id", "agent1|model1|AGENT_MODEL", "access", "GAP", "delegatedTo", List.of()),
+						Map.of("id", "agent1|vector1|MANUAL", "access", "DELEGATED", "delegatedTo", List.of("agent1")),
+						Map.of("id", "vector1|model1|EMBEDDER", "access", "GAP", "delegatedTo", List.of())),
 				catalogAccess.get("links"));
 		assertEquals(List.of("vector1"), catalogAccess.get("reachedIds"));
 		Map<String, Map<String, Object>> edges = byId(

@@ -30,8 +30,11 @@ package prerna.reactor.export;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.URL;
+import java.net.URLConnection;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -39,13 +42,11 @@ import java.util.Map;
 import java.util.UUID;
 
 import javax.imageio.ImageIO;
-import javax.xml.parsers.DocumentBuilderFactory;
-import javax.xml.parsers.ParserConfigurationException;
-import javax.xml.stream.XMLInputFactory;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.apache.xmlbeans.impl.common.XMLChar;
 import org.commonmark.Extension;
 import org.commonmark.ext.gfm.tables.TablesExtension;
 import org.commonmark.node.Node;
@@ -53,12 +54,20 @@ import org.commonmark.parser.Parser;
 import org.commonmark.renderer.html.HtmlRenderer;
 import org.docx4j.Docx4J;
 import org.docx4j.convert.in.xhtml.XHTMLImporterImpl;
+import org.docx4j.convert.in.xhtml.renderer.DocxRenderer;
+import org.docx4j.openpackaging.exceptions.CyclicStylesException;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.openpackaging.parts.WordprocessingML.NumberingDefinitionsPart;
 import org.docx4j.openpackaging.parts.WordprocessingML.StyleDefinitionsPart;
 import org.jsoup.Jsoup;
+import org.jsoup.helper.W3CDom;
+import org.jsoup.nodes.Attribute;
 import org.jsoup.nodes.Element;
+import org.jsoup.nodes.TextNode;
 import org.jsoup.select.Elements;
+
+import com.google.gson.reflect.TypeToken;
+import com.openhtmltopdf.outputdevice.helper.ExternalResourceControlPriority;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
@@ -84,6 +93,9 @@ public class ToDocxReactor extends AbstractReactor {
 	private static final Logger classLogger = LogManager.getLogger(ToDocxReactor.class);
 
 	private static final String CLASS_NAME = ToDocxReactor.class.getName();
+
+	/** How long to wait for the server of an external image. */
+	private static final int IMAGE_TIMEOUT_MILLIS = 30_000;
 
 	public ToDocxReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.HTML.getKey(), ReactorKeysEnum.MARKDOWN.getKey(),
@@ -135,8 +147,8 @@ public class ToDocxReactor extends AbstractReactor {
 			try {
 				htmlToParse = FileUtils.readFileToString(htmlFile, "UTF-8");
 			} catch (IOException e) {
-				classLogger.error("Error reading html", e);
-				throw new IllegalArgumentException("Error reading html. See logs for details");
+				classLogger.error("Failed to read the html file {}", Utility.cleanLogString(htmlFileLocation), e);
+				throw new IllegalArgumentException("Error reading html. See logs for details", e);
 			}
 		} else {
 			htmlToParse = htmlToParse.replace("\\\"", "\"");
@@ -148,9 +160,8 @@ public class ToDocxReactor extends AbstractReactor {
 				htmlToParse = MustacheUtility.compile(htmlToParse, variables);
 			} catch (Exception e) {
 				classLogger.error("Invalid mustache template or variables", e);
-				throw new IllegalArgumentException("Invalid mustache template or variables. See logs for details");
+				throw new IllegalArgumentException("Invalid mustache template or variables. See logs for details", e);
 			}
-			classLogger.info("Exporting final html as: " + htmlToParse);
 		}
 
 		Integer waitTime = null;
@@ -159,63 +170,9 @@ public class ToDocxReactor extends AbstractReactor {
 			try {
 				waitTime = Integer.parseInt(waitTimeStr);
 			} catch (NumberFormatException e) {
-				classLogger.error("Invalid wait time option = '" + waitTimeStr + "'", e);
+				classLogger.error("Invalid wait time option '{}'", Utility.cleanLogString(waitTimeStr), e);
 				throw new IllegalArgumentException(
-						"Invalid wait time option = '" + waitTimeStr + "'. See logs for details.");
-			}
-		}
-
-		List<String> tempPaths = new ArrayList<>();
-		org.jsoup.nodes.Document doc = Jsoup.parse(htmlToParse);
-
-		Elements semossElements = doc.select("semoss");
-		if (!semossElements.isEmpty()) {
-			String feUrl = this.keyValue.get(ReactorKeysEnum.URL.getKey());
-			if (feUrl == null || feUrl.isEmpty()) {
-				throw new IllegalArgumentException("Must pass in the URL for the UI");
-			}
-			String sessionId = ThreadStore.getSessionId();
-			int imageNum = 1;
-			for (Element element : semossElements) {
-				String url = element.attr("url");
-				String imagePath = insightFolder + DIR_SEPARATOR + "image" + imageNum + ".png";
-				while (new File(imagePath).exists()) {
-					imageNum++;
-					imagePath = insightFolder + DIR_SEPARATOR + "image" + imageNum + ".png";
-				}
-				logger.info("Generating image for DOCX...");
-				ChromeDriverUtility.captureImage(feUrl, url, imagePath, sessionId, waitTime);
-				tempPaths.add(imagePath);
-				logger.info("Done generating image for DOCX...");
-
-				element.tagName("img");
-				element.removeAttr("url");
-				String fileUri = new File(imagePath).toURI().toString();
-				element.attr("src", fileUri);
-				imageNum++;
-			}
-		}
-
-		Elements imgElements = doc.select("img[src]");
-		for (Element img : imgElements) {
-			String src = img.attr("src");
-			if (src != null && (src.startsWith("http://") || src.startsWith("https://"))) {
-				try {
-					logger.info("Downloading external image: " + src);
-					String localPath = downloadAndConvertImage(src, insightFolder);
-					if (localPath != null) {
-						String fileUri = new File(localPath).toURI().toString();
-						img.attr("src", fileUri);
-						tempPaths.add(localPath);
-						logger.info("Successfully downloaded and converted image to: " + fileUri);
-					} else {
-						logger.warn("Failed to download image, removing from document: " + src);
-						img.remove();
-					}
-				} catch (Exception e) {
-					logger.error("Error processing external image: " + src, e);
-					img.remove();
-				}
+						"Invalid wait time option = '" + waitTimeStr + "'. See logs for details.", e);
 			}
 		}
 
@@ -226,48 +183,92 @@ public class ToDocxReactor extends AbstractReactor {
 		// Get file name and location
 		String prefixName = Utility.normalizePath(this.keyValue.get(ReactorKeysEnum.FILE_NAME.getKey()));
 		String exportName = AbstractExportTxtReactor.getExportFileName(user, prefixName, "docx");
-		String outputFileLocation = this.keyValue.get(ReactorKeysEnum.OUTPUT_FILE_PATH.getKey());
-
-		if (outputFileLocation == null || outputFileLocation.isEmpty()) {
-			outputFileLocation = insightFolder + DIR_SEPARATOR + exportName;
-			insightFile.setDeleteOnInsightClose(false);
-		} else {
-			outputFileLocation += DIR_SEPARATOR + exportName;
-			insightFile.setDeleteOnInsightClose(false);
-		}
+		String outputFileLocation = getExportFile(this.keyValue.get(ReactorKeysEnum.OUTPUT_FILE_PATH.getKey()),
+				exportName).getPath();
+		insightFile.setDeleteOnInsightClose(false);
 		insightFile.setFilePath(outputFileLocation);
 
-		File outputFile = new File(outputFileLocation);
-		File parentDir = outputFile.getParentFile();
-		if (parentDir != null && !parentDir.exists()) {
-			if (!parentDir.mkdirs()) {
-				throw new IllegalArgumentException(
-						"Could not create parent directories for output path: " + outputFileLocation);
-			}
-		}
-
-		insightFile.setFilePath(outputFileLocation);
-
+		List<String> tempPaths = new ArrayList<>();
 		try {
-			logger.info("Converting HTML to DOCX using Docx4j...");
-			String finalHtml = doc.html();
-			convertHtmlToDocxWithDocx4j(finalHtml, outputFileLocation, insightFolder, tempPaths);
+			org.jsoup.nodes.Document doc = Jsoup.parse(htmlToParse);
 
-			logger.info("Done converting HTML to DOCX...");
-
-		} catch (Exception ex) {
-			logger.error("Error processing HTML to DOCX with Docx4j", ex);
-			throw new IllegalArgumentException("Error processing HTML to DOCX with Docx4j. See logs for details");
-		}
-
-		for (String path : tempPaths) {
-			try {
-				File f = new File(Utility.normalizePath(path));
-				if (f.exists()) {
-					FileUtils.forceDelete(f);
+			Elements semossElements = doc.select("semoss");
+			if (!semossElements.isEmpty()) {
+				String feUrl = this.keyValue.get(ReactorKeysEnum.URL.getKey());
+				if (feUrl == null || feUrl.isEmpty()) {
+					throw new IllegalArgumentException("Must pass in the URL for the UI");
 				}
-			} catch (IOException e) {
-				logger.error("Error deleting temp file: " + path, e);
+				semossElements.forEach(element -> requireScreenshotAddress(element.attr("url")));
+				String sessionId = ThreadStore.getSessionId();
+				int imageNum = 1;
+				for (Element element : semossElements) {
+					String url = element.attr("url");
+					String imagePath = Utility.fileInFolder(insightFolder, "image" + imageNum + ".png").getPath();
+					while (new File(imagePath).exists()) {
+						imageNum++;
+						imagePath = Utility.fileInFolder(insightFolder, "image" + imageNum + ".png").getPath();
+					}
+					logger.info("Generating image for DOCX...");
+					tempPaths.add(imagePath);
+					ChromeDriverUtility.captureImage(feUrl, url, imagePath, sessionId, waitTime);
+					logger.info("Done generating image for DOCX...");
+
+					element.tagName("img");
+					element.removeAttr("url");
+					String fileUri = new File(imagePath).toURI().toString();
+					element.attr("src", fileUri);
+					imageNum++;
+				}
+			}
+
+			Elements imgElements = doc.select("img[src]");
+			for (Element img : imgElements) {
+				String src = img.attr("src");
+				if (src != null && (src.startsWith("http://") || src.startsWith("https://"))) {
+					try {
+						logger.info("Downloading external image: {}", Utility.cleanLogString(src));
+						String localPath = downloadAndConvertImage(src, insightFolder);
+						if (localPath != null) {
+							String fileUri = new File(localPath).toURI().toString();
+							img.attr("src", fileUri);
+							tempPaths.add(localPath);
+						} else {
+							logger.warn("Failed to download image, removing from document: {}",
+									Utility.cleanLogString(src));
+							img.remove();
+						}
+					} catch (Exception e) {
+						classLogger.error("Failed to add the external image {}, so it is left out of the document",
+								Utility.cleanLogString(src), e);
+						img.remove();
+					}
+				}
+			}
+
+			try {
+				logger.info("Converting HTML to DOCX using Docx4j...");
+				String finalHtml = doc.html();
+				convertHtmlToDocxWithDocx4j(finalHtml, outputFileLocation, insightFolder);
+
+				logger.info("Done converting HTML to DOCX...");
+
+			} catch (Exception ex) {
+				classLogger.error("Failed to convert the HTML to the document {}",
+						Utility.cleanLogString(outputFileLocation), ex);
+				throw new IllegalArgumentException("Error processing HTML to DOCX with Docx4j. See logs for details",
+						ex);
+			}
+		} finally {
+			// the images are in the document by now, or the export failed
+			for (String path : tempPaths) {
+				try {
+					File f = new File(Utility.normalizePath(path));
+					if (f.exists()) {
+						FileUtils.forceDelete(f);
+					}
+				} catch (IOException e) {
+					classLogger.warn("Failed to delete the temporary image {}", path, e);
+				}
 			}
 		}
 
@@ -303,17 +304,13 @@ public class ToDocxReactor extends AbstractReactor {
 	 * configures styles and numbering, imports HTML content, and saves the result
 	 * to the specified output path.
 	 * 
-	 * @param html           The HTML content to convert
-	 * @param outputPath     The file path where the DOCX will be saved
-	 * @param insightFolder  The base folder for resolving relative image paths
-	 * @param tempImagePaths List of temporary image files to clean up after
-	 *                       conversion
+	 * @param html          The HTML content to convert
+	 * @param outputPath    The file path where the DOCX will be saved
+	 * @param insightFolder The folder that relative image paths are read in and
+	 *                      that local files have to be in
 	 * @throws Exception if conversion or file operations fail
 	 */
-	private void convertHtmlToDocxWithDocx4j(String html, String outputPath, String insightFolder,
-			List<String> tempImagePaths) throws Exception {
-		String sanitizedHtml = sanitizeHtmlForXhtml(html);
-
+	private void convertHtmlToDocxWithDocx4j(String html, String outputPath, String insightFolder) throws Exception {
 		WordprocessingMLPackage wordMLPackage = WordprocessingMLPackage.createPackage();
 
 		StyleDefinitionsPart stylesPart = new StyleDefinitionsPart();
@@ -324,87 +321,64 @@ public class ToDocxReactor extends AbstractReactor {
 		wordMLPackage.getMainDocumentPart().addTargetPart(ndp);
 		ndp.unmarshalDefaultNumbering();
 
-		XHTMLImporterImpl xHTMLImporter = new XHTMLImporterImpl(wordMLPackage);
-		configureSecureXmlParsers(xHTMLImporter);
+		XHTMLImporterImpl xHTMLImporter = new XHTMLImporterImpl(wordMLPackage) {
+			@Override
+			protected DocxRenderer getRenderer() throws CyclicStylesException {
+				DocxRenderer renderer = super.getRenderer();
+				renderer.getDocx4jUserAgent().setAccessController(
+						ExternalResourceControlPriority.RUN_AFTER_RESOLVING_URI,
+						(address, type) -> exportCanLoad(address));
+				return renderer;
+			}
+		};
 		xHTMLImporter.setHyperlinkStyle("Hyperlink");
 
-		List<Object> convertedContent = xHTMLImporter.convert(sanitizedHtml, insightFolder);
+		// a picture given by its name is one in the insight folder
+		String baseUrl = Path.of(insightFolder).toUri().toString();
+		List<Object> convertedContent = xHTMLImporter.convert(toXhtmlDocument(html), baseUrl);
 		wordMLPackage.getMainDocumentPart().getContent().addAll(convertedContent);
 
 		File outputFile = new File(outputPath);
 		Docx4J.save(wordMLPackage, outputFile);
-
-		for (String tempPath : tempImagePaths) {
-			try {
-				File tempFile = new File(tempPath);
-				if (tempFile.exists()) {
-					FileUtils.forceDelete(tempFile);
-				}
-			} catch (IOException e) {
-				classLogger.warn("Failed to delete temporary image file: " + tempPath, e);
-			}
-		}
 	}
 
 	/**
-	 * Configures secure XML parsers to prevent XXE (XML External Entity) attacks.
-	 * Disables external entity processing and DTD loading for
-	 * DocumentBuilderFactory and XMLInputFactory to enhance security during
-	 * HTML/XML parsing.
-	 * 
-	 * @param importer The XHTML importer to configure with secure settings
+	 * Builds the document that Docx4j converts. It is built from the parsed HTML
+	 * and never read as XML text, so an entity or a document type in the HTML
+	 * cannot make the server open a file or an address, and HTML that is not valid
+	 * XML, such as text pasted from Word, is accepted.
+	 *
+	 * @param html the HTML content
+	 * @return the same content as an XHTML document
 	 */
-	private void configureSecureXmlParsers(XHTMLImporterImpl importer) {
-		try {
-			DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
-
-			try {
-				dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-			} catch (ParserConfigurationException e) {
-				classLogger.warn("Cannot set disallow-doctype-decl feature: " + e.getMessage());
-			}
-
-			try {
-				dbf.setFeature("http://xml.org/sax/features/external-general-entities", false);
-			} catch (ParserConfigurationException e) {
-				classLogger.warn("Cannot set external-general-entities feature: " + e.getMessage());
-			}
-
-			try {
-				dbf.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
-			} catch (ParserConfigurationException e) {
-				classLogger.warn("Cannot set external-parameter-entities feature: " + e.getMessage());
-			}
-
-			try {
-				dbf.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
-			} catch (ParserConfigurationException e) {
-				classLogger.warn("Cannot set load-external-dtd feature: " + e.getMessage());
-			}
-
-			dbf.setXIncludeAware(false);
-			dbf.setExpandEntityReferences(false);
-
-			XMLInputFactory xif = XMLInputFactory.newFactory();
-			xif.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
-			xif.setProperty(XMLInputFactory.SUPPORT_DTD, false);
-		} catch (Exception e) {
-			classLogger.warn("Could not fully configure secure XML parsers: " + e.getMessage());
-		}
-	}
-
-	/**
-	 * Sanitizes HTML to ensure XHTML compliance. Converts HTML to XHTML format with
-	 * properly self-closing tags (br, img, meta, etc.) required by Docx4j's XML
-	 * parser.
-	 * 
-	 * @param html The HTML content to sanitize
-	 * @return XHTML-compliant HTML string
-	 */
-	private String sanitizeHtmlForXhtml(String html) {
+	private static org.w3c.dom.Document toXhtmlDocument(String html) {
 		org.jsoup.nodes.Document doc = Jsoup.parse(html);
-		doc.outputSettings().syntax(org.jsoup.nodes.Document.OutputSettings.Syntax.xml).prettyPrint(false);
-		return doc.html();
+		doc.traverse((node, depth) -> {
+			// Word cannot open a document with characters that XML does not allow
+			if (node instanceof TextNode text) {
+				text.text(removeInvalidXmlCharacters(text.getWholeText()));
+			} else if (node instanceof Element element) {
+				// Docx4j looks at the name after the prefix, so the o:p of Word would start a
+				// new paragraph
+				element.tagName(element.tagName().replace(':', '-'));
+				for (Attribute attribute : element.attributes()) {
+					attribute.setValue(removeInvalidXmlCharacters(attribute.getValue()));
+				}
+			}
+		});
+		return new W3CDom().fromJsoup(doc);
+	}
+
+	/**
+	 * Removes the characters that XML does not allow, such as control characters.
+	 *
+	 * @param value the text
+	 * @return the text without those characters
+	 */
+	private static String removeInvalidXmlCharacters(String value) {
+		StringBuilder valid = new StringBuilder(value.length());
+		value.codePoints().filter(XMLChar::isValid).forEach(valid::appendCodePoint);
+		return valid.toString();
 	}
 
 	/**
@@ -421,10 +395,16 @@ public class ToDocxReactor extends AbstractReactor {
 		BufferedImage image;
 		try {
 			URL url = URI.create(imageUrl).toURL();
-			image = ImageIO.read(url);
+			URLConnection connection = url.openConnection();
+			connection.setConnectTimeout(IMAGE_TIMEOUT_MILLIS);
+			connection.setReadTimeout(IMAGE_TIMEOUT_MILLIS);
+			try (InputStream in = connection.getInputStream()) {
+				image = ImageIO.read(in);
+			}
 
 			if (image == null) {
-				classLogger.warn("Could not read image from URL (possibly unsupported format): " + imageUrl);
+				classLogger.warn("Could not read image from URL (possibly unsupported format): {}",
+						Utility.cleanLogString(imageUrl));
 				return null;
 			}
 
@@ -435,15 +415,16 @@ public class ToDocxReactor extends AbstractReactor {
 			boolean written = ImageIO.write(image, "PNG", tempFile);
 
 			if (!written) {
-				classLogger.warn("Failed to write PNG file: " + tempFilePath);
+				classLogger.warn("Failed to write PNG file: {}", tempFilePath);
 				return null;
 			}
 
-			classLogger.info("Downloaded and converted image to PNG: " + imageUrl + " -> " + tempFilePath);
+			classLogger.info("Downloaded image {} and converted it to {}", Utility.cleanLogString(imageUrl),
+					tempFilePath);
 			return tempFilePath;
 
 		} catch (Exception e) {
-			classLogger.warn("Failed to download and convert image from URL: " + imageUrl + " - " + e.getMessage(), e);
+			classLogger.warn("Failed to download and convert the image {}", Utility.cleanLogString(imageUrl), e);
 			return null;
 		}
 	}
@@ -456,16 +437,16 @@ public class ToDocxReactor extends AbstractReactor {
 	 *         or null if not provided
 	 * @throws IllegalArgumentException if the variable map JSON is invalid
 	 */
-	@SuppressWarnings("unchecked")
 	private Map<String, Object> mustacheVariables() {
 		Map<String, Object> variables = null;
 		String varMapStr = this.keyValue.get(ReactorKeysEnum.MUSTACHE_VARMAP.getKey());
 		if (varMapStr != null && !varMapStr.trim().isEmpty()) {
 			try {
-				variables = GSON.fromJson(varMapStr, Map.class);
+				variables = GSON.fromJson(varMapStr, new TypeToken<Map<String, Object>>() {
+				}.getType());
 			} catch (Exception e) {
 				classLogger.error("Invalid mustache variable map", e);
-				throw new IllegalArgumentException("Invalid mustache variable map. See logs for details");
+				throw new IllegalArgumentException("Invalid mustache variable map. See logs for details", e);
 			}
 		}
 		return variables;
@@ -480,7 +461,8 @@ public class ToDocxReactor extends AbstractReactor {
 				.key(ReactorKeysEnum.MARKDOWN,
 						"Markdown content to convert to DOCX - only use if there is no html input")
 				.key(ReactorKeysEnum.FILE_PATH, "Path to HTML file to convert")
-				.key(ReactorKeysEnum.OUTPUT_FILE_PATH, "Output file path (e.g., /path/to/document.docx)")
+				.key(ReactorKeysEnum.OUTPUT_FILE_PATH,
+						"Folder in the insight folder to save the document in. Leave it out to save the document directly in the insight folder")
 				.key(ReactorKeysEnum.URL, "Frontend URL for processing <semoss> tags")
 				.key(ReactorKeysEnum.MUSTACHE, "Enable Mustache template processing")
 				.key(ReactorKeysEnum.MUSTACHE_VARMAP, "Variables for Mustache template substitution")

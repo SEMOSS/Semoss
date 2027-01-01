@@ -33,34 +33,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mockStatic;
+import static prerna.auth.utils.UnitTestUsageLimits.sharedTokensADay;
 
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.function.Supplier;
 
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.google.gson.JsonObject;
 
-import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.ModelUsageLimitKey;
-import prerna.auth.access.ModelUsageLimitRule;
-import prerna.auth.access.ModelUsageLimitRule.Counts;
-import prerna.auth.access.ModelUsageLimitRule.Metric;
-import prerna.auth.access.ModelUsageLimitRule.Window;
 import prerna.auth.utils.ExpiredAccessRemoval.AccessTable;
 import prerna.auth.utils.ExpiredAccessRemoval.EndedRow;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.QueryExecutionUtility;
-import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
 /**
@@ -68,30 +59,15 @@ import prerna.util.Utility;
  * with the usage limit on it, from every table that keeps an end date, and
  * records each removal in the audit trail as ended, with SEMOSS as the actor.
  */
-class ExpiredAccessRemovalUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+class ExpiredAccessRemovalUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	private static final String MODEL_ID = "claimsmodel";
 	private static final String APP_ID = "claimsapp";
 	private static final List<String> GRANTEE_COLUMNS = List.of("ENGINEID", "GRANTEEENGINEID", "GRANTEEENGINETYPE");
 
-	private IRDBMSEngine securityDb;
-	private List<String> tables = new ArrayList<>();
-
-	@BeforeEach
-	void setup() {
-		this.securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(this.securityDb.getOwlFilePath().contains("junit"));
-	}
-
-	@AfterEach
-	void cleanup() throws Exception {
-		assertTrue(this.securityDb.getOwlFilePath().contains("junit"));
-		this.tables = UnitTestSecurityAuthUtils.clearSecurityDB(this.securityDb, this.tables);
-	}
-
 	/**
-	 * Each table loses the row that ended and keeps the row that ends later and
-	 * the row that never ends.
+	 * Each table loses the row that ended and keeps the row that ends later and the
+	 * row that never ends.
 	 */
 	@Test
 	void everyTableLosesItsEndedRowAndKeepsTheOthers() throws Exception {
@@ -129,16 +105,16 @@ class ExpiredAccessRemovalUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 			assertEquals(UserAuditTrailUtils.ACTOR_TYPE_SYSTEM, event.get("actorUserId").getAsString());
 			assertEquals("EXPIRED", event.getAsJsonObject("detailsRaw").get("reason").getAsString());
 		}
-		assertEquals(1, events.stream().filter(e -> "GROUP_MEMBER_REMOVE".equals(e.get("eventType").getAsString()))
-				.count());
-		assertEquals(AccessTable.values().length - 1, events.stream()
-				.filter(e -> "PERMISSION_DELETE".equals(e.get("eventType").getAsString())).count());
+		assertEquals(1,
+				events.stream().filter(e -> "GROUP_MEMBER_REMOVE".equals(e.get("eventType").getAsString())).count());
+		assertEquals(AccessTable.values().length - 1,
+				events.stream().filter(e -> "PERMISSION_DELETE".equals(e.get("eventType").getAsString())).count());
 	}
 
 	/**
 	 * An ended grant names who had it: the person as the subject, the team by its
-	 * id and type, and the app or engine by its id and catalog type, with the
-	 * level each had.
+	 * id and type, and the app or engine by its id and catalog type, with the level
+	 * each had.
 	 */
 	@Test
 	void anEndedGrantNamesWhoHadItAndTheLevel() throws Exception {
@@ -174,7 +150,7 @@ class ExpiredAccessRemovalUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 				true, past());
 		ModelUsageLimitKey granteeLimit = ModelUsageLimitKey.grantee(MODEL_ID, APP_ID, granteeType);
 		QueryExecutionUtility.write(this.securityDb, connection -> {
-			SecurityModelUsageLimitUtils.setLimit(connection, granteeLimit, tokensADay(1000), null);
+			SecurityModelUsageLimitUtils.setLimit(connection, granteeLimit, sharedTokensADay(1000), null);
 			return null;
 		});
 		List<JsonObject> events = new ArrayList<>();
@@ -189,15 +165,15 @@ class ExpiredAccessRemovalUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 	}
 
 	/**
-	 * Access given again after the sweep read it stays, since a row is deleted
-	 * only while its end date is still past.
+	 * Access given again after the sweep read it stays, since a row is deleted only
+	 * while its end date is still past.
 	 */
 	@Test
 	void accessGivenAgainBeforeTheRemovalStays() throws Exception {
 		insert(AccessTable.USER_ON_ENGINE, "person", past());
 		EndedRow row = ExpiredAccessRemoval.readEndedRows(AccessTable.USER_ON_ENGINE).get(0);
-		QueryExecutionUtility.executeUpdate(this.securityDb,
-				"UPDATE ENGINEPERMISSION SET ENDDATE = ? WHERE USERID = ?", ps -> {
+		QueryExecutionUtility.executeUpdate(this.securityDb, "UPDATE ENGINEPERMISSION SET ENDDATE = ? WHERE USERID = ?",
+				ps -> {
 					ps.setTimestamp(1, future());
 					ps.setString(2, "person");
 				});
@@ -232,8 +208,8 @@ class ExpiredAccessRemovalUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 				var audit = mockStatic(UserAuditTrailUtils.class)) {
 			utility.when(Utility::isUserTrackingEnabled).thenReturn(true);
 			audit.when(() -> UserAuditTrailUtils.recordEvent(any())).thenAnswer(call -> {
-				events.add(ProjectPermissionAuditUnitTests.AUDIT_JSON.toJsonTree(call.getArgument(0))
-						.getAsJsonObject());
+				events.add(
+						ProjectPermissionAuditUnitTests.AUDIT_JSON.toJsonTree(call.getArgument(0)).getAsJsonObject());
 				return null;
 			});
 			return work.get();
@@ -241,8 +217,10 @@ class ExpiredAccessRemovalUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 	}
 
 	private static JsonObject eventFor(List<JsonObject> events, String detail, String value) {
-		return events.stream().filter(e -> e.getAsJsonObject("detailsRaw").has(detail)
-				&& value.equals(e.getAsJsonObject("detailsRaw").get(detail).getAsString())).findFirst().orElseThrow();
+		return events.stream()
+				.filter(e -> e.getAsJsonObject("detailsRaw").has(detail)
+						&& value.equals(e.getAsJsonObject("detailsRaw").get(detail).getAsString()))
+				.findFirst().orElseThrow();
 	}
 
 	/**
@@ -251,14 +229,14 @@ class ExpiredAccessRemovalUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 	 */
 	private void insert(AccessTable table, String subject, Timestamp endDate) throws Exception {
 		switch (table) {
-		case USER_ON_ENGINE -> insertRow(table.tableName(), List.of("ENGINEID", "USERID"), List.of("db", subject), true,
-				endDate);
+		case USER_ON_ENGINE ->
+			insertRow(table.tableName(), List.of("ENGINEID", "USERID"), List.of("db", subject), true, endDate);
 		case TEAM_ON_ENGINE -> insertRow(table.tableName(), List.of("ENGINEID", "ID", "TYPE"),
 				List.of("db", subject, "CUSTOM"), true, endDate);
-		case ENGINE_ON_ENGINE -> insertRow(table.tableName(), GRANTEE_COLUMNS, List.of("db", subject, "PROJECT"), true,
-				endDate);
-		case USER_ON_PROJECT -> insertRow(table.tableName(), List.of("PROJECTID", "USERID"), List.of("app", subject), true,
-				endDate);
+		case ENGINE_ON_ENGINE ->
+			insertRow(table.tableName(), GRANTEE_COLUMNS, List.of("db", subject, "PROJECT"), true, endDate);
+		case USER_ON_PROJECT ->
+			insertRow(table.tableName(), List.of("PROJECTID", "USERID"), List.of("app", subject), true, endDate);
 		case TEAM_ON_PROJECT -> insertRow(table.tableName(), List.of("PROJECTID", "ID", "TYPE"),
 				List.of("app", subject, "CUSTOM"), true, endDate);
 		case USER_ON_INSIGHT -> insertRow(table.tableName(), List.of("PROJECTID", "INSIGHTID", "USERID"),
@@ -270,8 +248,8 @@ class ExpiredAccessRemovalUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 		}
 	}
 
-	private void insertRow(String table, List<String> columns, List<String> values, boolean hasLevel,
-			Timestamp endDate) throws Exception {
+	private void insertRow(String table, List<String> columns, List<String> values, boolean hasLevel, Timestamp endDate)
+			throws Exception {
 		List<String> all = new ArrayList<>(columns);
 		if (hasLevel) {
 			all.add("PERMISSION");
@@ -289,9 +267,6 @@ class ExpiredAccessRemovalUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 					}
 					ps.setTimestamp(index, endDate);
 				});
-		if (!this.tables.contains(table)) {
-			this.tables.add(table);
-		}
 	}
 
 	private List<String> subjectsIn(AccessTable table) throws Exception {
@@ -313,7 +288,4 @@ class ExpiredAccessRemovalUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 		return Timestamp.from(Utility.getCurrentSqlTimestampUTC().toInstant().plus(Duration.ofDays(1)));
 	}
 
-	private static ModelUsageLimit tokensADay(long amount) {
-		return ModelUsageLimit.of(List.of(new ModelUsageLimitRule(Metric.TOKENS, amount, Window.DAY, Counts.SHARED)));
-	}
 }

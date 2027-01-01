@@ -38,19 +38,21 @@ import java.util.Set;
 
 import org.apache.commons.exec.CommandLine;
 import org.apache.commons.exec.DefaultExecutor;
+import org.apache.commons.exec.ExecuteException;
 import org.apache.commons.exec.ExecuteWatchdog;
 import org.apache.commons.exec.PumpStreamHandler;
 import org.apache.commons.io.input.NullInputStream;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import prerna.util.Constants;
+import prerna.auth.User;
 import prerna.util.Settings;
 import prerna.util.Utility;
 
 /**
- * Runs one shell command to completion, on the host or inside a user's fakechroot. This is the
- * code that lived in {@code CmdExecUtil.runCommand}, unchanged in behavior.
+ * Runs one shell command to completion, on the host or inside a user's
+ * fakechroot, and returns what it printed. A command that runs longer than its
+ * time limit is stopped.
  */
 final class ShellExecutor {
 
@@ -62,7 +64,9 @@ final class ShellExecutor {
 		// static utility
 	}
 
-	/** The shell the host runs commands with: bash, or cmd or powershell on Windows. */
+	/**
+	 * The shell the host runs commands with: bash, or cmd or powershell on Windows.
+	 */
 	private static String shell() {
 		String osName = System.getProperty("os.name").toLowerCase();
 		if (osName.indexOf("win") >= 0) {
@@ -81,16 +85,20 @@ final class ShellExecutor {
 				timeoutSeconds);
 	}
 
-	/** Runs a command in a user's fakechroot. */
-	static ExecResult runInChroot(String chrootFolder, String workingDir, String command, int timeoutSeconds) {
+	/**
+	 * Runs a command in a user's fakechroot, where git commits under that user's
+	 * name.
+	 */
+	static ExecResult runInChroot(User user, String chrootFolder, String workingDir, String command,
+			int timeoutSeconds) {
 		File chrootDir = new File(chrootFolder);
 		if (!chrootDir.exists()) {
-			classLogger.error("Chroot directory does not exist: " + chrootFolder);
+			classLogger.error("Chroot directory does not exist: {}", chrootFolder);
 			return new ExecResult(false, "Chroot directory does not exist: " + chrootFolder, null);
 		}
 		File bashInChroot = new File(chrootDir, "bin/bash");
 		if (!bashInChroot.exists()) {
-			classLogger.error("Bash does not exist in chroot: " + bashInChroot.getAbsolutePath());
+			classLogger.error("Bash does not exist in chroot: {}", bashInChroot.getAbsolutePath());
 			return new ExecResult(false, "Bash does not exist in chroot: " + bashInChroot.getAbsolutePath(), null);
 		}
 
@@ -104,8 +112,9 @@ final class ShellExecutor {
 		cmdLine.addArgument(shell());
 		cmdLine.addArgument("-c");
 		cmdLine.addArgument("cd '" + escapedWorkingDir + "' && " + command, false);
-		// For chroot, the working directory is the chroot base, not the target directory
-		return run(cmdLine, chrootDir, createChrootEnvironment(), timeoutSeconds);
+		// For chroot, the working directory is the
+		// chroot base, not the target directory
+		return run(cmdLine, chrootDir, createChrootEnvironment(user), timeoutSeconds);
 	}
 
 	private static ExecResult run(CommandLine cmdLine, File workingDirectory, Map<String, String> environment,
@@ -115,8 +124,8 @@ final class ShellExecutor {
 		DefaultExecutor.Builder<?> executorBuilder = DefaultExecutor.builder();
 		executorBuilder.setWorkingDirectory(workingDirectory);
 
-		classLogger.info("Running command executable: " + cmdLine.getExecutable());
-		classLogger.info("Complete command: " + cmdLine);
+		classLogger.info("Running command executable: {}", cmdLine.getExecutable());
+		classLogger.info("Complete command: {}", cmdLine);
 
 		boolean success = true;
 		try (ByteArrayOutputStream stdout = new ByteArrayOutputStream();
@@ -136,10 +145,13 @@ final class ShellExecutor {
 				} else {
 					exitValue = executor.execute(cmdLine, environment);
 				}
-				classLogger.debug("Command executed successfully with exit code: " + exitValue);
+				classLogger.debug("Command executed successfully with exit code: {}", exitValue);
 			} catch (Exception ex) {
 				success = false;
-				classLogger.error("Command execution failed with exit code: " + exitValue, ex);
+				if (ex instanceof ExecuteException failure) {
+					exitValue = failure.getExitValue();
+				}
+				classLogger.error("Command execution failed with exit code: {}", exitValue, ex);
 			}
 
 			// Combine stdout and stderr
@@ -149,10 +161,10 @@ final class ShellExecutor {
 			output = output.trim().replace("\\", "/");
 
 			if (!stdoutStr.isEmpty()) {
-				classLogger.debug("Command stdout: " + stdoutStr);
+				classLogger.debug("Command stdout: {}", stdoutStr);
 			}
 			if (!stderrStr.isEmpty()) {
-				classLogger.debug("Command stderr: " + stderrStr);
+				classLogger.debug("Command stderr: {}", stderrStr);
 			}
 
 			// If command failed but we don't have error output, add exit code info
@@ -161,7 +173,7 @@ final class ShellExecutor {
 			}
 			return new ExecResult(success, output, null);
 		} catch (IOException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to run {} in {}", cmdLine.getExecutable(), workingDirectory, e);
 			return new ExecResult(false, "IO Exception occurred: " + e.getMessage(), null);
 		}
 	}
@@ -192,8 +204,17 @@ final class ShellExecutor {
 		return environment;
 	}
 
-	private static Map<String, String> createChrootEnvironment() {
-		Map<String, String> environment = new HashMap<>();
+	/**
+	 * Makes the whole environment of a command in a fakechroot: the home folder,
+	 * the {@code PATH}, and what git needs to work there under the user's name.
+	 */
+	static Map<String, String> createChrootEnvironment(User user) {
+		Map<String, String> environment = new HashMap<>(SandboxEnv.gitIdentity(user));
+		// fakeroot shows every file as owned by root, and git only works in a
+		// repository of another owner when its folder is listed as safe
+		environment.put("GIT_CONFIG_COUNT", "1");
+		environment.put("GIT_CONFIG_KEY_0", "safe.directory");
+		environment.put("GIT_CONFIG_VALUE_0", "*");
 		environment.put("HOME", "/home/default");
 		environment.put("PATH", prependPath(getConfiguredSandboxPath(), DEFAULT_CHROOT_PATH));
 		return environment;

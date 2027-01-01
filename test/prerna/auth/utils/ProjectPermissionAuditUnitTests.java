@@ -59,13 +59,15 @@ import prerna.auth.access.PermissionChange;
 import prerna.auth.access.PermissionGrant;
 import prerna.auth.access.PermissionSubject;
 import prerna.auth.access.PermissionTargetResource;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.QueryExecutionUtility;
-import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
-class ProjectPermissionAuditUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+/**
+ * What a change of project access records in the audit trail, and that it
+ * records nothing before the change is committed.
+ */
+class ProjectPermissionAuditUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 	static final String PROJECT = "auditproject";
 	static final String MEMBER = "auditmemberid";
 	static final Gson AUDIT_JSON = new GsonBuilder().addSerializationExclusionStrategy(new ExclusionStrategy() {
@@ -80,15 +82,11 @@ class ProjectPermissionAuditUnitTests extends AbstractSecurityUtilsUnitTestsSetu
 		}
 	}).create();
 
-	IRDBMSEngine securityDb;
 	User actor;
-	List<String> tables = new ArrayList<>();
 	boolean hasFailureConstraint;
 
 	@BeforeEach
 	void setup() throws Exception {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		actor = UnitTestSecurityAuthUtils.createUser("auditactor", true);
 		UnitTestSecurityAuthUtils.createUser("auditmember", false);
 		UnitTestSecurityAuthUtils.createProject(PROJECT, "Audit project", actor);
@@ -102,7 +100,6 @@ class ProjectPermissionAuditUnitTests extends AbstractSecurityUtilsUnitTestsSetu
 					"ALTER TABLE PROJECTPERMISSION DROP CONSTRAINT AUDIT_FAIL_UPDATE",
 					QueryExecutionUtility.NO_PARAMETERS);
 		}
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	@ParameterizedTest
@@ -173,8 +170,8 @@ class ProjectPermissionAuditUnitTests extends AbstractSecurityUtilsUnitTestsSetu
 		String endDate = "2099-01-01T00:00:00Z";
 		String appId = "auditapp";
 		UnitTestSecurityAuthUtils.createProject(appId, "Audit app", actor);
-		SecurityProjectUtils.setProjectGranteePermission(actor, appId, PermissionSubject.PROJECT_TYPE, PROJECT, "EDIT",
-				null);
+		SecurityProjectUtils.setProjectDelegatedPermission(actor, appId, PermissionSubject.PROJECT_TYPE, PROJECT,
+				"EDIT", null);
 		List<JsonObject> events = new ArrayList<>();
 		try (var utility = mockStatic(Utility.class, CALLS_REAL_METHODS);
 				var audit = mockStatic(UserAuditTrailUtils.class)) {
@@ -183,7 +180,7 @@ class ProjectPermissionAuditUnitTests extends AbstractSecurityUtilsUnitTestsSetu
 					.thenAnswer(call -> events.add(AUDIT_JSON.toJsonTree(call.getArgument(0)).getAsJsonObject()));
 
 			SecurityProjectUtils.editProjectUserPermission(actor, MEMBER, "NATIVE", PROJECT, null, endDate);
-			SecurityProjectUtils.setProjectGranteePermission(actor, appId, PermissionSubject.PROJECT_TYPE, PROJECT,
+			SecurityProjectUtils.setProjectDelegatedPermission(actor, appId, PermissionSubject.PROJECT_TYPE, PROJECT,
 					null, endDate);
 		}
 

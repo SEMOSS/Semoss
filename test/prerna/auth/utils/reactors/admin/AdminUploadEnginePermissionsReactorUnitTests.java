@@ -72,7 +72,10 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
 
-public class AdminUploadEnginePermissionsReactorUnitTests {
+/**
+ * An admin gives people access to engines from an Excel file.
+ */
+class AdminUploadEnginePermissionsReactorUnitTests {
 
 	private AdminUploadEnginePermissionsReactor reactor;
 	private Insight insight;
@@ -137,14 +140,14 @@ public class AdminUploadEnginePermissionsReactorUnitTests {
 	// ===================================================================
 
 	@Test
-	void testKeysToGet() {
+	void theKeysAreTheFilePathAndTheSpace() {
 		assertEquals(2, reactor.keysToGet.length);
 		assertEquals(ReactorKeysEnum.FILE_PATH.getKey(), reactor.keysToGet[0]);
 		assertEquals(ReactorKeysEnum.SPACE.getKey(), reactor.keysToGet[1]);
 	}
 
 	@Test
-	void testNonAdminThrowsException() {
+	void aPersonWhoIsNotAnAdminIsRefused() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -154,7 +157,7 @@ public class AdminUploadEnginePermissionsReactorUnitTests {
 	}
 
 	@Test
-	void testFileNotFoundThrowsException() {
+	void aFileThatDoesNotExistIsRefused() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<UploadInputUtility> uiu = Mockito.mockStatic(UploadInputUtility.class);
 				MockedStatic<Utility> util = Mockito.mockStatic(Utility.class)) {
@@ -174,7 +177,7 @@ public class AdminUploadEnginePermissionsReactorUnitTests {
 	// ===================================================================
 
 	@Test
-	void testExecuteSavesTheRowsThroughTheAdminUtilities() throws Exception {
+	void theRowsOfTheFileAreSavedThroughTheAdminUtilities() throws Exception {
 		Path excelFile = createPermissionsExcel("perms.xlsx", new Object[][] { { "eng1", "user1", "READ_ONLY" } });
 		String filePath = excelFile.toAbsolutePath().toString();
 
@@ -200,7 +203,7 @@ public class AdminUploadEnginePermissionsReactorUnitTests {
 	}
 
 	@Test
-	void testExecuteWrapsASaveFailure() throws Exception {
+	void aSaveFailureIsReportedWithItsMessage() throws Exception {
 		Path excelFile = createPermissionsExcel("err_wrap.xlsx", new Object[][] { { "eng1", "user1", "READ_ONLY" } });
 		String filePath = excelFile.toAbsolutePath().toString();
 
@@ -227,7 +230,7 @@ public class AdminUploadEnginePermissionsReactorUnitTests {
 	// ===================================================================
 
 	@Test
-	void testGetExcelIterator() throws Exception {
+	void anExcelFileIsReadWithItsHeadersAndARow() throws Exception {
 		Path excelFile = createPermissionsExcel("iter_test.xlsx", new Object[][] { { "eng1", "user1", "READ_ONLY" } });
 
 		ExcelSheetFileIterator it = invokeGetExcelIterator(excelFile.toAbsolutePath().toString());
@@ -247,7 +250,7 @@ public class AdminUploadEnginePermissionsReactorUnitTests {
 	// ===================================================================
 
 	@Test
-	void testRowsAreGroupedByEngine() throws Exception {
+	void rowsAreGroupedByEngine() throws Exception {
 		ExcelSheetFileIterator it = mockIterator(new String[] { "ENGINEID", "USERID", "PERMISSION" }, new Object[][] {
 				{ "eng1", "user1", "READ_ONLY" }, { "eng2", "user2", "EDIT" }, { "eng1", "user3", "OWNER" } });
 
@@ -265,7 +268,7 @@ public class AdminUploadEnginePermissionsReactorUnitTests {
 	}
 
 	@Test
-	void testPeopleWithAccessAlreadyAreSkipped() throws Exception {
+	void peopleWithAccessAlreadyAreSkipped() throws Exception {
 		ExcelSheetFileIterator it = mockIterator(new String[] { "ENGINEID", "USERID", "PERMISSION" },
 				new Object[][] { { "eng1", "existingUser", "READ_ONLY" }, { "eng1", "newUser", "EDIT" } });
 
@@ -280,7 +283,7 @@ public class AdminUploadEnginePermissionsReactorUnitTests {
 	}
 
 	@Test
-	void testMissingHeadersAreRejected() {
+	void aFileWithMissingHeadersIsRefused() {
 		ExcelSheetFileIterator it = mockIterator(new String[] { "WRONG", "COLUMNS", "HERE" }, new Object[][] {});
 
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> invokeReadExcelFile(it));
@@ -288,7 +291,7 @@ public class AdminUploadEnginePermissionsReactorUnitTests {
 	}
 
 	@Test
-	void testNoRowsMeansNoChanges() throws Exception {
+	void aFileWithNoRowsGivesNobodyAccess() throws Exception {
 		ExcelSheetFileIterator it = mockIterator(new String[] { "ENGINEID", "USERID", "PERMISSION" },
 				new Object[][] {});
 
@@ -296,7 +299,7 @@ public class AdminUploadEnginePermissionsReactorUnitTests {
 	}
 
 	@Test
-	void testRowsMissingAValueAreRejected() {
+	void aRowMissingAValueIsRefused() {
 		String[] headers = { "ENGINEID", "USERID", "PERMISSION" };
 		assertEquals("Must have the engine id for the user defined - check row 0",
 				assertThrows(IllegalArgumentException.class,
@@ -325,7 +328,7 @@ public class AdminUploadEnginePermissionsReactorUnitTests {
 	}
 
 	@Test
-	void testAnUnknownRoleIsRejected() {
+	void anUnknownLevelIsRefused() {
 		ExcelSheetFileIterator it = mockIterator(new String[] { "ENGINEID", "USERID", "PERMISSION" },
 				new Object[][] { { "eng1", "user1", "INVALID_ROLE" } });
 
@@ -337,7 +340,7 @@ public class AdminUploadEnginePermissionsReactorUnitTests {
 	// ===================================================================
 
 	@Test
-	void testStaticKeyConstants() {
+	void theColumnsAreNamedEngineIdUserIdAndPermission() {
 		assertEquals("ENGINEID", AdminUploadEnginePermissionsReactor.ENGINE_ID_KEY);
 		assertEquals("USERID", AdminUploadEnginePermissionsReactor.USER_ID_KEY);
 		assertEquals("PERMISSION", AdminUploadEnginePermissionsReactor.PERMISSION_KEY);

@@ -507,7 +507,9 @@ public class EmailUtility {
 
 	/**
 	 * Creates access request approval email and sends notification for
-	 * project/engine resources.
+	 * project/engine resources. It goes to the owners and to the person whose
+	 * request was approved, each when they have an email, and is not sent when none
+	 * of them has one.
 	 * 
 	 * @param currentUser
 	 * @param affectedUserId         the user id of the person whose request was
@@ -553,9 +555,11 @@ public class EmailUtility {
 		if (nameAndEmail == null) {
 			throw new IllegalArgumentException("User " + affectedUserId + " does not have an account");
 		}
-		String userName = nameAndEmail[0];
-		String userEmail = nameAndEmail[1];
-		String createdBy = currentUser.getAccessToken(currentUser.getLogins().get(0)).getName();
+		// an account may have no name or email, which the message shows as empty text
+		String userName = ValueUtils.toStringOrEmpty(nameAndEmail[0]);
+		String userEmail = ValueUtils.toStringOrEmpty(nameAndEmail[1]);
+		String createdBy = ValueUtils
+				.toStringOrEmpty(currentUser.getAccessToken(currentUser.getLogins().get(0)).getName());
 
 		Map<String, String> emailReplacements = SocialPropertiesUtil.getInstance().getEmailStaticProps();
 		emailReplacements.put(PERMISSION_REPLACEMENT, affectedUserPermission);
@@ -567,24 +571,23 @@ public class EmailUtility {
 		List<String> recipients;
 		if (accessRequestType == RESOURCE_TYPE.PROJECT) {
 			recipients = SecurityProjectUtils.getProjectOwners(engineId);
-			if (recipients == null || recipients.isEmpty()) {
-				return;
-			}
 			String projectName = SecurityProjectUtils.getProjectAliasForId(engineId);
 			emailReplacements.put(PROJECT_NAME_REPLACEMENT, projectName);
 		} else {
 			recipients = SecurityEngineUtils.getEngineOwners(engineId);
-			if (recipients == null || recipients.isEmpty()) {
-				return;
-			}
 			String engineName = SecurityEngineUtils.getEngineAliasForId(engineId);
 			String engineType = String.valueOf(SecurityEngineUtils.getEngineType(engineId)).toLowerCase();
 			emailReplacements.put(ENGINE_NAME_REPLACEMENT, engineName);
 			emailReplacements.put(ENGINE_TYPE_REPLACEMENT, engineType);
 		}
 
-		if (!recipients.contains(userEmail)) {
+		// recipients holds only owners who have an email. The person whose request was
+		// approved is added when they have one too
+		if (!ValueUtils.isBlank(userEmail) && !recipients.contains(userEmail)) {
 			recipients.add(userEmail);
+		}
+		if (recipients.isEmpty()) {
+			return;
 		}
 
 		String message = EmailUtility.fillEmailComponents(template, emailReplacements);

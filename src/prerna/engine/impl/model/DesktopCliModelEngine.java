@@ -130,6 +130,17 @@ public class DesktopCliModelEngine extends AbstractModelEngine {
 	private DesktopProgram program;
 	private String model;
 
+	/**
+	 * Reads the program and the model from the settings. The conversation is sent
+	 * with every call, unless {@link Constants#KEEP_CONVERSATION_HISTORY} is set
+	 * and says otherwise.
+	 *
+	 * @param smssProp the model's settings, with its {@value #DESKTOP_CLI} and its
+	 *                 {@link Constants#MODEL}
+	 * @throws IllegalArgumentException when no program has the name, or the model
+	 *                                  is missing or is not a model name
+	 * @throws Exception                when the parent class cannot open the engine
+	 */
 	@Override
 	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
 		super.openEngine(smssProp);
@@ -148,6 +159,31 @@ public class DesktopCliModelEngine extends AbstractModelEngine {
 		}
 	}
 
+	/**
+	 * Answers a call with the person's program: writes the call as one step, waits
+	 * for the answer and reads it. An answer that cannot be read is asked for once
+	 * more. The chat gets the text while the program writes it, unless the call
+	 * turns that off.
+	 *
+	 * @param inputMessage    the message the model answers. It is not read here, as
+	 *                        the conversation in the parameters ends with it
+	 * @param insight         the insight the call is made from. The person signed
+	 *                        in to it answers the step, unless this server asks the
+	 *                        program itself
+	 * @param roomId          the room the call is made in
+	 * @param hyperParameters the call's parameters: the conversation in
+	 *                        {@code message_json}, and the {@code tools}, the
+	 *                        {@code tool_choice}, the {@code schema}, the
+	 *                        {@code effort} and {@code stream} when there are any
+	 * @return what the model says and the tools it asks for, with the tokens of
+	 *         both answers when it was asked twice
+	 * @throws IllegalArgumentException when the call cannot be written as a step,
+	 *                                  such as one without a conversation
+	 * @throws IllegalStateException    when no session can answer the call, the
+	 *                                  program could not answer, or its second
+	 *                                  answer cannot be read either
+	 * @throws AgentCancelledException  when the call is stopped while it waits
+	 */
 	@Override
 	protected AskModelEngineResponse<?> askCall(InputMessage inputMessage, Insight insight, String roomId,
 			Map<String, Object> hyperParameters) {
@@ -164,14 +200,14 @@ public class DesktopCliModelEngine extends AbstractModelEngine {
 		// Passes the text on to the chat while it is written. With no job there is
 		// nobody to read it, and the answer is only returned
 		try (DesktopAnswerStream stream = DesktopAnswerStream.toJob(streams(parameters) ? ThreadStore.getJobId() : null,
-				request.answersInJson())) {
+				request.toolCallsInText())) {
 			// The thread stops here until the whole answer is there
 			DesktopStepAnswer answer = waitForAnswer(session, request, stream.isRead() ? stream::accept : null);
 			// Tells what the model says from the tools it asks for. SEMOSS runs those
 			// tools, and the next call carries their results
 			DesktopParsedAnswer parsed;
 			try {
-				parsed = DesktopParsedAnswer.parse(answer, request.answersInJson());
+				parsed = readAnswer(answer, request);
 			} catch (IllegalArgumentException e) {
 				// The model is told once what was wrong; the tokens of both answers count. The
 				// text of the first was sent, so the second is not sent part by part
@@ -198,6 +234,9 @@ public class DesktopCliModelEngine extends AbstractModelEngine {
 	/**
 	 * Whether the call's answer is sent while the model writes it, which every
 	 * model does unless the call says otherwise.
+	 *
+	 * @param parameters the call's parameters, whose {@code stream} can turn it off
+	 * @return true when the call has no {@code stream}, or one that is true
 	 */
 	private static boolean streams(Map<String, Object> parameters) {
 		return ValueUtils.parseBoolean(ValueUtils.toStringOrNull(parameters.get(STREAM)), true);
@@ -206,6 +245,11 @@ public class DesktopCliModelEngine extends AbstractModelEngine {
 	/**
 	 * Finds the session the call was started from. A call without one, such as a
 	 * scheduled job's, is refused at once, as no client could answer it.
+	 *
+	 * @param insight the insight the call is made from, or null
+	 * @return the session whose clients are offered the step
+	 * @throws IllegalStateException when the call has no session, or nobody is
+	 *                               signed in to its insight
 	 */
 	private DesktopSession findSession(Insight insight) {
 		// The session of the browser request this work runs for. A client that is
@@ -225,8 +269,13 @@ public class DesktopCliModelEngine extends AbstractModelEngine {
 	 *
 	 * @param session the session whose clients answer it, or null when this server
 	 *                asks the program itself
+	 * @param request what the program is asked
 	 * @param onText  takes the answer part by part while the program writes it, or
 	 *                null when nobody reads it
+	 * @return the program's answer, as it wrote it
+	 * @throws AgentCancelledException when the call is stopped while it waits
+	 * @throws IllegalStateException   when no client answers or the program failed,
+	 *                                 with a message for the person
 	 */
 	private DesktopStepAnswer waitForAnswer(DesktopSession session, DesktopStepRequest request,
 			Consumer<String> onText) {
@@ -245,9 +294,36 @@ public class DesktopCliModelEngine extends AbstractModelEngine {
 		}
 	}
 
+	/**
+	 * Finds what the model says and the tools it asks for in the program's answer.
+	 *
+	 * @param answer  the program's answer
+	 * @param request the step it answers, which says whether tool calls are in its
+	 *                text and whether the call has a schema
+	 * @return the message and the tool calls. The message of a final answer is one
+	 *         JSON object when the call has a schema
+	 * @throws IllegalArgumentException when the answer cannot be read, with what is
+	 *                                  wrong with it
+	 */
+	private static DesktopParsedAnswer readAnswer(DesktopStepAnswer answer, DesktopStepRequest request) {
+		DesktopParsedAnswer parsed = DesktopParsedAnswer.parse(answer, request.toolCallsInText());
+		// Whoever makes a call with a schema reads the final answer as JSON
+		return request.callHasSchema() ? parsed.requireJsonMessage() : parsed;
+	}
+
+	/**
+	 * Reads the answer of a model that was asked again. When it cannot be read
+	 * either, the call fails.
+	 *
+	 * @param answer  the second answer
+	 * @param request the step as it was asked the first time
+	 * @return the message and the tool calls
+	 * @throws IllegalStateException when the answer cannot be read, with a message
+	 *                               that names the program and what is wrong
+	 */
 	private DesktopParsedAnswer parseSecondAnswer(DesktopStepAnswer answer, DesktopStepRequest request) {
 		try {
-			return DesktopParsedAnswer.parse(answer, request.answersInJson());
+			return readAnswer(answer, request);
 		} catch (IllegalArgumentException e) {
 			// The model is not asked a third time
 			throw new IllegalStateException(
@@ -258,6 +334,10 @@ public class DesktopCliModelEngine extends AbstractModelEngine {
 	/**
 	 * Reads how much the model should think. A number, which some callers use for a
 	 * token budget, has no meaning for the programs and is left out.
+	 *
+	 * @param parameters the call's parameters, whose {@code effort} is read
+	 * @return the effort in lower case, such as {@code high}, or null when there is
+	 *         none or it is not a single word
 	 */
 	private static String readEffort(Map<String, Object> parameters) {
 		String effort = ValueUtils.trimToEmpty(parameters.get(EFFORT)).toLowerCase(Locale.ROOT);
@@ -267,6 +347,15 @@ public class DesktopCliModelEngine extends AbstractModelEngine {
 	/**
 	 * Makes the engine's response from the answer: the text and the tool calls as
 	 * message parts, in that order. The stream ends with the same tool calls.
+	 *
+	 * @param parsed  the message and the tool calls found in the answer
+	 * @param answer  the program's answer, for its tokens
+	 * @param request the step it answers, whose prompt is estimated when the
+	 *                program reports no prompt tokens
+	 * @param stream  the stream of the call, which is sent the end of the answer
+	 *                here
+	 * @return a response with tool calls when the model asks for any, and otherwise
+	 *         one with its text
 	 */
 	private static AskModelEngineResponse<?> toResponse(DesktopParsedAnswer parsed, DesktopStepAnswer answer,
 			DesktopStepRequest request, DesktopAnswerStream stream) {
@@ -310,6 +399,9 @@ public class DesktopCliModelEngine extends AbstractModelEngine {
 	 * <pre>
 	 * {"id": "call_...", "type": "function", "name": "ReadTable", "arguments": {"table": "SALES"}, "server_tool": false}
 	 * </pre>
+	 *
+	 * @param call the tool the model asks for
+	 * @return the fields of the tool call, with a new id
 	 */
 	private static Map<String, Object> toToolCall(ToolCall call) {
 		Map<String, Object> toolCall = new LinkedHashMap<>();
@@ -322,10 +414,25 @@ public class DesktopCliModelEngine extends AbstractModelEngine {
 		return toolCall;
 	}
 
+	/**
+	 * Estimates the tokens of some texts the way the usage limits do.
+	 *
+	 * @param texts the texts, which are counted together. A null one is skipped
+	 * @return the estimate, capped at the largest int
+	 */
 	private static int estimateTokens(Object... texts) {
 		return (int) Math.min(Integer.MAX_VALUE, ModelUsageRequest.estimateTokens(texts));
 	}
 
+	/**
+	 * Refuses the call, as the programs write text and make no embeddings.
+	 *
+	 * @param stringsToEmbed the texts to embed, which are not read
+	 * @param insight        the insight the call is made from, which is not read
+	 * @param parameters     the call's parameters, which are not read
+	 * @return nothing, as the call is always refused
+	 * @throws UnsupportedOperationException always
+	 */
 	@Override
 	protected EmbeddingsModelEngineResponse embeddingsCall(List<String> stringsToEmbed, Insight insight,
 			Map<String, Object> parameters) {
@@ -335,6 +442,8 @@ public class DesktopCliModelEngine extends AbstractModelEngine {
 	/**
 	 * Closes nothing: the program runs on the person's computer, and a step that
 	 * waits belongs to the call that made it.
+	 *
+	 * @throws IOException never
 	 */
 	@Override
 	public void close() throws IOException {
@@ -343,6 +452,11 @@ public class DesktopCliModelEngine extends AbstractModelEngine {
 	/**
 	 * Returns the brand the catalog shows the model with: the one its settings
 	 * name, or else the brand of the program that answers it.
+	 *
+	 * @param smssProp the model's settings
+	 * @return the brand, such as {@code CLAUDE}
+	 * @throws IllegalArgumentException when the settings name no brand and no known
+	 *                                  program
 	 */
 	@Override
 	public String getCatalogSubType(Properties smssProp) {
@@ -352,6 +466,12 @@ public class DesktopCliModelEngine extends AbstractModelEngine {
 		return DesktopProgram.fromName(smssProp.getProperty(DESKTOP_CLI)).getBrand();
 	}
 
+	/**
+	 * Returns the type of every model that a program on a person's computer
+	 * answers.
+	 *
+	 * @return {@link ModelTypeEnum#DESKTOP_CLI}
+	 */
 	@Override
 	public ModelTypeEnum getModelType() {
 		return ModelTypeEnum.DESKTOP_CLI;

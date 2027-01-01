@@ -302,13 +302,13 @@ public final class InsightsRDBMSUtils {
 		if (rdbmsType == RdbmsTypeEnum.SQLITE) {
 			// sqlite has no username/password
 			// append .sqlite so it looks nicer - realize it is not required
-			hostname = folderLocation + DIR_SEPARATOR + "insights_database.sqlite";
+			hostname = Utility.fileInFolder(folderLocation, "insights_database.sqlite").getPath();
 
 			retMap.put(AbstractSqlQueryUtil.USERNAME, "");
 			retMap.put(AbstractSqlQueryUtil.PASSWORD, "");
 		} else {
 			// h2 only has username
-			hostname = folderLocation + DIR_SEPARATOR + "insights_database.mv.db";
+			hostname = Utility.fileInFolder(folderLocation, "insights_database.mv.db").getPath();
 
 			retMap.put(AbstractSqlQueryUtil.USERNAME, "sa");
 			retMap.put(AbstractSqlQueryUtil.PASSWORD, "");

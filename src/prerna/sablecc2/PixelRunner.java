@@ -153,6 +153,9 @@ public class PixelRunner {
 		}
 		throwIfCancelRequested();
 
+		// a reactor can run a pixel of its own on this thread, and it goes on with its
+		// files in the same folder once that pixel is done
+		final String outerSandboxRoot = SandboxedJavaExecution.sandboxRootForCurrentThread();
 		final boolean USER_CHROOT = insight.getUser() != null
 				&& Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE));
 		try {
@@ -218,8 +221,8 @@ public class PixelRunner {
 			this.encodingList.clear();
 			this.encodedTextToOriginal.clear();
 
-			// always clear the sandbox
-			SandboxedJavaExecution.clearSandboxRootForCurrentThread();
+			// the folder of the pixel around this one, or none for the outermost pixel
+			SandboxedJavaExecution.setSandboxRootForCurrentThread(outerSandboxRoot);
 		}
 	}
 

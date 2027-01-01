@@ -53,6 +53,7 @@ import prerna.reactor.automation.AutomationConstants;
 import prerna.reactor.automation.AutomationRuntime;
 import prerna.reactor.automation.utils.AutomationRuntimeUtils;
 import prerna.util.AssetUtility;
+import prerna.util.FileSystemUtil;
 
 /**
  * Persists and loads the canonical automation graph and explicit Python-node
@@ -478,16 +479,9 @@ public final class AutomationDefinitionService {
 	}
 
 	private static void copyTree(Path source, Path target) throws IOException {
-		try (Stream<Path> paths = Files.walk(source)) {
-			for (Path path : paths.toList()) {
-				Path destination = target.resolve(source.relativize(path));
-				if (Files.isDirectory(path)) {
-					Files.createDirectories(destination);
-				} else {
-					Files.copy(path, destination, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-				}
-			}
-		}
+		// a link that leads out of the folder is not copied, and the copies get the time
+		// of the copy
+		FileSystemUtil.copyDirectory(source.toFile(), target.toFile(), source.toString(), false);
 	}
 
 	private static void moveReplace(Path source, Path target) throws IOException {

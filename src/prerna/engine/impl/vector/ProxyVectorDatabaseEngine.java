@@ -41,7 +41,7 @@ import net.sf.cglib.proxy.MethodInterceptor;
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
 import prerna.auth.access.EngineGrantee;
-import prerna.auth.utils.SecurityEngineAccessUtils;
+import prerna.auth.utils.SecurityCachedAccessUtils;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IVectorDatabaseEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
@@ -80,12 +80,16 @@ public class ProxyVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 	 */
 	@Override
 	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		// The proxy's own settings, with its secrets added and recorded so they are
+		// masked in errors and logs
 		this.engineId = this.smssProp.getProperty(Constants.ENGINE);
 		this.engineName = this.smssProp.getProperty(Constants.ENGINE_ALIAS);
 
 		this.smssProp.putAll(SecretsUtility.getEngineSettings(getCatalogType(), this.engineId, this.engineName));
 		SecretRedactor.recordSecrets(this.engineId, this.smssProp);
 
+		// The vector database it copies. getVectorDatabase loads it, which needs no
+		// permission; opening the copy below does
 		this.targetEngineId = this.smssProp.getProperty(TARGET_ENGINE_ID);
 		if (targetEngineId == null || (targetEngineId = targetEngineId.trim()).isEmpty()) {
 			throw new IllegalArgumentException(
@@ -99,6 +103,8 @@ public class ProxyVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 							+ this.targetEngineId);
 		}
 
+		// The interceptor every call to the copy goes through, such as one that keeps
+		// it to some of the documents, and the arguments it is built with
 		targetInterceptorType = this.smssProp.getProperty(TARGET_INTERCEPTOR);
 		if (targetInterceptorType == null || (targetInterceptorType = targetInterceptorType.trim()).isEmpty()) {
 			throw new IllegalArgumentException("TARGET_INTERCEPTOR property is required");
@@ -109,6 +115,9 @@ public class ProxyVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 			this.targetParameters = GSON.fromJson(targetParametersStr, Object[].class);
 		}
 
+		// Stops here unless this proxy may copy the target. Everything
+		// after it uses the target's own settings, credentials
+		// included, so the check comes before they are read
 		requireEditorOnTarget(this.engineId, this.targetEngineId);
 		String targetSmssFilePath = InternalUtility.getEngineSmssPath(this.targetEngineId);
 		Properties targetSmssProp = targetSmssFilePath == null ? null : Utility.loadProperties(targetSmssFilePath);
@@ -116,6 +125,8 @@ public class ProxyVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 			throw new IllegalArgumentException(
 					"Could not find the settings of the target vector database " + this.targetEngineId);
 		}
+		// The copy makes its embeddings with the same model as the target, or its
+		// searches would not match what is stored
 		String embedderEngineId = targetEngine.getEmbedderEngineId();
 		if (embedderEngineId == null) {
 			throw new IllegalArgumentException(
@@ -130,6 +141,8 @@ public class ProxyVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 			throw new IllegalArgumentException("Unable to create interceptor for proxy vector database engine", e);
 		}
 
+		// The copy is an object of the target's own class whose every method goes
+		// through the interceptor, opened with the target's settings file
 		Enhancer enhancer = new Enhancer();
 		Class<?> superClass = Class.forName(targetSmssProp.getProperty(Constants.ENGINE_TYPE));
 		enhancer.setSuperclass(superClass);
@@ -158,20 +171,28 @@ public class ProxyVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 	 * @throws IllegalArgumentException if none of those holds
 	 */
 	static void requireEditorOnTarget(String proxyEngineId, String targetEngineId) {
+		// 1. The target gives this proxy Editor. getDelegatedPermission reads the
+		// permission in effect, or null, and a lower id is a higher level
 		EngineGrantee proxyEngine = new EngineGrantee(proxyEngineId, IEngine.CATALOG_TYPE.VECTOR.name());
-		AccessPermissionEnum granted = SecurityEngineAccessUtils.getGranteePermission(proxyEngine, targetEngineId);
+		AccessPermissionEnum granted = SecurityCachedAccessUtils.getDelegatedPermission(proxyEngine, targetEngineId);
 		if (granted != null && granted.getId() <= AccessPermissionEnum.EDIT.getId()) {
 			return;
 		}
+		// 2. The signed in user owns the target, themselves or through a team. An owner
+		// can read the target's settings anyway, so the copy shows them nothing new
 		User user = ThreadStore.getUser();
-		if (user != null && SecurityEngineAccessUtils.getUserPermission(user, targetEngineId,
+		if (user != null && SecurityCachedAccessUtils.getUserPermission(user, targetEngineId,
 				false) == AccessPermissionEnum.OWNER) {
 			return;
 		}
+		// 3. The platform is doing its own work for no user, or
+		// an admin is acting through an admin reactor or
+		// endpoint. Neither holds under a project's custom code
 		if (PlatformOperation.covering() != null
-				|| user != null && SecurityEngineAccessUtils.isAdmin(user) && AdminOperation.isRunning()) {
+				|| user != null && SecurityCachedAccessUtils.isAdmin(user) && AdminOperation.isRunning()) {
 			return;
 		}
+		// None of the three, so the copy is not opened
 		throw new IllegalArgumentException("Vector database " + targetEngineId + " does not give proxy vector database "
 				+ proxyEngineId + " Editor access, which it needs to open a copy of it");
 	}
@@ -256,7 +277,7 @@ public class ProxyVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		try {
 			proxy.addMetadata(metadataTable);
 		} catch (Exception e) {
-			classLogger.error("Failed to add metadata", e);
+			classLogger.error("Failed to add the metadata of documents to vector database {}", this.targetEngineId, e);
 			throw new SemossPixelException(e);
 		}
 	}

@@ -35,37 +35,52 @@ import prerna.util.SymlinkHelper;
  * Moves host paths into an external sandbox.
  *
  * <p>
- * The OPENSHELL counterpart of {@link SandboxInjector}. Both are the per-mode collaborator that
- * {@link SymlinkHelper} hands a path to when it would otherwise have symlinked it:
+ * The counterpart of {@link SandboxInjector} for the sandboxes that keep their
+ * own copies of files. Both are the per-mode collaborator that
+ * {@link SymlinkHelper} hands a path to where another mode would symlink it:
  *
  * <table>
  * <caption>mode collaborators</caption>
- * <tr><th>Mode</th><th>Collaborator</th><th>What it does with the path</th></tr>
- * <tr><td>NAMESPACE</td><td>{@link SandboxInjector}</td><td>adds it to the namespace jail's
- * allowed set over the control socket</td></tr>
- * <tr><td>OPENSHELL</td><td>{@link SandboxTransporter}</td><td>copies the tree into the
- * sandbox</td></tr>
+ * <tr>
+ * <th>Mode</th>
+ * <th>Collaborator</th>
+ * <th>What it does with the path</th>
+ * </tr>
+ * <tr>
+ * <td>NAMESPACE</td>
+ * <td>{@link SandboxInjector}</td>
+ * <td>adds it to the namespace jail's allowed set over the control socket</td>
+ * </tr>
+ * <tr>
+ * <td>OPENSHELL</td>
+ * <td>{@link SandboxTransporter}</td>
+ * <td>copies the tree into the sandbox</td>
+ * </tr>
+ * <tr>
+ * <td>NONO</td>
+ * <td>{@link NonoTransporter}</td>
+ * <td>copies the tree into the user's workspace folder on this host</td>
+ * </tr>
  * </table>
  *
  * <p>
- * The distinction is worth stating because it is not an implementation detail: a namespace jail runs
- * on this host, so binding the real path is enough. A sandbox has its own filesystem, so the bytes
- * have to be transferred. <b>Making the path visible is not making it present.</b> A worker that calls
- * {@code sys.path.insert} on an asset path, or opens an asset by absolute path, fails with
- * {@code FileNotFoundError} when only the path exists -- observed with a project MCP driver, where
- * {@code PyTranslator} passed the asset paths correctly and the import still failed because the file
- * was never in the sandbox.
+ * The distinction is worth stating because it is not an implementation detail:
+ * a namespace jail sees the real folders of this host, so binding the real path
+ * is enough. The other two read their own copies, so the bytes have to be
+ * transferred. <b>Making the path visible is not making it present.</b> A
+ * worker that calls {@code sys.path.insert} on an asset path, or opens an asset
+ * by absolute path, needs the file itself in the sandbox, not only its path.
  */
 public interface SandboxTransporter {
 
 	/**
-	 * Make {@code absPath} (a file or directory tree on this host) available inside the sandbox at the
-	 * same absolute path.
+	 * Makes {@code absPath} (a file or directory tree on this host) available
+	 * inside the sandbox, at the path {@link #resolveSandboxPath(String)} gives.
 	 *
 	 * <p>
-	 * Implementations must be idempotent: the same path is requested repeatedly (every insight,
-	 * project open and MCP call re-symlinks), and re-transferring a tree on each call would be a
-	 * per-request cost with no benefit.
+	 * Implementations must be idempotent: the same path is requested repeatedly
+	 * (every insight, project open and MCP call re-symlinks), and re-transferring a
+	 * tree on each call would be a per-request cost with no benefit.
 	 *
 	 * @param absPath host path, already normalised
 	 * @return true if the path is present in the sandbox after the call
@@ -73,11 +88,12 @@ public interface SandboxTransporter {
 	boolean transport(String absPath);
 
 	/**
-	 * Same as {@link #transport(String)}, for a project's app root that the user may only view:
-	 * the sandbox gets the read-only user's copy, which leaves out the custom reactor source, the
-	 * compiled classes, the portals and the git folder, the same as in the other sandbox modes.
-	 * Sending the root again in full, with {@code viewOnly} false, is how an upgrade to edit access
-	 * is followed.
+	 * Same as {@link #transport(String)}, for a project's app root that the user
+	 * may only view: the sandbox gets the read-only user's copy, which leaves out
+	 * the custom reactor source, the compiled classes, the portals and the git
+	 * folder, the same as in the other sandbox modes. Sending the root again in
+	 * full, with {@code viewOnly} false, is how an upgrade to edit access is
+	 * followed.
 	 *
 	 * @param absPath  host path, already normalised
 	 * @param viewOnly true to send the read-only user's copy
@@ -86,8 +102,9 @@ public interface SandboxTransporter {
 	boolean transport(String absPath, boolean viewOnly);
 
 	/**
-	 * Withdraws a previously transported path when the backend supports revocation (e.g., deleting a
-	 * local deposit in {@code NONO} mode). Backends that cannot revoke return {@code false}.
+	 * Withdraws a transported path when the backend supports revocation (e.g.,
+	 * deleting a local deposit in {@code NONO} mode). Backends that cannot revoke
+	 * return {@code false}.
 	 *
 	 * @param absPath host path, already normalised
 	 * @return true if a grant was withdrawn
@@ -97,8 +114,8 @@ public interface SandboxTransporter {
 	}
 
 	/**
-	 * Copies modified or newly created files for a previously transported read-write root back to
-	 * the host. Backends that manage write-back elsewhere return {@code 0}.
+	 * Copies modified or newly created files of a transported read-write root back
+	 * to the host. Backends that manage write-back elsewhere return {@code 0}.
 	 *
 	 * @param absPath host path, already normalised
 	 * @return number of files written back to the host
@@ -109,8 +126,23 @@ public interface SandboxTransporter {
 	}
 
 	/**
-	 * Maps a host path to the path visible inside the sandbox. Backends whose sandbox uses the
-	 * same absolute paths as the host return {@code hostAbsPath} unchanged.
+	 * Copies one file the worker wrote back to its host path, when the sandbox
+	 * holds a newer one than the host. Backends that do not keep a copy on this
+	 * host do nothing.
+	 *
+	 * @param absPath host path of the file, which may not exist on the host yet
+	 * @return true if the file was copied
+	 * @throws IOException when the copy fails, or the worker put a symbolic link on
+	 *                     the way to it
+	 */
+	default boolean fetchFile(String absPath) throws IOException {
+		return false;
+	}
+
+	/**
+	 * Maps a host path to the path visible inside the sandbox. Backends whose
+	 * sandbox uses the same absolute paths as the host return {@code hostAbsPath}
+	 * unchanged.
 	 *
 	 * @param hostAbsPath absolute host path
 	 * @return path usable inside the sandbox
@@ -120,17 +152,19 @@ public interface SandboxTransporter {
 	}
 
 	/**
-	 * Refreshes deposited copies in the sandbox with any files created or updated more recently on
-	 * the host (e.g. by Java-side {@code WriteFile} / {@code EditFile} / {@code WriteObjectToFile}).
-	 * Backends that do not mirror host files locally do nothing.
+	 * Refreshes deposited copies in the sandbox with any files created or updated
+	 * more recently on the host (e.g. by Java-side {@code WriteFile} /
+	 * {@code EditFile} / {@code WriteObjectToFile}). Backends that do not mirror
+	 * host files locally do nothing.
 	 */
 	default void refreshFromHost() {
 		// no-op by default
 	}
 
 	/**
-	 * Called when a project is placed in this user's sandbox, so a backend that hands the project's
-	 * secrets to the sandbox only at start can pick up one loaded later. Most backends do nothing.
+	 * Called when a project is placed in this user's sandbox, so a backend that
+	 * hands the project's secrets to the sandbox only at start can pick up one
+	 * loaded later. Most backends do nothing.
 	 *
 	 * @param projectId the project that was just placed
 	 */
@@ -139,7 +173,8 @@ public interface SandboxTransporter {
 	}
 
 	/**
-	 * Best-effort teardown.
+	 * Releases what the collaborator holds when the worker goes away, as far as it
+	 * can.
 	 *
 	 * @return true if the collaborator released cleanly
 	 */

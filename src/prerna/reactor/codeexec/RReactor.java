@@ -27,18 +27,13 @@
  *******************************************************************************/
 package prerna.reactor.codeexec;
 
-import java.io.File;
-import java.io.IOException;
-import java.io.StringWriter;
-import java.nio.file.Files;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
-import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.Logger;
 
 import prerna.algorithm.api.ITableDataFrame;
@@ -47,17 +42,22 @@ import prerna.om.InsightPanel;
 import prerna.reactor.frame.r.AbstractRFrameReactor;
 import prerna.reactor.frame.r.GenerateFrameFromRVariableReactor;
 import prerna.reactor.frame.r.util.AbstractRJavaTranslator;
-//import prerna.sablecc2.ReactorSecurityManager;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
+import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.ConstantDataTask;
 import prerna.sablecc2.om.task.options.TaskOptions;
 import prerna.util.Constants;
 import prerna.util.Utility;
 
+/**
+ * Runs R code in the user's R session and returns what it prints. Code that
+ * starts with ggplot is shown as a plot in a new panel. Changes the code makes
+ * to the insight's frame are picked up afterwards.
+ */
 public final class RReactor extends AbstractRFrameReactor {
 
 	private static final String CLASS_NAME = RReactor.class.getName();
@@ -79,8 +79,8 @@ public final class RReactor extends AbstractRFrameReactor {
 		this.rJavaTranslator = this.insight.getRJavaTranslator(logger);
 		rJavaTranslator.startR();
 		NounMetadata smartSyncVar = insight.getVarStore().get("SMART_SYNC");
-		boolean smartSync = Boolean.parseBoolean(smartSyncVar != null ? smartSyncVar.getValue().toString()
-				: Utility.getDIHelperProperty("SMART_SYNC"));
+		boolean smartSync = Boolean.parseBoolean(
+				smartSyncVar != null ? smartSyncVar.getValue().toString() : Utility.getDIHelperProperty("SMART_SYNC"));
 		// forcing smartSync to be true all the time
 		smartSync = true;
 		if (smartSync) {
@@ -93,7 +93,7 @@ public final class RReactor extends AbstractRFrameReactor {
 
 		// set the code variable for the ICodeExecution interface
 		String code = this.curRow.get(0).toString();
-		logger.info("Execution r script: {}", code);
+		logger.info("Running the R script: {}", Utility.cleanLogString(code));
 		this.addExecutedCode(code);
 
 		// bifurcation for ggplot
@@ -114,17 +114,17 @@ public final class RReactor extends AbstractRFrameReactor {
 		return new NounMetadata(outputs, PixelDataType.CODE, PixelOperationType.CODE_EXECUTION);
 	}
 
+	/**
+	 * Runs a ggplot command and shows the plot in a new panel. The plot is an
+	 * animation when the command animates it, and an image otherwise.
+	 *
+	 * @param ggplotCommand the command, which names a frame of the insight or a
+	 *                      variable of R
+	 * @return the new panel with its plot
+	 * @throws SemossPixelException when R makes no image, with what R printed
+	 */
 	public NounMetadata handleGGPlot(String ggplotCommand) {
-		// I need to see how to get this to temp
-		boolean newWindow = true;
 		String panelId = "new_ggplot_panel";
-		String fileName = Utility.getRandomString(6);
-		String dir = insight.getUserFolder() + "/Temp";
-		dir = dir.replace("\\", "/");
-		File tempDir = new File(dir);
-		if (!tempDir.exists()) {
-			tempDir.mkdir();
-		}
 
 		ITableDataFrame frame = insight.getCurrentFrame();
 		NounMetadata newFrameVar = null;
@@ -148,14 +148,14 @@ public final class RReactor extends AbstractRFrameReactor {
 		}
 		String[] headers = frame.getColumnHeaders();
 
-		StringBuilder ggplotter = new StringBuilder("{library(\"ggplot2\");"); // library(\"RCurl\");");
+		StringBuilder ggplotter = new StringBuilder("{library(\"ggplot2\");");
 
 		String frameName = frame.getName();
-		if (ggplotCommand.contains(frameName)) {
-			ggplotCommand = ggplotCommand.replace(frameName, "plotterframe");
-		}
+		// Only the whole name of the frame is replaced: not a longer name that holds
+		// it, and not an argument with that name, such as data in data=sales
+		ggplotCommand = ggplotCommand.replaceAll("(?<![\\w.])" + Pattern.quote(frameName) + "(?![\\w.])(?!\\s*=[^=])",
+				"plotterframe");
 		ggplotter.append("plotterframe <- " + frameName + ";");
-		// ggplotter.append("library(\"gganimate\");");
 
 		// now it is just running the ggplotter
 		String plotString = Utility.getRandomString(6);
@@ -193,44 +193,34 @@ public final class RReactor extends AbstractRFrameReactor {
 		AbstractRJavaTranslator rJavaTranslator = this.insight.getRJavaTranslator(logger);
 		// run the ggplotter command
 		logger.debug("Running ggplotter string.. {}", ggplotter);
-		String fName = rJavaTranslator.runRAndReturnOutput(ggplotter.toString());
+		String plotOutput = rJavaTranslator.runRAndReturnOutput(ggplotter.toString());
 
-		// get file name
-		String retFile = rJavaTranslator.runRAndReturnOutput(ggsaveFile);
-
-		// detach(\"package:RCurl\", unload=FALSE)";
-		String ggremove = "rm(" + ggsaveFile + ", txt);detach(\"package:ggplot2\", unload=FALSE);";
+		String ggremove = "rm(" + ggsaveFile + ");detach(\"package:ggplot2\", unload=FALSE);";
 		if (animate) {
 			ggremove = ggremove + "detach(\"package:gganimate\", unload=FALSE);";
 		}
 
-		// remove the variable
+		// prints the path of the saved plot, which is not read here
 		rJavaTranslator.runRAndReturnOutput(ggsaveFile);
 		ConstantDataTask cdt = new ConstantDataTask();
-		// need to do all the sets
-		cdt.setFormat("TABLE");
-
-		// TaskOptions options = new TaskOptions(optionMap);
-		// need to do all the sets
 		cdt.setFormat("TABLE");
 
 		// compose a headers info List of Map with 2 keys name, alias
 		List<Map<String, Object>> headerInfo = new ArrayList<Map<String, Object>>();
 		for (int headIndex = 0; headIndex < headers.length; headIndex++) {
 			String thisHeader = headers[headIndex];
-			Map thisMap = new HashMap();
+			Map<String, Object> thisMap = new HashMap<>();
 			thisMap.put("header", thisHeader);
 			thisMap.put("alias", thisHeader);
 			headerInfo.add(thisMap);
 		}
 
 		cdt.setHeaderInfo(headerInfo);
-		// cdt.setSortInfo(task.getSortInfo());
-		// cdt.setId(task.getId());
 		Map<String, Object> formatMap = new Hashtable<String, Object>();
 		formatMap.put("type", "TABLE");
 		cdt.setFormatMap(formatMap);
 
+		// the task options for one panel, such as
 		// {0={layout=GGPlot, alignment={ggplot=[], selectors=[MovieBudget,
 		// RevenueDomestic]}}}
 		Map<String, Object> alignmentMap = new Hashtable<String, Object>();
@@ -240,8 +230,6 @@ public final class RReactor extends AbstractRFrameReactor {
 		Map<String, Object> optionMap = new HashMap<String, Object>();
 		optionMap.put("layout", "GGPlot");
 		optionMap.put("alignment", alignmentMap);
-		// leaving out the alignment
-		// optionMap.put(key, value)
 		Map<String, Object> panelMap = new HashMap<String, Object>();
 
 		int panelNum = 0;
@@ -251,11 +239,7 @@ public final class RReactor extends AbstractRFrameReactor {
 		panelNum++;
 		insight.getVarStore().put(panelId, new NounMetadata(panelNum, PixelDataType.CONST_INT));
 
-		if (newWindow) {
-			panelMap.put(panelId + panelNum, optionMap);
-		} else {
-			panelMap.put(this.insight.getLastPanelId(), optionMap);
-		}
+		panelMap.put(panelId + panelNum, optionMap);
 
 		TaskOptions options = new TaskOptions(panelMap);
 
@@ -263,32 +247,20 @@ public final class RReactor extends AbstractRFrameReactor {
 
 		Map<String, Object> outputMap = new HashMap<String, Object>();
 
-		// get the insight folder
-		String IF = insight.getInsightFolder();
-		retFile = retFile.split(" ")[1].replace("\"", "").replace("$IF", IF);
-		retFile = Utility.normalizePath(retFile);
-		StringWriter sw = new StringWriter();
-		try {
-			// read the file and populate it
-			byte[] bytes = FileUtils.readFileToByteArray(new File(retFile));
-			String encodedString = Base64.getEncoder().encodeToString(bytes);
-			String mimeType = "image/png";
-			mimeType = Files.probeContentType(new File(retFile).toPath());
-			sw.write("<img src='data:" + mimeType + ";base64," + encodedString + "'>");
-		} catch (IOException e) {
-			// TODO Auto-generated catch block
-			logger.error("Failed to read and base64 encode ggplot output image '{}'", retFile, e);
-		}
+		String bin = takePlotImage(ggsaveFile + "." + format);
 
 		if (animate) {
 			ggplotCommand = ggplotCommand + " + animate";
 		}
 
 		ggplotCommand = ggplotCommand.replace("\"", "\\\\\"");
-		// remove the variable
+		// remove the variables and unload the plot packages
 		rJavaTranslator.runRAndReturnOutput(ggremove);
 
-		String bin = sw.toString();
+		// without an image there is nothing to show, and R printed why
+		if (bin.isEmpty()) {
+			throw new SemossPixelException("R could not create the plot. Output from R: " + plotOutput);
+		}
 
 		outputMap.put("headers", headers);
 		outputMap.put("rawHeaders", headers);
@@ -298,30 +270,20 @@ public final class RReactor extends AbstractRFrameReactor {
 
 		// set the output so it can give it
 		cdt.setOutputData(outputMap);
-		new File(retFile).delete();
 
-		// delete the pivot later
-		if (bin.length() > 0) {
-			List<NounMetadata> retList = new ArrayList<>();
-			InsightPanel daPanel = insight.getInsightPanel(panelId);
-			// newWindow = daPanel != null;
-			if (newWindow) {
-				// need to fix the scehario where the panel id can be replaced
-				// can make panel id random moving forward
-				daPanel = new InsightPanel(panelId + panelNum, Insight.DEFAULT_SHEET_ID);
-				this.insight.addNewInsightPanel(daPanel);
+		List<NounMetadata> retList = new ArrayList<>();
+		// every plot gets a panel of its own, numbered within the insight
+		InsightPanel daPanel = new InsightPanel(panelId + panelNum, Insight.DEFAULT_SHEET_ID);
+		this.insight.addNewInsightPanel(daPanel);
 
-				NounMetadata noun = new NounMetadata(daPanel, PixelDataType.PANEL, PixelOperationType.PANEL_OPEN);
-				retList.add(noun);
-				retList.add(new NounMetadata(cdt, PixelDataType.FORMATTED_DATA_SET, PixelOperationType.TASK_DATA,
-						PixelOperationType.FILE));
-				if (newFrameVar != null) {
-					retList.add(newFrameVar);
-				}
-				return new NounMetadata(retList, PixelDataType.VECTOR, PixelOperationType.VECTOR);
-			}
+		NounMetadata noun = new NounMetadata(daPanel, PixelDataType.PANEL, PixelOperationType.PANEL_OPEN);
+		retList.add(noun);
+		retList.add(new NounMetadata(cdt, PixelDataType.FORMATTED_DATA_SET, PixelOperationType.TASK_DATA,
+				PixelOperationType.FILE));
+		if (newFrameVar != null) {
+			retList.add(newFrameVar);
 		}
-		return null;
+		return new NounMetadata(retList, PixelDataType.VECTOR, PixelOperationType.VECTOR);
 	}
 
 	@Override

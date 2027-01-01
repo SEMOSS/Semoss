@@ -272,8 +272,8 @@ public class FormattingUtility {
 					}
 				}
 			} catch (JsonSyntaxException e) {
-				// ignore
-
+				// the additional type is the name of a format, which is read below, and not
+				// a map
 			} catch (Exception e) {
 				classLogger.error(
 						"Unable to parse metamodel additional data type formatting configuration {} for data type {}.",
@@ -488,7 +488,6 @@ public class FormattingUtility {
 		try {
 			mydate = sdf.parse(value.toString());
 		} catch (ParseException e) {
-			// ignore
 			classLogger.error("Unable to parse date value {} using input format {} and target format {}.", value,
 					currFormat, targetFormat, e);
 		}

@@ -113,8 +113,9 @@ COPY --from=tomcat_builder /usr/local/bin/copilot /usr/local/bin/copilot
 COPY --from=tomcat_builder /usr/local/bin/nono /usr/local/bin/nono
 COPY --from=tomcat_builder /usr/bin/openshell /usr/local/bin/openshell
 
+# libatomic1: a system library that the Node.js binary below loads
 RUN	apt update -y \
-	&& apt-get install -y git curl unzip lsof vim nano ca-certificates \
+	&& apt-get install -y git curl unzip lsof vim nano ca-certificates libatomic1 \
 	&& curl https://rclone.org/install.sh | bash \
 	&& chmod 755 /usr/bin/rclone
 
@@ -137,10 +138,9 @@ COPY --from=quay.io/semoss/python-builder:3.14-gpu  /usr/lib/python /usr/lib/pyt
 # assembly includes it). AGENT_DEFAULT_TOOLS_ENABLE_NODE is seeded false so
 # the runtime env passthrough scripts have a line to sed, matching the other
 # agent tool flags.
-ARG NODE_VERSION=24.22.1
-# The npm bundled with Node 24.22.1 (11.19.1) ships vulnerable brace-expansion,
-# undici and http-cache-semantics. Track the newest 11.x (11.21.1+ bundles the
-# fixed copies) so patch releases land on rebuild; pin an exact version to freeze.
+ARG NODE_VERSION=26.15.1
+# Node 26.15.1 comes with npm 11.21.3. Track the newest 11.x, so npm patch
+# releases land on rebuild; pin an exact version to freeze.
 ARG NPM_VERSION=11
 ENV NODE_HOME=/opt/node
 RUN set -eux; \

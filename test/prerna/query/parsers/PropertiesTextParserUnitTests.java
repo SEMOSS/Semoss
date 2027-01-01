@@ -28,7 +28,9 @@
 package prerna.query.parsers;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -114,6 +116,60 @@ class PropertiesTextParserUnitTests {
 		for (String key : new String[] { "a key", "a=b", "a:b", "#a", "!a" }) {
 			assertEquals(key, PropertiesTextParser.parse(PropertiesTextParser.format(key, "v")).get(0).key());
 		}
+	}
+
+	/**
+	 * A value is written as printable ASCII on one line, so it can neither add a
+	 * line nor read differently in another encoding.
+	 */
+	@Test
+	void anEscapedValueIsPrintableAsciiOnOneLine() {
+		String escaped = PropertiesTextParser
+				.escapeValue("token\nCONNECTION_URL\tjdbc:h2:mem:other\u0000\b\f\rcaf\u00e9 \uD83D\uDE00");
+
+		assertTrue(escaped.chars().allMatch(character -> character >= 0x20 && character <= 0x7e), escaped);
+	}
+
+	/**
+	 * A value with nothing to escape is written as it is, and a null value is
+	 * written empty.
+	 */
+	@Test
+	void aPlainValueIsWrittenAsItIs() {
+		String value = "https://mcp.example.com/mcp?user=a:b#top \"quoted\" 'single' !";
+
+		assertEquals(value, PropertiesTextParser.escapeValue(value));
+		assertEquals("true", PropertiesTextParser.escapeValue(true));
+		assertEquals("", PropertiesTextParser.escapeValue(null));
+	}
+
+	/**
+	 * A file is read in the encoding it was saved in, UTF-8 or ISO-8859-1.
+	 */
+	@Test
+	void aFileIsReadInTheEncodingItWasSavedIn() {
+		String anyLanguage = "# \u65e5\u672c\nNAME\tCaf\u00e9 \u65e5\u672c \uD83D\uDE00\n";
+		String accented = "NAME\tCaf\u00e9\nCITY\tK\u00f6ln\n";
+
+		assertEquals(anyLanguage, PropertiesTextParser.decode(anyLanguage.getBytes(StandardCharsets.UTF_8)));
+		assertEquals(accented, PropertiesTextParser.decode(accented.getBytes(StandardCharsets.UTF_8)));
+		assertEquals(accented, PropertiesTextParser.decode(accented.getBytes(StandardCharsets.ISO_8859_1)));
+		assertEquals("", PropertiesTextParser.decode(new byte[0]));
+	}
+
+	/**
+	 * An entry Properties cannot read is still found, so its value can be masked or
+	 * replaced.
+	 */
+	@Test
+	void anEntryWithABrokenEscapeIsGivenAsWritten() {
+		List<PropertiesTextParser.Entry> entries = PropertiesTextParser
+				.parse("A\ta\nPASSWORD = abc\\u12\nPATH:C:\\users \\\n  more\nB\tb\n");
+
+		assertEquals(List.of(new PropertiesTextParser.Entry("A", "a", 0, 0),
+				new PropertiesTextParser.Entry("PASSWORD", "abc\\u12", 1, 1),
+				new PropertiesTextParser.Entry("PATH", "C:\\users \\\n  more", 2, 3),
+				new PropertiesTextParser.Entry("B", "b", 4, 4)), entries);
 	}
 
 	/**

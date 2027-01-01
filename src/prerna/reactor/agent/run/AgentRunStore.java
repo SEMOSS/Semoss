@@ -57,6 +57,7 @@ import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.reactor.agent.AgentRunContext;
+import prerna.reactor.agent.AgentRunner;
 import prerna.util.ConnectionUtils;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
@@ -1903,6 +1904,54 @@ public final class AgentRunStore {
 				throw (SecurityException) e;
 			}
 			throw new IllegalStateException("Failed to read the working run of roomId=" + roomId, e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(db, null, ps, rs);
+		}
+	}
+
+	/**
+	 * Whether one of the caller's subagents that has not finished works in a room's
+	 * folder instead of its own. It can go on there after the run that started it
+	 * has ended.
+	 *
+	 * @param roomId  the room whose folder is shared
+	 * @param insight the caller's insight
+	 * @return whether a subagent run is using the folder or is about to
+	 * @throws SecurityException when the caller is not signed in
+	 */
+	static boolean isSubagentUsingFolderOf(String roomId, Insight insight) {
+		Pair<String, String> user = resolveInsightUser(insight);
+		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
+		PreparedStatement ps = null;
+		ResultSet rs = null;
+		try {
+			// The options of each room where one of the caller's runs is not finished; a
+			// person has few at a time, so the option is looked for in them here
+			ps = db.getPreparedStatement("SELECT r.OPTIONS FROM AGENT_RUN ar "
+					+ "JOIN ROOM r ON ar.ROOM_ID = r.ROOM_ID AND ar.USER_ID = r.USER_ID WHERE ar.ROOM_ID <> ? AND "
+					+ IS_OWN_RUN + " AND ar.STATUS IN (?, ?, ?) AND "
+					+ ModelInferenceLogsUtils.ownerCondition("ar.", user));
+			int index = 1;
+			ps.setString(index++, roomId);
+			for (AgentRunStatus status : ACTIVE_STATUSES) {
+				ps.setString(index++, status.name());
+			}
+			ModelInferenceLogsUtils.bindOwner(ps, index, user);
+			rs = ps.executeQuery();
+			while (rs.next()) {
+				String json = rs.getString("OPTIONS");
+				Map<String, Object> options = json == null ? null : GSON.fromJson(json, REQUEST_MAP_TYPE);
+				// The room a spawn recorded as the owner of the folder the subagent shares,
+				// also when a subagent of a subagent shares it
+				if (options != null && roomId.equals(ValueUtils
+						.trimToNull(options.get(AgentRunner.ROOM_OPTION_WORKING_DIR_SOURCE_ROOM)))) {
+					return true;
+				}
+			}
+			return false;
+		} catch (Exception e) {
+			throw new IllegalStateException("Failed to check for subagents working in the folder of roomId=" + roomId,
+					e);
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(db, null, ps, rs);
 		}

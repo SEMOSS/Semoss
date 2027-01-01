@@ -175,6 +175,34 @@ class MicrosoftOutlookDownloadAttachmentReactorUnitTests {
 	}
 
 	@Test
+	void anAttachmentIsNotSavedThroughALinkOutOfTheInsightFolder(@TempDir Path outside) throws Exception {
+		name = "Notes.txt";
+		bytes = "from the email".getBytes(StandardCharsets.UTF_8);
+		listedSize = (long) bytes.length;
+		Path kept = Files.writeString(outside.resolve("kept.txt"), "kept");
+		Files.createSymbolicLink(folder.resolve("k1-Notes.txt"), kept);
+
+		assertThrows(SemossPixelException.class, () -> download(false));
+		assertEquals("kept", Files.readString(kept));
+	}
+
+	@Test
+	void theTextOfAnAttachmentIsNotSavedThroughALinkOutOfTheInsightFolder(@TempDir Path outside) throws Exception {
+		name = "Notes.eml";
+		bytes = "Subject: Notes\r\n\r\nfrom the email".getBytes(StandardCharsets.UTF_8);
+		listedSize = (long) bytes.length;
+		Path kept = Files.writeString(outside.resolve("kept.txt"), "kept");
+		Files.createSymbolicLink(folder.resolve("k1-Notes.eml.txt"), kept);
+
+		Map<?, ?> output = download(true);
+
+		assertEquals("kept", Files.readString(kept));
+		assertEquals("k1-Notes.eml", output.get("filePath"));
+		assertEquals("The text of this file could not be read.", output.get("textError"));
+		assertFalse(output.containsKey("textPath"));
+	}
+
+	@Test
 	void anAttachmentListedOverTheCapIsRefusedBeforeItIsFetched() {
 		name = "Recording.mp4";
 		listedSize = 100L * 1024L * 1024L + 1;

@@ -61,7 +61,10 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.usertracking.UserCatalogVoteUtils;
 
-public class AdminMyEnginesReactorUnitTests {
+/**
+ * An admin lists the engines of the platform with their metadata.
+ */
+class AdminMyEnginesReactorUnitTests {
 
 	private AdminMyEnginesReactor reactor;
 	private Insight insight;
@@ -87,7 +90,7 @@ public class AdminMyEnginesReactorUnitTests {
 	}
 
 	@Test
-	void testKeysToGet() {
+	void itTakesFifteenKeysWithTheFilterWordFirst() {
 		assertEquals(15, reactor.keysToGet.length);
 		assertEquals(ReactorKeysEnum.FILTER_WORD.getKey(), reactor.keysToGet[0]);
 		assertEquals("permissionUser", reactor.keysToGet[10]);
@@ -96,7 +99,7 @@ public class AdminMyEnginesReactorUnitTests {
 	}
 
 	@Test
-	void testNonAdminThrowsException() {
+	void aPersonWhoIsNotAnAdminIsRefused() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -106,7 +109,7 @@ public class AdminMyEnginesReactorUnitTests {
 	}
 
 	@Test
-	void testSuccessEmptyResults() {
+	void aServerWithNoEnginesStillGivesADataStructure() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			SecurityAdminUtils s = mock(SecurityAdminUtils.class);
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
@@ -121,7 +124,7 @@ public class AdminMyEnginesReactorUnitTests {
 	}
 
 	@Test
-	void testGetDescriptionForSortKey() {
+	void theSortKeyDescribesItsFieldsAndDirections() {
 		String desc = reactor.getReactorDefinition().getKey(ReactorKeysEnum.SORT.getKey()).getDescription();
 		assertNotNull(desc);
 		assertEquals(
@@ -130,19 +133,19 @@ public class AdminMyEnginesReactorUnitTests {
 	}
 
 	@Test
-	void testGetDescriptionForEngineKey() {
+	void theEngineKeyIsDescribedAsAnOptionalFilter() {
 		String desc = reactor.getReactorDefinition().getKey(ReactorKeysEnum.ENGINE.getKey()).getDescription();
 		assertEquals("This is an optional engine filter", desc);
 	}
 
 	@Test
-	void testGetDescriptionForOtherKey() {
+	void aKeyTheReactorDoesNotTakeHasNoDefinition() {
 		// A key the reactor does not take has no entry
 		assertEquals(null, reactor.getReactorDefinition().getKey("unknownKey"));
 	}
 
 	@Test
-	void testSuccessWithNonEmptyResultsAndMetadata() {
+	void anEngineIsListedWithEveryValueOfItsMetadata() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<SecurityEngineUtils> seu = Mockito.mockStatic(SecurityEngineUtils.class)) {
 
@@ -171,14 +174,12 @@ public class AdminMyEnginesReactorUnitTests {
 			assertEquals(PixelDataType.CUSTOM_DATA_STRUCTURE, result.getNounType());
 			List<?> value = (List<?>) result.getValue();
 			assertEquals(1, value.size());
-			// Verify metadata was added - second value should create a list
-			Object desc = ((Map<?, ?>) value.get(0)).get("description");
-			assertNotNull(desc);
+			assertEquals(List.of("Test engine", "Another value"), ((Map<?, ?>) value.get(0)).get("description"));
 		}
 	}
 
 	@Test
-	void testSuccessWithNonEmptyResultsNullMetaValue() {
+	void aMetadataValueThatIsNullIsLeftOut() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<SecurityEngineUtils> seu = Mockito.mockStatic(SecurityEngineUtils.class)) {
 
@@ -210,7 +211,7 @@ public class AdminMyEnginesReactorUnitTests {
 	}
 
 	@Test
-	void testSuccessWithUserTracking() {
+	void upvotesAreAddedWhenUserTrackingIsAskedFor() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<SecurityEngineUtils> seu = Mockito.mockStatic(SecurityEngineUtils.class);
 				MockedStatic<UserCatalogVoteUtils> ucvu = Mockito.mockStatic(UserCatalogVoteUtils.class);

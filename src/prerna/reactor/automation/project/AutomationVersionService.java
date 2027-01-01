@@ -62,6 +62,7 @@ import prerna.reactor.automation.definition.AutomationDefinitionService;
 import prerna.reactor.automation.definition.AutomationDefinitionValidator;
 import prerna.util.AssetUtility;
 import prerna.util.git.GitAssetUtils;
+import prerna.util.git.GitRepoGuard;
 
 /**
  * Reads and restores saved Automation definitions from the Automation project's
@@ -96,7 +97,7 @@ final class AutomationVersionService {
 	 */
 	static List<Map<String, Object>> listVersions(IProject project, int limit) {
 		String versionFolder = AssetUtility.getProjectVersionFolder(project.getProjectName(), project.getProjectId());
-		try (Git git = Git.open(new File(versionFolder))) {
+		try (Git git = GitRepoGuard.open(new File(versionFolder))) {
 			Repository repository = git.getRepository();
 			if (repository.resolve(Constants.HEAD) == null) {
 				return List.of();
@@ -153,7 +154,7 @@ final class AutomationVersionService {
 		String versionFolder = AssetUtility.getProjectVersionFolder(project.getProjectName(), projectId);
 		String definitionJson;
 		Map<String, String> nodeSources = new LinkedHashMap<>();
-		try (Git git = Git.open(new File(versionFolder))) {
+		try (Git git = GitRepoGuard.open(new File(versionFolder))) {
 			Repository repository = git.getRepository();
 			RevCommit target = requireReachableCommit(repository, revision);
 			if (!isAutomationVersion(repository, target)) {

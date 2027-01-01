@@ -40,7 +40,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Stream;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -52,6 +51,12 @@ import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.util.Constants;
 import prerna.util.Utility;
 
+/**
+ * Keeps files on a Windows (SMB/CIFS) network share, signed in with one network
+ * account. Storage paths are relative to {@code PATH_PREFIX}, the smb url of
+ * the share or of a folder in it. A share has no object versions and no user
+ * metadata, so a version id is refused and metadata is ignored with a warning.
+ */
 public class JCIFSStorageEngine extends AbstractStorageEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(JCIFSStorageEngine.class);
@@ -151,10 +156,7 @@ public class JCIFSStorageEngine extends AbstractStorageEngine {
 		// one listing of what is already there, so the comparison below is local
 		Map<String, StoredObjectStat> stored = listStoredFiles(storageFolder);
 
-		List<Path> localFiles;
-		try (Stream<Path> stream = Files.walk(localFolder)) {
-			localFiles = stream.filter(Files::isRegularFile).toList();
-		}
+		List<Path> localFiles = listFilesToUpload(localFolder);
 
 		List<String> uploadedFiles = new ArrayList<>();
 		List<String> skippedFiles = new ArrayList<>();
@@ -223,6 +225,16 @@ public class JCIFSStorageEngine extends AbstractStorageEngine {
 		return stored;
 	}
 
+	/**
+	 * Records the files of one directory and of every directory below it.
+	 *
+	 * @param directory      the directory to walk
+	 * @param relativePrefix where it sits below the folder the walk started in,
+	 *                       empty for that folder itself
+	 * @param stored         collects the size and modified time of each file, keyed
+	 *                       by its relative path
+	 * @throws Exception if a directory cannot be listed
+	 */
 	private void collectStoredFiles(SmbFile directory, String relativePrefix, Map<String, StoredObjectStat> stored)
 			throws Exception {
 		SmbFile[] children = directory.listFiles();
@@ -244,15 +256,16 @@ public class JCIFSStorageEngine extends AbstractStorageEngine {
 	}
 
 	/**
-	 * Copies the contents of a remote directory into a local one. Unlike
-	 * {@link #downloadDirectory(SmbFile, Path, List)} the remote directory's own
-	 * name is not added to the local path, since a sync fills the target folder
-	 * rather than nesting inside it.
+	 * Copies the contents of a remote directory, with everything below it, into a
+	 * local one that is made when it is missing. The remote directory's own name is
+	 * not added to the local path, so a caller that wants it there names the local
+	 * directory after it.
 	 *
 	 * @param directory       the remote directory to read
 	 * @param localDirectory  where its contents land
 	 * @param downloadedFiles collects what was written, for logging
-	 * @throws Exception if a read or write fails
+	 * @throws Exception if a read or write fails, or the share answers with a name
+	 *                   that is not one inside the local directory
 	 */
 	private void downloadDirectoryContents(SmbFile directory, Path localDirectory, List<String> downloadedFiles)
 			throws Exception {
@@ -267,10 +280,11 @@ public class JCIFSStorageEngine extends AbstractStorageEngine {
 			if (name.isEmpty()) {
 				continue;
 			}
+			Path target = Utility.resolveWithin(localDirectory, name);
 			if (child.isDirectory()) {
-				downloadDirectoryContents(child, localDirectory.resolve(name), downloadedFiles);
+				downloadDirectoryContents(child, target, downloadedFiles);
 			} else {
-				downloadFile(child, localDirectory.resolve(name));
+				downloadFile(child, target);
 				downloadedFiles.add(child.getPath());
 			}
 		}
@@ -285,7 +299,7 @@ public class JCIFSStorageEngine extends AbstractStorageEngine {
 					storageFolderPath);
 		}
 
-		List<Path> localPaths = parseLocalPaths(localFilePath);
+		Path localPath = getLocalPath(localFilePath);
 		String storageFolder = normalizeStoragePrefixPath(storageFolderPath);
 		List<String> uploadedFiles = new ArrayList<>();
 
@@ -294,24 +308,17 @@ public class JCIFSStorageEngine extends AbstractStorageEngine {
 			destinationFolder.mkdirs();
 		}
 
-		for (Path localPath : localPaths) {
-			if (!Files.exists(localPath)) {
-				throw new IllegalArgumentException("Local path does not exist: " + localPath);
+		if (!Files.exists(localPath)) {
+			throw new IllegalArgumentException("Local path does not exist: " + localPath);
+		}
+		if (Files.isDirectory(localPath)) {
+			for (Path file : listFilesToUpload(localPath)) {
+				String relativePath = Utility.normalizePath(localPath.relativize(file).toString()).trim();
+				uploadedFiles.add(uploadFile(file, joinStoragePath(storageFolder, relativePath)));
 			}
-
-			if (Files.isDirectory(localPath)) {
-				List<Path> files;
-				try (Stream<Path> stream = Files.walk(localPath)) {
-					files = stream.filter(Files::isRegularFile).toList();
-				}
-				for (Path file : files) {
-					String relativePath = Utility.normalizePath(localPath.relativize(file).toString()).trim();
-					uploadedFiles.add(uploadFile(file, joinStoragePath(storageFolder, relativePath)));
-				}
-			} else {
-				String fileName = localPath.getFileName().toString().trim();
-				uploadedFiles.add(uploadFile(localPath, joinStoragePath(storageFolder, fileName)));
-			}
+		} else {
+			String fileName = localPath.getFileName().toString().trim();
+			uploadedFiles.add(uploadFile(localPath, joinStoragePath(storageFolder, fileName)));
 		}
 
 		if (uploadedFiles.isEmpty()) {
@@ -340,11 +347,11 @@ public class JCIFSStorageEngine extends AbstractStorageEngine {
 				throw new IllegalArgumentException("Storage path does not exist: " + storagePath);
 			}
 
-			String name = trimTrailingSlash(source.getName());
+			Path target = Utility.resolveWithin(localFolder, trimTrailingSlash(source.getName()));
 			if (source.isDirectory()) {
-				downloadDirectory(source, localFolder.resolve(name), downloadedFiles);
+				downloadDirectoryContents(source, target, downloadedFiles);
 			} else {
-				downloadFile(source, localFolder.resolve(name));
+				downloadFile(source, target);
 				downloadedFiles.add(storagePath);
 			}
 		}
@@ -431,6 +438,16 @@ public class JCIFSStorageEngine extends AbstractStorageEngine {
 		return url.toString();
 	}
 
+	/**
+	 * Names a file or directory on the share, signed in as the engine's account.
+	 * Nothing is read from the share yet, so it may not exist.
+	 *
+	 * @param storagePath the storage path, null or empty for the root of the share
+	 * @param directory   true when it is used as a directory, see
+	 *                    {@link #smbUrl(String, boolean)}
+	 * @return the file or directory
+	 * @throws Exception if the path does not make a valid smb url
+	 */
 	private SmbFile smbFile(String storagePath, boolean directory) throws Exception {
 		return new SmbFile(smbUrl(storagePath, directory), this.auth);
 	}
@@ -480,28 +497,10 @@ public class JCIFSStorageEngine extends AbstractStorageEngine {
 		return storagePath;
 	}
 
-	private void downloadDirectory(SmbFile directory, Path localDirectory, List<String> downloadedFiles)
-			throws Exception {
-		Files.createDirectories(localDirectory);
-
-		SmbFile[] children = directory.listFiles();
-		if (children == null) {
-			return;
-		}
-		for (SmbFile child : children) {
-			String name = trimTrailingSlash(child.getName());
-			if (name.isEmpty()) {
-				continue;
-			}
-			if (child.isDirectory()) {
-				downloadDirectory(child, localDirectory.resolve(name), downloadedFiles);
-			} else {
-				downloadFile(child, localDirectory.resolve(name));
-				downloadedFiles.add(child.getPath());
-			}
-		}
-	}
-
+	/**
+	 * Downloads one file, replacing the local one and making its folder when it is
+	 * missing.
+	 */
 	private void downloadFile(SmbFile source, Path destination) throws Exception {
 		Path parent = destination.getParent();
 		if (parent != null) {
@@ -535,15 +534,26 @@ public class JCIFSStorageEngine extends AbstractStorageEngine {
 		}
 	}
 
+	/**
+	 * Joins a normalized storage folder and a path below it. An empty folder is the
+	 * root.
+	 */
 	private String joinStoragePath(String storageFolder, String relativePath) {
 		return storageFolder.isEmpty() ? relativePath : storageFolder + "/" + relativePath;
 	}
 
+	/**
+	 * The folder part of a storage path, or an empty string for a path in the root.
+	 */
 	private String parentOf(String storagePath) {
 		int lastSlash = storagePath.lastIndexOf('/');
 		return lastSlash < 0 ? "" : storagePath.substring(0, lastSlash);
 	}
 
+	/**
+	 * Removes the slash jcifs puts after the name of a directory. A null value
+	 * gives an empty string.
+	 */
 	private String trimTrailingSlash(String value) {
 		String trimmed = value == null ? "" : value;
 		while (trimmed.endsWith("/")) {

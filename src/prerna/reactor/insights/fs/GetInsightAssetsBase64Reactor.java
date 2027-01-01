@@ -34,8 +34,11 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.FileSystemUtil;
-import prerna.util.Utility;
 
+/**
+ * Returns the content of a file in the insight folder as a base64 string, which
+ * suits files that are not text, such as an image or a PDF.
+ */
 public class GetInsightAssetsBase64Reactor extends AbstractReactor {
 
 	public GetInsightAssetsBase64Reactor() {
@@ -51,11 +54,6 @@ public class GetInsightAssetsBase64Reactor extends AbstractReactor {
 		if (filePath == null || (filePath = filePath.trim()).isEmpty()) {
 			throw new IllegalArgumentException("Must pass a filePath for the file to retrieve");
 		}
-		filePath = filePath.replace("\\", "/");
-		if (!filePath.startsWith("/")) {
-			filePath = "/" + filePath;
-		}
-		filePath = Utility.normalizePath(filePath);
 
 		String assetFolder = this.insight.getInsightFolder();
 		String output = FileSystemUtil.getAssetAsBase64(assetFolder, filePath);

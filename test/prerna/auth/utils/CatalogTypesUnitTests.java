@@ -39,13 +39,11 @@ import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -55,7 +53,6 @@ import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.util.QueryExecutionUtility;
-import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
 /**
@@ -64,7 +61,7 @@ import prerna.util.Utility;
  * holds that is no longer a catalog type, and the read of the types of ids from
  * the security database.
  */
-public class CatalogTypesUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+class CatalogTypesUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	private static final List<String> ENGINE_TYPES = List.of("FUNCTION", "MODEL", "DATABASE", "VECTOR", "STORAGE",
 			"GUARDRAIL");
@@ -73,13 +70,8 @@ public class CatalogTypesUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	/** Text that is not a catalog type: none, the old PROJECT, and retired types */
 	private static final List<String> NOT_CATALOG_TYPES = Arrays.asList(null, "", "  ", "PROJECT", "VENV", "RETIRED");
 
-	private IRDBMSEngine securityDb;
-	private List<String> tables = new ArrayList<>();
-
 	@BeforeEach
 	void setup() throws Exception {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		User owner = UnitTestSecurityAuthUtils.createUser("owner", false);
 		UnitTestSecurityAuthUtils.createEngine("function1", "Function", IEngine.CATALOG_TYPE.FUNCTION, owner);
 		UnitTestSecurityAuthUtils.createEngine("model1", "Model", IEngine.CATALOG_TYPE.MODEL, owner);
@@ -92,12 +84,6 @@ public class CatalogTypesUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 				QueryExecutionUtility.NO_PARAMETERS);
 		QueryExecutionUtility.executeUpdate(securityDb, "UPDATE PROJECT SET TYPE=NULL WHERE PROJECTID='untyped1'",
 				QueryExecutionUtility.NO_PARAMETERS);
-	}
-
-	@AfterEach
-	void cleanup() throws SQLException {
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	@Test
@@ -164,7 +150,7 @@ public class CatalogTypesUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	}
 
 	@Test
-	void kindOfStoredType_readsOnlyAProjectTypeAsAProject() {
+	void kindOfStoredType_readsAnythingThatIsNotACatalogTypeAsAnEngine() {
 		for (String notAType : NOT_CATALOG_TYPES) {
 			assertEquals(CatalogTypes.Kind.ENGINE, CatalogTypes.kindOfStoredType(notAType), notAType);
 		}
@@ -231,7 +217,7 @@ public class CatalogTypesUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	}
 
 	@Test
-	void readTypeOf_readsOneId() {
+	void readTypeOf_returnsTheTypeOrNullForAnIdWithNoCatalogType() {
 		assertEquals("FUNCTION", CatalogTypes.readTypeOf("function1"));
 		assertEquals("SKILL", CatalogTypes.readTypeOf("skill1"));
 		assertEquals("INSIGHTS", CatalogTypes.readTypeOf("untyped1"));

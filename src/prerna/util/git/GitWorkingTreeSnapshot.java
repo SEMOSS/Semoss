@@ -69,8 +69,9 @@ public final class GitWorkingTreeSnapshot {
 
 		for (String gitFolder : gitFolders) {
 			Path repositoryPath = new File(gitFolder).toPath().toAbsolutePath().normalize();
-			String prefix = root.equals(repositoryPath) ? "" : root.relativize(repositoryPath).toString().replace('\\', '/') + "/";
-			try (Git git = Git.open(repositoryPath.toFile())) {
+			String prefix = root.equals(repositoryPath) ? ""
+					: root.relativize(repositoryPath).toString().replace('\\', '/') + "/";
+			try (Git git = GitRepoGuard.open(repositoryPath.toFile())) {
 				GitStatusResult status = GitStatusUtils.computeStatus(git.getRepository());
 				captureStatuses(digest, repositoryPath, prefix, status.staged, changedFiles);
 				captureStatuses(digest, repositoryPath, prefix, status.unstaged, changedFiles);

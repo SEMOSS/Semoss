@@ -27,11 +27,8 @@
  *******************************************************************************/
 package prerna.reactor.room.fs;
 
-import java.io.File;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
-import java.util.regex.PatternSyntaxException;
 
 import prerna.auth.User;
 import prerna.reactor.ReactorDefinition;
@@ -40,8 +37,12 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.FileSystemUtil;
-import prerna.util.Utility;
 
+/**
+ * Finds the files and folders of a room whose name matches a search term, in
+ * the given folder and every folder below it. The options make the search match
+ * case, match whole words, or read the term as a regular expression.
+ */
 public class SearchRoomAssetsReactor extends AbstractRoomAssetsReactor {
 
 	public SearchRoomAssetsReactor() {
@@ -58,40 +59,11 @@ public class SearchRoomAssetsReactor extends AbstractRoomAssetsReactor {
 
 		String relativeFilePath = this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
 		String rawTerm = this.keyValue.get(ReactorKeysEnum.SEARCH.getKey());
-		List<String> optionsList = getNounAsStringList(ReactorKeysEnum.OPTIONS.getKey());
+		// options given by position follow the three required keys
+		List<String> optionsList = getListStringFromKeyOrCurRow(ReactorKeysEnum.OPTIONS.getKey(), 3);
 
-		if (relativeFilePath != null) {
-			relativeFilePath = Utility.normalizePath(relativeFilePath.trim());
-			if (!relativeFilePath.isEmpty() && !relativeFilePath.startsWith("/")) {
-				relativeFilePath = "/" + relativeFilePath;
-			}
-		}
-
-		int baseLen = roomFolder.length();
-		File rootDir = new File(roomFolder + (relativeFilePath != null ? relativeFilePath : ""));
-		if (!rootDir.isDirectory()) {
-			throw new IllegalArgumentException(
-					"The path " + relativeFilePath + " is not a directory in the room's folder");
-		}
-
-		String expr;
-		if (optionsList.stream().anyMatch(s -> "regex".equalsIgnoreCase(s))) {
-			expr = rawTerm;
-		} else {
-			expr = Pattern.quote(rawTerm);
-			if (optionsList.stream().anyMatch(s -> "word".equalsIgnoreCase(s))) {
-				expr = "\\b" + expr + "\\b";
-			}
-		}
-		int flags = optionsList.stream().anyMatch(s -> "case".equalsIgnoreCase(s)) ? 0 : Pattern.CASE_INSENSITIVE;
-		final Pattern pattern;
-		try {
-			pattern = Pattern.compile(expr, flags);
-		} catch (PatternSyntaxException e) {
-			throw new IllegalArgumentException("Invalid search pattern: " + e.getDescription());
-		}
-
-		List<Map<String, Object>> results = FileSystemUtil.search(user, rootDir, pattern, baseLen);
+		List<Map<String, Object>> results = FileSystemUtil.search(user, roomFolder, relativeFilePath, rawTerm,
+				optionsList);
 		return new NounMetadata(results, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 	}
 
@@ -106,10 +78,9 @@ public class SearchRoomAssetsReactor extends AbstractRoomAssetsReactor {
 						       Valid values are:
 						          "case"  - perform a case-sensitive match
 						          "word"  - match only whole words
-						          "regex" - treat the search term as a full Java regular expression
+						          "regex" - treat the search term as a regular expression (RE2 syntax)
 						       If omitted, defaults to a case-insensitive file search.
-						"""))
-				.outputList(Map.class,
+						""")).outputList(Map.class,
 						"One entry per match, directories first: name, path (directories end with '/'), type (directory or the file extension) and lastModified");
 	}
 

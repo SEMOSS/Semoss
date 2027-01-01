@@ -34,10 +34,14 @@ import java.util.Set;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.auth.AuthProvider;
+import prerna.auth.User;
+import prerna.util.ValueUtils;
+
 /**
- * The environment a jailed child process gets: the server's own is not passed on. Tomcat's
- * environment can hold database passwords, cloud keys and {@code LOCAL_KEY}, and none of that
- * should be readable by user code.
+ * The environment a jailed child process gets: the server's own is not passed
+ * on. Tomcat's environment can hold database passwords, cloud keys and
+ * {@code LOCAL_KEY}, and none of that should be readable by user code.
  */
 public final class SandboxEnv {
 
@@ -73,7 +77,29 @@ public final class SandboxEnv {
 		Set<String> kept = kept();
 		int before = env.size();
 		env.keySet().removeIf(name -> !kept.contains(name));
-		classLogger.debug("Scrubbed {} of {} environment variables from a jailed child", before - env.size(),
-				before);
+		classLogger.debug("Scrubbed {} of {} environment variables from a jailed child", before - env.size(), before);
+	}
+
+	/**
+	 * The variables that give the commits made in a user's sandbox that user's name
+	 * and email. Git reads them before any configuration, so people who share a
+	 * repository each commit under their own name.
+	 *
+	 * @param user the user the sandbox belongs to
+	 * @return the variables by name; empty when there is no user
+	 */
+	public static Map<String, String> gitIdentity(User user) {
+		if (user == null) {
+			return Map.of();
+		}
+		String[] nameAndEmail = user.getUserCredential(AuthProvider.GITHUB);
+		String name = nameAndEmail[0];
+		String email = nameAndEmail[1];
+		if (ValueUtils.isBlank(name)) {
+			// git refuses a commit without a name, so the email stands in for it
+			name = email.split("@", 2)[0];
+		}
+		return Map.of("GIT_AUTHOR_NAME", name, "GIT_AUTHOR_EMAIL", email, "GIT_COMMITTER_NAME", name,
+				"GIT_COMMITTER_EMAIL", email);
 	}
 }

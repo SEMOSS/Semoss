@@ -43,6 +43,7 @@ import prerna.auth.utils.SecurityExternalConnectorsUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
+import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -140,6 +141,14 @@ public class GitHubPushProjectReactor extends AbstractReactor {
 			throw new SemossPixelException(
 					"Failed to push GitHub changes for project " + projectId + ": " + e.getMessage(), e);
 		}
+	}
+
+	@Override
+	public Map<String, String> getMcpToolMetadata() {
+		// writes to GitHub, so an agent asks before running it
+		Map<String, String> meta = super.getMcpToolMetadata();
+		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
+		return meta;
 	}
 
 	@Override

@@ -29,6 +29,7 @@ package prerna.reactor.algorithms.xray;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -48,9 +49,16 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
-import prerna.util.Constants;
 import prerna.util.Utility;
 
+/**
+ * Hashes the values of frames so their columns can be compared for similar
+ * content. Writes one tab separated file of hashes per column, or per table
+ * when whole rows are compared, in a folder of the insight, the user's assets
+ * or a project. Returns the folder, the space, the frame names, and the files
+ * with whether each is {@code new} or {@code existing}. A hash file that could
+ * not be made is left out and named in a warning.
+ */
 public class GenerateXRayHashingFrameReactor extends AbstractRFrameReactor {
 
 	public static final String CLASS_NAME = GenerateXRayHashingFrameReactor.class.getName();
@@ -95,8 +103,8 @@ public class GenerateXRayHashingFrameReactor extends AbstractRFrameReactor {
 		if (folderName == null || folderName.isEmpty()) {
 			folderName = "xray_corpus";
 		}
-		this.folderPath = (baseFolder + "/" + folderName).replace('\\', '/');
-		File xrayFolder = new File(Utility.normalizePath(this.folderPath));
+		File xrayFolder = Utility.fileInFolder(baseFolder, folderName);
+		this.folderPath = xrayFolder.getPath().replace('\\', '/');
 		if (!xrayFolder.exists() || !xrayFolder.isDirectory()) {
 			xrayFolder.mkdirs();
 		}
@@ -120,6 +128,7 @@ public class GenerateXRayHashingFrameReactor extends AbstractRFrameReactor {
 		List<String> fileNames = new ArrayList<>();
 		List<String> status = new ArrayList<>();
 		List<String> frameNames = new ArrayList<>();
+		List<String> failedFiles = new ArrayList<>();
 		returnMap.put(FILES_KEY, fileNames);
 		returnMap.put(STATUS_KEY, status);
 		returnMap.put(FRAME_NAMES_KEY, frameNames);
@@ -130,8 +139,8 @@ public class GenerateXRayHashingFrameReactor extends AbstractRFrameReactor {
 			frameNames.add(frame.getName());
 
 			List<String> selectorFilters = null;
-			if (this.configMap != null && this.configMap.containsKey(frame)) {
-				selectorFilters = (List<String>) this.configMap.get(frame);
+			if (this.configMap != null && this.configMap.containsKey(frame.getName())) {
+				selectorFilters = (List<String>) this.configMap.get(frame.getName());
 			}
 
 			List<String> allSelectors = frame.getMetaData().getFrameSelectors();
@@ -140,27 +149,36 @@ public class GenerateXRayHashingFrameReactor extends AbstractRFrameReactor {
 			}
 
 			if (rowComparison) {
-				row(allSelectors, override, frame, status, fileNames);
+				row(allSelectors, override, frame, status, fileNames, failedFiles);
 			} else {
-				nonRow(allSelectors, override, frame, status, fileNames);
+				nonRow(allSelectors, override, frame, status, fileNames, failedFiles);
 			}
 		}
 
 		NounMetadata noun = new NounMetadata(returnMap, PixelDataType.MAP);
-		noun.addAdditionalReturn(NounMetadata.getSuccessNounMessage("Successfully stored hash files for databases"));
+		if (failedFiles.isEmpty()) {
+			noun.addAdditionalReturn(
+					NounMetadata.getSuccessNounMessage("Successfully stored hash files for databases"));
+		} else {
+			noun.addAdditionalReturn(NounMetadata
+					.getWarningNounMessage("Could not make the hash files " + String.join(", ", failedFiles)));
+		}
 		return noun;
 	}
 
 	/**
-	 * 
-	 * @param selectors
-	 * @param override
-	 * @param frame
-	 * @param status
-	 * @param fileNames
+	 * Writes one hash file per table, which compares whole rows. The columns of a
+	 * table are read together and joined to one text per row.
+	 *
+	 * @param selectors   the columns, as {@code Table__Column}
+	 * @param override    whether a hash file that is already there is made again
+	 * @param frame       the frame to read
+	 * @param status      gets {@code new} or {@code existing} for each hash file
+	 * @param fileNames   gets the name of each hash file
+	 * @param failedFiles gets the name of each hash file that could not be made
 	 */
 	private void row(List<String> selectors, boolean override, ITableDataFrame frame, List<String> status,
-			List<String> fileNames) {
+			List<String> fileNames, List<String> failedFiles) {
 		// need to group each table into a single query
 		Map<String, SelectQueryStruct> tableToQs = new HashMap<>();
 		for (String selector : selectors) {
@@ -189,66 +207,69 @@ public class GenerateXRayHashingFrameReactor extends AbstractRFrameReactor {
 			SelectQueryStruct qs = tableToQs.get(table);
 			String outputFileName = frame.getName() + ";" + table + ";row_comparison.tsv";
 
-			String outputFile = this.folderPath + "/" + Utility.normalizePath(outputFileName);
+			String outputFile = Utility.fileInFolder(this.folderPath, outputFileName).getPath().replace('\\', '/');
 			if (!override && new File(outputFile).exists()) {
-				classLogger.info("Hash already exists for " + Utility.cleanLogString(table));
+				classLogger.info("Hash already exists for {}", Utility.cleanLogString(table));
 
 				// add to list of files used
 				fileNames.add(outputFileName);
 				status.add("existing");
 				continue;
 			}
-			// add to list of files used
-			fileNames.add(outputFileName);
-			status.add("new");
 
-			IRawSelectWrapper wrapper = null;
-			try {
-				qs.mergeImplicitFilters(frame.getFrameFilters());
-				wrapper = frame.query(qs);
-				File f = new File(this.folderPath + "/" + Utility.normalizePath(table) + "_base.tsv");
+			qs.mergeImplicitFilters(frame.getFrameFilters());
+			try (IRawSelectWrapper wrapper = frame.query(qs)) {
+				File f = Utility.fileInFolder(this.folderPath, table + "_base.tsv");
+				String randomFrame = Utility.getRandomString(6);
 				try {
 					// write file
 					// no separator so its all concat together
 					Utility.writeResultToFile(f.getAbsolutePath(), wrapper, "");
 					// read into R
-					String randomFrame = Utility.getRandomString(6);
 					this.rJavaTranslator
 							.executeEmptyR(RSyntaxHelper.getFReadSyntax(randomFrame, f.getAbsolutePath(), "\t"));
 					// run the script which also outputs the file
 					// we care about the file name since we use that to split to know the source
-					classLogger.info("Generating hash for " + Utility.cleanLogString(table));
-					this.rJavaTranslator.executeEmptyR("encode_instances(" + randomFrame + ", \"" + outputFile + "\")");
+					classLogger.info("Generating hash for {}", Utility.cleanLogString(table));
+					// an R error is only logged, so a file that is
+					// there after the script has to be the new one
+					Files.deleteIfExists(new File(outputFile).toPath());
+					this.rJavaTranslator.executeEmptyR(
+							"encode_instances(" + randomFrame + ", " + RSyntaxHelper.quote(outputFile) + ")");
+					if (!new File(outputFile).exists()) {
+						throw new IOException("The R script did not write the hash file");
+					}
 					classLogger.info("Done generating hash");
+
+					// add to list of files used
+					fileNames.add(outputFileName);
+					status.add("new");
 				} finally {
 					if (f.exists()) {
 						f.delete();
 					}
+					this.rJavaTranslator.executeEmptyR("rm(" + randomFrame + ");");
 				}
 			} catch (Exception e) {
-				classLogger.error(Constants.STACKTRACE, e);
-			} finally {
-				if (wrapper != null) {
-					try {
-						wrapper.close();
-					} catch (IOException e) {
-						classLogger.error(Constants.STACKTRACE, e);
-					}
-				}
+				failedFiles.add(outputFileName);
+				classLogger.error("Failed to generate the row hash of table {} in frame {}",
+						Utility.cleanLogString(table), frame.getName(), e);
 			}
 		}
 	}
 
 	/**
-	 * 
-	 * @param selectors
-	 * @param override
-	 * @param frame
-	 * @param status
-	 * @param fileNames
+	 * Writes one hash file per column, which compares the values of that column.
+	 *
+	 * @param selectors   the columns, as {@code Table__Column}
+	 * @param override    whether a hash file that is already there is made again
+	 * @param frame       the frame to read
+	 * @param status      gets {@code new} or {@code existing} for each hash file
+	 * @param fileNames   gets the name of each hash file
+	 * @param failedFiles gets the name of each hash file that could not be made
 	 */
 	private void nonRow(List<String> selectors, boolean override, ITableDataFrame frame, List<String> status,
-			List<String> fileNames) {
+			List<String> fileNames, List<String> failedFiles) {
 		for (String selector : selectors) {
 			// see if the file already exists
 			// so if we are not overriding, we can skip this selector
@@ -260,9 +281,9 @@ public class GenerateXRayHashingFrameReactor extends AbstractRFrameReactor {
 				outputFileName += selector + ";default_node_value";
 			}
 			outputFileName += ".tsv";
-			String outputFile = this.folderPath + "/" + Utility.normalizePath(outputFileName);
+			String outputFile = Utility.fileInFolder(this.folderPath, outputFileName).getPath().replace('\\', '/');
 			if (!override && new File(outputFile).exists()) {
-				classLogger.info("Hash already exists for " + Utility.cleanLogString(selector));
+				classLogger.info("Hash already exists for {}", Utility.cleanLogString(selector));
 
 				// add to list of files used
 				fileNames.add(outputFileName);
@@ -270,45 +291,45 @@ public class GenerateXRayHashingFrameReactor extends AbstractRFrameReactor {
 				continue;
 			}
 
-			// add to list of files used
-			fileNames.add(outputFileName);
-			status.add("new");
-
-			classLogger.info("Querying data for " + Utility.cleanLogString(selector));
+			classLogger.info("Querying data for {}", Utility.cleanLogString(selector));
 			SelectQueryStruct qs = new SelectQueryStruct();
 			qs.mergeImplicitFilters(frame.getFrameFilters());
 			qs.addSelector(new QueryColumnSelector(selector));
-			IRawSelectWrapper wrapper = null;
-			try {
-				wrapper = frame.query(qs);
-				File f = new File(this.folderPath + "/" + Utility.normalizePath(selector) + "_base.tsv");
+			try (IRawSelectWrapper wrapper = frame.query(qs)) {
+				File f = Utility.fileInFolder(this.folderPath, selector + "_base.tsv");
+				String randomFrame = Utility.getRandomString(6);
 				try {
 					// write file
-					Utility.writeResultToFile(f.getAbsolutePath(), wrapper, "/t");
+					Utility.writeResultToFile(f.getAbsolutePath(), wrapper, "\t");
 					// read into R
-					String randomFrame = Utility.getRandomString(6);
 					this.rJavaTranslator
 							.executeEmptyR(RSyntaxHelper.getFReadSyntax(randomFrame, f.getAbsolutePath(), "\t"));
 					// run the script which also outputs the file
 					// we care about the file name since we use that to split to know the source
-					classLogger.info("Generating hash for " + Utility.cleanLogString(selector));
-					this.rJavaTranslator.executeEmptyR("encode_instances(" + randomFrame + ", \"" + outputFile + "\")");
+					classLogger.info("Generating hash for {}", Utility.cleanLogString(selector));
+					// an R error is only logged, so a file that is
+					// there after the script has to be the new one
+					Files.deleteIfExists(new File(outputFile).toPath());
+					this.rJavaTranslator.executeEmptyR(
+							"encode_instances(" + randomFrame + ", " + RSyntaxHelper.quote(outputFile) + ")");
+					if (!new File(outputFile).exists()) {
+						throw new IOException("The R script did not write the hash file");
+					}
 					classLogger.info("Done generating hash");
+
+					// add to list of files used
+					fileNames.add(outputFileName);
+					status.add("new");
 				} finally {
 					if (f.exists()) {
 						f.delete();
 					}
+					this.rJavaTranslator.executeEmptyR("rm(" + randomFrame + ");");
 				}
 			} catch (Exception e) {
-				classLogger.error(Constants.STACKTRACE, e);
-			} finally {
-				if (wrapper != null) {
-					try {
-						wrapper.close();
-					} catch (IOException e) {
-						classLogger.error(Constants.STACKTRACE, e);
-					}
-				}
+				failedFiles.add(outputFileName);
+				classLogger.error("Failed to generate the hash of column {} in frame {}",
+						Utility.cleanLogString(selector), frame.getName(), e);
 			}
 		}
 	}
@@ -321,11 +342,24 @@ public class GenerateXRayHashingFrameReactor extends AbstractRFrameReactor {
 	 * Grab values from store
 	 */
 
+	/**
+	 * Reads the frames to hash from the inputs.
+	 *
+	 * @return the frames
+	 * @throws IllegalArgumentException when the caller gave no frame
+	 */
 	private List<Object> getFrames() {
 		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.FRAME.getKey());
+		if (grs == null || grs.isEmpty()) {
+			throw new IllegalArgumentException("Must provide the frames to hash");
+		}
 		return grs.getValuesOfType(PixelDataType.FRAME);
 	}
 
+	/**
+	 * Reads the columns to hash for each frame, or null when the caller gave no
+	 * map, which hashes every column.
+	 */
 	private Map<String, Object> getConfig() {
 		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.CONFIG.getKey());
 		if (grs != null && !grs.isEmpty()) {

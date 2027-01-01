@@ -183,13 +183,22 @@ public class ChrootTemplate {
 	 * <i>real</i> per-user {@code /etc} and links only the certificate
 	 * subdirectories (e.g. {@code etc/ssl} or {@code etc/pki}) into it so per-user
 	 * {@code /etc} content (such as {@code /etc/git}) still works. Blocks on
-	 * {@link #awaitReady()} first. Idempotent: existing links are left in place.
+	 * {@link #awaitReady()} first. Idempotent: existing links are left in place,
+	 * and a real directory gets links to what the template has in it.
 	 *
 	 * @param userChrootFolder absolute path of the user chroot to populate
 	 */
 	public static void linkInto(String userChrootFolder) {
-		Path tmpl = awaitReady();
-		Path userRoot = Paths.get(userChrootFolder);
+		linkInto(awaitReady(), Paths.get(userChrootFolder));
+	}
+
+	/**
+	 * Symlink the subtrees of a template into a user chroot.
+	 *
+	 * @param tmpl     the template root path
+	 * @param userRoot the user chroot to populate
+	 */
+	static void linkInto(Path tmpl, Path userRoot) {
 		try (DirectoryStream<Path> children = Files.newDirectoryStream(tmpl)) {
 			for (Path child : children) {
 				String name = child.getFileName().toString();
@@ -199,7 +208,7 @@ public class ChrootTemplate {
 				linkOne(userRoot.resolve(name), child);
 			}
 		} catch (IOException e) {
-			classLogger.error("Failed to link template subtrees into {}", userChrootFolder, e);
+			classLogger.error("Failed to link template subtrees into {}", userRoot, e);
 		}
 
 		// /etc stays a real, per-user directory; only cert subdirs are linked in.
@@ -218,17 +227,28 @@ public class ChrootTemplate {
 					}
 				}
 			} catch (IOException e) {
-				classLogger.error("Failed to link template /etc cert dirs into {}", userChrootFolder, e);
+				classLogger.error("Failed to link template /etc cert dirs into {}", userRoot, e);
 			}
 		}
 	}
 
 	/**
 	 * Create a single symbolic link if it does not already exist. The link target
-	 * is the absolute template path, which resolves correctly under fakechroot.
+	 * is the absolute template path, which resolves correctly under fakechroot. A
+	 * real directory in its place stays, and gets a link for each entry of the
+	 * template's directory: {@code usr} is one when a path such as
+	 * {@code /usr/lib/python} is linked into the chroot.
 	 */
 	private static void linkOne(Path link, Path target) {
 		try {
+			if (Files.isDirectory(link, LinkOption.NOFOLLOW_LINKS) && Files.isDirectory(target)) {
+				try (DirectoryStream<Path> entries = Files.newDirectoryStream(target)) {
+					for (Path entry : entries) {
+						linkOne(link.resolve(entry.getFileName()), entry);
+					}
+				}
+				return;
+			}
 			if (Files.exists(link, LinkOption.NOFOLLOW_LINKS)) {
 				return;
 			}
@@ -236,7 +256,7 @@ public class ChrootTemplate {
 			Files.createSymbolicLink(link, target);
 			classLogger.debug("Linked {} -> {}", link, target);
 		} catch (IOException e) {
-			classLogger.error("Failed to link {} -> {}: {}", link, target, e.getMessage());
+			classLogger.error("Failed to link {} -> {}", link, target, e);
 		}
 	}
 

@@ -27,22 +27,13 @@
  *******************************************************************************/
 package prerna.reactor.frame.py;
 
-import java.io.File;
-import java.io.IOException;
-import java.io.StringWriter;
-import java.nio.file.Files;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
-import org.apache.commons.io.FileUtils;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-
-import prerna.algorithm.api.DataFrameTypeEnum;
 import prerna.algorithm.api.ICodeExecution;
 import prerna.algorithm.api.ITableDataFrame;
 import prerna.ds.py.PyTranslator;
@@ -65,9 +56,11 @@ import prerna.util.Utility;
 import prerna.util.insight.InsightUtility;
 import prerna.util.sandbox.SandboxPaths;
 
+/**
+ * Runs a plot command of python, such as one of seaborn or pyplot, on the
+ * insight's current frame and shows the image in a new panel.
+ */
 public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecution {
-
-	private static final Logger classLogger = LogManager.getLogger(PyPlotReactor.class);
 
 	private static final String CLASS_NAME = PyPlotReactor.class.getName();
 	// the code that was executed
@@ -92,22 +85,22 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 		return handlePyPlot(code);
 	}
 
-	// handles all sorts of plot
-	// seaborn
-	// pyplot etc.
+	/**
+	 * Runs a plot command of Python, such as one of seaborn or pyplot, on the
+	 * current frame with its filters applied, and shows the image in a new panel.
+	 *
+	 * @param command the command, which names a frame of the insight or a variable
+	 *                of Python
+	 * @return the new panel with its plot, or the name of the image file when there
+	 *         is no image to show
+	 * @throws IllegalArgumentException when the insight has no frame and the
+	 *                                  command does not start with the data to plot
+	 */
 	public NounMetadata handlePyPlot(String command) {
 		String panelId = "new_seaborn_panel";
 
 		PyTranslator pyt = this.insight.getPyTranslator();
 		String format = "png";
-		boolean newWindow = true;
-
-		// need something here to adjust the types
-		// need to move this to utilities
-		// will move it once we have figured it out
-
-		// there is a third scenario that needs to be addressed i..e when the frame type
-		// is R
 
 		ITableDataFrame thisFrame = insight.getCurrentFrame();
 
@@ -115,10 +108,17 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 		if (thisFrame == null) {
 			// user is coming in for the first time
 			// create the variable here
-			// ggplot(framename, ... )
-			String frameName = command.substring(command.indexOf("("));
-			frameName = frameName.split(",")[0].trim();
-			frameName = frameName.replace("data=", "").trim();
+			// the frame is the first argument: sns.barplot(data=framename, ... )
+			String frameName = "";
+			int argumentsStart = command.indexOf('(') + 1;
+			if (argumentsStart > 0) {
+				frameName = command.substring(argumentsStart).split("[,)]", 2)[0].trim();
+				frameName = frameName.replaceFirst("^data\\s*=\\s*", "");
+			}
+			if (frameName.isEmpty()) {
+				throw new IllegalArgumentException(
+						"The plot command must start with the data to plot, such as sns.barplot(data=sales, x=\"year\")");
+			}
 			GenRowStruct grs = new GenRowStruct();
 			grs.add(frameName, PixelDataType.CONST_STRING);
 			this.store.addNoun(ReactorKeysEnum.VARIABLE.getKey(), grs);
@@ -130,9 +130,6 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 			newFrameVar = gfrv.execute();
 
 			thisFrame = insight.getCurrentFrame();
-		} else if (thisFrame != null && thisFrame.getFrameType() == DataFrameTypeEnum.R) {
-			// need to do the synchronization routine
-
 		}
 
 		SelectQueryStruct qs = InsightUtility.getFilteredQsForFrame(thisFrame, null);
@@ -151,11 +148,12 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 
 		String subDataTable = "pd.DataFrame(" + selectorQuery + ")";
 
-		command = command.replaceAll("\\s", ""); // remove all spaces
+		command = command.trim();
 		assigner = "plotterframe = " + subDataTable;
-		if (command.contains("data=" + thisFrame.getName() + "")) {
-			command = command.replace("data=" + thisFrame.getName() + "", "data=plotterframe");
-		}
+		// the plot reads the filtered data; a longer name that starts like the frame's
+		// stays as it is
+		command = command.replaceAll("\\bdata\\s*=\\s*" + Pattern.quote(thisFrame.getName()) + "\\b",
+				"data=plotterframe");
 
 		String ROOT = insight.getInsightFolder();
 		ROOT = ROOT.replace("\\", "/");
@@ -169,44 +167,22 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 		String clearPlot = "plt.clf()";
 
 		String runPlot = command;
-		String seabornFile = Utility.getRandomString(6);
+		String plotFile = Utility.getRandomString(6) + "." + format;
 		String printFile = "print(saveFile)";
 		String workerRoot = SandboxPaths.toWorkerPath(insight.getUser(), ROOT, true);
-		String saveFileName = "saveFile = '" + workerRoot + "/" + seabornFile + "." + format + "'";
+		String saveFileName = "saveFile = '" + workerRoot + "/" + plotFile + "'";
 		String savePlot = "plt.savefig(saveFile)";
 		String removeSeaborn = "del(sns)";
 		String removeSaveFile = "del(saveFile)";
 
-		seabornFile = (String) pyt.runDirectPy(disableInlineDisplay, assigner, importPyPlot, importSeaborn, clearPlot,
-				saveFileName, runPlot, savePlot, removeSeaborn, printFile, removeSaveFile);
+		pyt.runDirectPy(disableInlineDisplay, assigner, importPyPlot, importSeaborn, clearPlot, saveFileName, runPlot,
+				savePlot, removeSeaborn, printFile, removeSaveFile);
 
-		// get the insight folder
-		String IF = insight.getInsightFolder();
-		seabornFile = Utility.normalizePath(seabornFile.replace("$IF", IF));
-		// a sandboxed worker leaves the plot in its own copy of the folder
-		SandboxPaths.pullFromWorker(insight.getUser(), seabornFile);
-
-		StringWriter sw = new StringWriter();
-		String bin = null;
-		try {
-			// read the file and populate it
-			byte[] bytes = FileUtils.readFileToByteArray(new File(seabornFile));
-			String encodedString = Base64.getEncoder().encodeToString(bytes);
-			String mimeType = "image/png";
-			mimeType = Files.probeContentType(new File(seabornFile).toPath());
-			sw.write("<img src='data:" + mimeType + ";base64," + encodedString + "'>");
-		} catch (IOException e) {
-			classLogger.error("Failed to encode generated plot image file {}.", seabornFile, e);
-		}
-
-		new File(seabornFile).delete();
+		String bin = takePlotImage(plotFile);
 		String[] headers = thisFrame.getColumnHeaders();
 
-		// Need to figure out if I am trying to delete the image and URI encode it at
-		// some point..
 		ConstantDataTask cdt = new ConstantDataTask();
 
-		// I need to create the options here
 		Map<String, Object> outputMap = new HashMap<String, Object>();
 
 		// need to do all the sets
@@ -226,15 +202,13 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 		Map<String, Object> optionMap = new HashMap<String, Object>();
 		optionMap.put("layout", "Seaborn");
 
-		// alignment={ggplot=[], selectors=[MovieBudget, RevenueDomestic]}}
-		// {0={layout=GGPlot, alignment={ggplot=[], selectors=[MovieBudget,
+		// the task options for one panel, such as
+		// {0={layout=Seaborn, alignment={seaborn=[], selectors=[MovieBudget,
 		// RevenueDomestic]}}}
 		Map<String, Object> alignmentMap = new Hashtable<String, Object>();
 		alignmentMap.put("seaborn", new String[] {});
 		alignmentMap.put("selectors", headers);
 		optionMap.put("alignment", alignmentMap);
-		// leaving out the alignment
-		// optionMap.put(key, value)
 		Map<String, Object> panelMap = new HashMap<String, Object>();
 
 		int panelNum = 0;
@@ -245,8 +219,6 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 		insight.getVarStore().put(panelId, new NounMetadata(panelNum, PixelDataType.CONST_INT));
 
 		panelMap.put(panelId + panelNum, optionMap);
-		// panelMap.put(insight.getLastPanelId(), optionMap);
-		// panelMap.put("2", optionMap);
 
 		TaskOptions options = new TaskOptions(panelMap);
 
@@ -254,12 +226,6 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 		Map<String, Object> formatMap = new Hashtable<String, Object>();
 		formatMap.put("type", "TABLE");
 		cdt.setFormatMap(formatMap);
-
-		// replace the relplot
-		// command = command.replace("sns.relplot(", "");
-		// command = command.substring(0, command.length() - 1);
-
-		bin = sw.toString();
 
 		outputMap.put("headers", headers);
 		outputMap.put("rawHeaders", headers);
@@ -270,32 +236,27 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 		// set the output so it can give it
 		cdt.setOutputData(outputMap);
 
-		// delete the pivot later
+		// without an image only the name of the file is returned
 		if (bin.length() > 0) {
 			List<NounMetadata> retList = new ArrayList<>();
-			// can make panel id random moving forward
-			InsightPanel daPanel = insight.getInsightPanel(panelId);
-			// newWindow = daPanel != null;
-			if (newWindow) {
-				InsightPanel newPanel = new InsightPanel(panelId + panelNum, Insight.DEFAULT_SHEET_ID);
-				this.insight.addNewInsightPanel(newPanel);
-				NounMetadata noun = new NounMetadata(newPanel, PixelDataType.PANEL, PixelOperationType.PANEL_OPEN);
-				retList.add(noun);
-				retList.add(new NounMetadata(cdt, PixelDataType.FORMATTED_DATA_SET, PixelOperationType.TASK_DATA,
-						PixelOperationType.FILE));
+			// every plot gets a panel of its own, numbered within the insight
+			InsightPanel newPanel = new InsightPanel(panelId + panelNum, Insight.DEFAULT_SHEET_ID);
+			this.insight.addNewInsightPanel(newPanel);
+			NounMetadata noun = new NounMetadata(newPanel, PixelDataType.PANEL, PixelOperationType.PANEL_OPEN);
+			retList.add(noun);
+			retList.add(new NounMetadata(cdt, PixelDataType.FORMATTED_DATA_SET, PixelOperationType.TASK_DATA,
+					PixelOperationType.FILE));
 
-				if (newFrameVar != null) {
-					retList.add(newFrameVar);
-				}
-
-				return new NounMetadata(retList, PixelDataType.VECTOR, PixelOperationType.VECTOR);
+			if (newFrameVar != null) {
+				retList.add(newFrameVar);
 			}
+
+			return new NounMetadata(retList, PixelDataType.VECTOR, PixelOperationType.VECTOR);
 		} else {
 			List<NounMetadata> outputs = new ArrayList<NounMetadata>(1);
-			outputs.add(new NounMetadata(seabornFile, PixelDataType.CONST_STRING));
+			outputs.add(new NounMetadata(plotFile, PixelDataType.CONST_STRING));
 			return new NounMetadata(outputs, PixelDataType.CODE, PixelOperationType.CODE_EXECUTION);
 		}
-		return null;
 	}
 
 	@Override

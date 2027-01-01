@@ -35,11 +35,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
+import static prerna.auth.utils.UnitTestPermissionResults.changes;
+import static prerna.auth.utils.UnitTestPermissionResults.map;
 
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -60,7 +61,6 @@ import prerna.auth.access.PermissionSubject;
 import prerna.auth.access.PermissionTargetResource;
 import prerna.collaboration.CollaborationBrand;
 import prerna.collaboration.CollaborationUtils;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.model.inferencetracking.reactors.workspaces.GetWorkspaceReactor;
 import prerna.io.connector.ms.MicrosoftGraphUserLookup;
@@ -69,7 +69,6 @@ import prerna.reactor.agent.runtime.PlatformAgentTools;
 import prerna.sablecc2.om.NounStore;
 import prerna.theme.AdminThemeUtils;
 import prerna.util.QueryExecutionUtility;
-import prerna.util.SystemEngineRegistry;
 
 /**
  * Checks that a Digital Twin can only be shared with named people: its mark
@@ -77,7 +76,7 @@ import prerna.util.SystemEngineRegistry;
  * public, discoverable, a template, a team's or everyone's is refused on it,
  * for its owner and in admin mode, while a plain project is left as it was.
  */
-class DigitalTwinUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+class DigitalTwinUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	private static final String CUSTOM = SecurityGroupManagerUtils.CUSTOM_GROUP_TYPE;
 	private static final String PEOPLE_ONLY = SecurityProjectUtils.DIGITAL_TWIN_PEOPLE_ONLY;
@@ -85,8 +84,6 @@ class DigitalTwinUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	private static final String PLAIN_ID = "plainproject";
 	private static final String GROUP_ID = "team";
 
-	private IRDBMSEngine securityDb;
-	private List<String> tables = new ArrayList<>();
 	private MockedStatic<MicrosoftGraphUserLookup> directory;
 
 	private User admin;
@@ -98,8 +95,6 @@ class DigitalTwinUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	@BeforeEach
 	void setup() throws Exception {
 		directory = mockStatic(MicrosoftGraphUserLookup.class);
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		owner = UnitTestSecurityAuthUtils.createUser("owner", false);
@@ -119,8 +114,6 @@ class DigitalTwinUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	@AfterEach
 	void cleanup() throws Exception {
 		directory.close();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	@Test
@@ -456,13 +449,4 @@ class DigitalTwinUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		return projects.stream().map(project -> String.valueOf(project.get("project_id"))).toList();
 	}
 
-	@SuppressWarnings("unchecked")
-	private static Map<String, Object> map(Object value) {
-		return (Map<String, Object>) value;
-	}
-
-	@SuppressWarnings("unchecked")
-	private static List<Map<String, Object>> changes(Map<String, Object> result) {
-		return (List<Map<String, Object>>) result.get("changes");
-	}
 }

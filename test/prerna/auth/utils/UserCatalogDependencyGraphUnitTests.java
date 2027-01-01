@@ -41,7 +41,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -51,9 +50,7 @@ import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.engine.api.IEngine;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.usage.ModelUsageCost;
-import prerna.util.SystemEngineRegistry;
 import prerna.util.ValueUtils;
 
 /**
@@ -61,7 +58,7 @@ import prerna.util.ValueUtils;
  * disposable security database: an agent uses a vector database, which uses a
  * model. Each test gives the member the access it is about.
  */
-public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+class UserCatalogDependencyGraphUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	private static final String NATIVE = AuthProvider.NATIVE.getLabel();
 	private static final String MEMBER_ID = "memberid";
@@ -73,15 +70,11 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 	private static final String MODEL_TYPE = "MODEL";
 	private static final String READ_ONLY = "READ_ONLY";
 
-	private IRDBMSEngine securityDb;
-	private List<String> tables = new ArrayList<>();
 	private User admin;
 	private User member;
 
 	@BeforeEach
 	void setup() {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		member = UnitTestSecurityAuthUtils.createUser("member", false);
 		UnitTestSecurityAuthUtils.createEngine(MODEL, "Model", IEngine.CATALOG_TYPE.MODEL, admin);
@@ -89,13 +82,7 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 		UnitTestSecurityAuthUtils.createProjectOfType(AGENT, "Agent", AGENT_TYPE, admin);
 		uses(AGENT, AGENT_TYPE, VECTOR, VECTOR_TYPE, CatalogDependencyRole.KNOWLEDGE, null);
 		uses(VECTOR, VECTOR_TYPE, MODEL, MODEL_TYPE, CatalogDependencyRole.EMBEDDER, "Embeds");
-		SecurityModelUsageLimitUtils.markChanged();
-	}
-
-	@AfterEach
-	void cleanup() throws Exception {
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
+		AccessChangeVersion.markChanged();
 	}
 
 	@Test
@@ -248,7 +235,7 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 		try (MockedStatic<ModelUsageCost> prices = mockStatic(ModelUsageCost.class)) {
 			prices.when(() -> ModelUsageCost.hasKnownPrices(anyString())).thenReturn(false);
 			prices.when(() -> ModelUsageCost.priceEntry(anyString())).thenReturn(null);
-			SecurityEngineUtils.setEngineGranteePermission(admin, AGENT, "PROJECT", VECTOR, "EDIT", null);
+			SecurityEngineUtils.setEngineDelegatedPermission(admin, AGENT, "PROJECT", VECTOR, "EDIT", null);
 		}
 
 		Map<String, Object> asReader = byId(UserCatalogDependencyGraph
@@ -273,7 +260,7 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 		try (MockedStatic<ModelUsageCost> prices = mockStatic(ModelUsageCost.class)) {
 			prices.when(() -> ModelUsageCost.hasKnownPrices(anyString())).thenReturn(false);
 			prices.when(() -> ModelUsageCost.priceEntry(anyString())).thenReturn(null);
-			SecurityEngineUtils.setEngineGranteePermission(admin, AGENT, "PROJECT", MODEL, READ_ONLY, null);
+			SecurityEngineUtils.setEngineDelegatedPermission(admin, AGENT, "PROJECT", MODEL, READ_ONLY, null);
 		}
 
 		Map<String, Map<String, Object>> fromTheAgent = byId(UserCatalogDependencyGraph

@@ -39,6 +39,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Stream;
 import java.util.zip.ZipOutputStream;
 
@@ -51,12 +52,14 @@ import prerna.auth.utils.CatalogAdminSettings;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.impl.RemoteMCP;
+import prerna.engine.impl.SmssFile;
 import prerna.project.api.IProject;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.security.SecretRedactor;
 import prerna.util.Constants;
 import prerna.util.InternalUtility;
+import prerna.util.ProjectSyncUtility;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
 import prerna.util.ZipUtils;
@@ -81,6 +84,9 @@ public final class ProjectRemoteMCP {
 			Stream.of(IProject.MCP_AUTH_SCHEME, IProject.MCP_AUTH_TOKEN, IProject.MCP_CLIENT_REQUEST_TIMEOUT_SECONDS,
 					IProject.MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS, IProject.MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS,
 					IProject.MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB)).toList();
+
+	/** How the smss keys end that hold a credential for an outside server. */
+	private static final String AUTH_TOKEN_SUFFIX = "_AUTH_TOKEN";
 
 	/**
 	 * An external MCP server for a project: its http or https url, and the optional
@@ -344,7 +350,7 @@ public final class ProjectRemoteMCP {
 	 * again. The values are trimmed and written escaped. The loaded project follows
 	 * the smss, its cached MCP handler is dropped so the next MCP call uses the new
 	 * endpoint, the credential is recorded for redaction, and the smss is pushed to
-	 * the cluster.
+	 * the cluster. All of it runs under the project's lock.
 	 *
 	 * @param project    the project
 	 * @param endpoint   the http or https url of the external MCP server, or null
@@ -363,42 +369,53 @@ public final class ProjectRemoteMCP {
 				: new ExternalServer(endpoint, authScheme, authToken).smssValues();
 
 		String projectId = project.getProjectId();
+		// Every save of this smss holds this lock, so two at once keep both changes
+		ReentrantLock lock = ProjectSyncUtility.getProjectLock(projectId);
+		lock.lock();
 		try {
-			InternalUtility.changePropertiesFileValue(project.getSmssFilePath(), smssUpdates, false);
-		} catch (IOException e) {
-			classLogger.error("Could not write the remote MCP to the smss file of project {}: {}", projectId,
-					e.getMessage(), e);
-			throw new IllegalArgumentException(
-					"Error occurred updating the project smss file for the remote MCP. Detailed error = "
-							+ e.getMessage());
-		}
+			try {
+				SmssFile.update(Path.of(project.getSmssFilePath()), smss -> smssUpdates.forEach(smss::set));
+			} catch (IOException e) {
+				classLogger.error("Could not write the remote MCP to the smss file of project {}: {}", projectId,
+						e.getMessage(), e);
+				throw new IllegalArgumentException(
+						"Error occurred updating the project smss file for the remote MCP. Detailed error = "
+								+ e.getMessage());
+			}
 
-		// the loaded project reads the new values, and the next MCP call builds a
-		// new handler against them
-		Properties smssProp = project.getSmssProp();
-		if (smssProp != null) {
-			smssUpdates.forEach(smssProp::setProperty);
+			// the loaded project reads the new values, and the next MCP call builds a
+			// new handler against them
+			Properties smssProp = project.getSmssProp();
+			if (smssProp != null) {
+				smssUpdates.forEach(smssProp::setProperty);
+			}
+			// MCP_AUTH_TOKEN is a sensitive key, so error text that contains the new
+			// token is redacted
+			Properties updatedValues = new Properties();
+			updatedValues.putAll(smssUpdates);
+			SecretRedactor.recordSecrets(projectId, updatedValues);
+			project.resetMCP();
+			ClusterUtil.pushProjectSmss(projectId);
+		} finally {
+			lock.unlock();
 		}
-		// MCP_AUTH_TOKEN is a sensitive key, so error text that contains the new
-		// token is redacted
-		Properties updatedValues = new Properties();
-		updatedValues.putAll(smssUpdates);
-		SecretRedactor.recordSecrets(projectId, updatedValues);
-		project.resetMCP();
-		ClusterUtil.pushProjectSmss(projectId);
 	}
 
 	/**
 	 * Adds a project's smss to an export's zip, at its top level, without the
-	 * credential of its external MCP server: an export can go to anyone, and the
-	 * credential is for this project. Whoever imports it enters their own.
+	 * credentials of the outside servers it connects to: an export can go to
+	 * anyone, and a credential is for this project. Whoever imports it enters their
+	 * own. Every key that ends in {@value #AUTH_TOKEN_SUFFIX} holds one.
 	 *
 	 * @param smss the project's smss file
 	 * @param zos  the open zip
 	 * @throws IOException when the file cannot be read or added
 	 */
 	public static void addSmssToZip(File smss, ZipOutputStream zos) throws IOException {
-		if (ValueUtils.isBlank(Utility.loadProperties(smss.getAbsolutePath()).getProperty(IProject.MCP_AUTH_TOKEN))) {
+		Properties values = Utility.loadProperties(smss.getAbsolutePath());
+		List<String> tokens = values.stringPropertyNames().stream().filter(key -> key.endsWith(AUTH_TOKEN_SUFFIX))
+				.filter(key -> !ValueUtils.isBlank(values.getProperty(key))).toList();
+		if (tokens.isEmpty()) {
 			ZipUtils.addToZipFile(smss, zos);
 			return;
 		}
@@ -408,7 +425,7 @@ public final class ProjectRemoteMCP {
 		try {
 			File copy = folder.resolve(smss.getName()).toFile();
 			FileUtils.copyFile(smss, copy);
-			InternalUtility.changePropertiesFileValue(copy.getAbsolutePath(), IProject.MCP_AUTH_TOKEN, "");
+			SmssFile.update(copy.toPath(), text -> tokens.forEach(key -> text.set(key, "")));
 			ZipUtils.addToZipFile(copy, zos);
 		} finally {
 			FileUtils.deleteDirectory(folder.toFile());

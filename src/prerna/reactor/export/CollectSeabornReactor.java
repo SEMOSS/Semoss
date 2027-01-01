@@ -27,23 +27,16 @@
  *******************************************************************************/
 package prerna.reactor.export;
 
-import java.io.File;
-import java.io.IOException;
-import java.io.StringWriter;
-import java.nio.file.Files;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
-
-import org.apache.commons.io.FileUtils;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
+import java.util.regex.Pattern;
 
 import prerna.algorithm.api.ITableDataFrame;
 import prerna.ds.py.PyTranslator;
+import prerna.ds.py.PyUtils;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.om.Insight;
 import prerna.query.interpreters.PandasInterpreter;
@@ -56,26 +49,28 @@ import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
+import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.BasicIteratorTask;
 import prerna.sablecc2.om.task.ConstantDataTask;
 import prerna.util.Utility;
 import prerna.util.sandbox.SandboxPaths;
 
+/**
+ * Draws a seaborn chart in Python from the data of a task and returns it as an
+ * embedded image. A frame that is not in Python is converted to a Python frame
+ * first. The data is {@code plotterframe} in the plot expression.
+ */
 public class CollectSeabornReactor extends TaskBuilderReactor {
 
-	/**
-	 * This class is responsible for collecting data from a task and returning it
-	 */
-
+	// an example of a plot expression
 	// sns.relplot(data=plotterframe, x='height', y='weight', kind='scatter')
-
-	private static final Logger classLogger = LogManager.getLogger(CollectSeabornReactor.class);
 
 	private int limit = 0;
 
 	public CollectSeabornReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.SPLOT.getKey(), ReactorKeysEnum.FORMAT.getKey() };
+		this.keyRequired = new int[] { 1, 0 };
 	}
 
 	@Override
@@ -84,16 +79,17 @@ public class CollectSeabornReactor extends TaskBuilderReactor {
 
 		PyTranslator pyt = this.insight.getPyTranslator();
 
-		String command = keyValue.get(keysToGet[0]) + "";
+		// a space before the first word would be an indent in Python
+		String command = keyValue.get(keysToGet[0]).strip();
 		String format = "png";
 		if (keyValue.containsKey(keysToGet[1])) {
 			format = keyValue.get(keysToGet[1]);
 		}
 
 		this.task = getTask();
-
-		String loadDT = "";
-		String adjustTypes = "";
+		if (!(task instanceof BasicIteratorTask)) {
+			throw new IllegalArgumentException("A seaborn plot needs a task that reads its data from a frame");
+		}
 
 		// I need to get the basic iterator and then get types from there
 		// this is typically what we do on seaborn
@@ -127,7 +123,6 @@ public class CollectSeabornReactor extends TaskBuilderReactor {
 			cr.setInsight(this.insight);
 			cr.execute();
 
-			insight.getVarStore().put("PY_SYNCHRONIZED", new NounMetadata(true, PixelDataType.BOOLEAN));
 			// need replace to the frame back
 			insight.getVarStore().put(Insight.CUR_FRAME_KEY, new NounMetadata(thisFrame, PixelDataType.FRAME));
 		}
@@ -148,22 +143,25 @@ public class CollectSeabornReactor extends TaskBuilderReactor {
 				if (headerIndex != 0) {
 					columns.append(",");
 				}
-				columns.append("'").append(headers[headerIndex]).append("'");
+				columns.append(PyUtils.pyQuote(headers[headerIndex]));
 			}
 			columns.append("]");
-		} catch (Exception ex) {
+		} catch (SemossPixelException | IllegalArgumentException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new IllegalArgumentException("Could not read the data of the seaborn plot", e);
 		}
+		// the query is an expression such as
 		// pd.DataFrame.from_dict(mv.loc[(mv['Genre'].isin(['Family-Animation']))
 		// ].iloc[0:][['MovieBudget', 'Genre', 'Nominated',
 		// 'RevenueDomestic']].to_dict('split'), orient='index')
 		// get the composed string and turn it into a data frame
 		String subDataTable = "pd.DataFrame(" + interp.composeQuery() + "['data'], " + columns + ")";
 
-		command = command.replaceAll("\\s", ""); // remove all spaces
 		String assigner = "plotterframe = " + subDataTable;
-		if (command.contains("data=" + thisFrame.getName() + "")) {
-			command = command.replace("data=" + thisFrame.getName() + "", "data=plotterframe");
-		}
+		// the frame can be named in the expression, with or without spaces around the =
+		command = command.replaceAll("\\bdata\\s*=\\s*" + Pattern.quote(thisFrame.getName()) + "\\b",
+				"data=plotterframe");
 
 		String ROOT = insight.getInsightFolder();
 		ROOT = ROOT.replace("\\", "/");
@@ -176,39 +174,25 @@ public class CollectSeabornReactor extends TaskBuilderReactor {
 		String importMatPlot = "import matplotlib.pyplot as plt";
 		String clearPlot = "plt.clf()";
 		String runPlot = command;
-		String seabornFile = Utility.getRandomString(6);
+		String plotFile = Utility.getRandomString(6) + "." + format;
 		String printFile = "print(saveFile)";
 		String workerRoot = SandboxPaths.toWorkerPath(insight.getUser(), ROOT, true);
-		String saveFileName = "saveFile = '" + workerRoot + "/" + seabornFile + "." + format + "'";
+		String saveFileName = "saveFile = '" + workerRoot + "/" + plotFile + "'";
 		String savePlot = "plt.savefig(saveFile)";
-		String removeFrame = "";
+		// a figure stays in the memory of the Python process until it is closed
+		String closePlots = "plt.close('all')";
+		String removeFrame = "del(plotterframe)";
 		String removeSeaborn = "del(sns)";
 		String removeMatPlot = "del(plt)";
 		String removeSaveFile = "del(saveFile)";
 
-		seabornFile = (String) pyt.runDirectPy(disableInlineDisplay, loadDT, adjustTypes, importSeaborn, importMatPlot,
-				clearPlot, assigner, saveFileName, runPlot, savePlot, removeFrame, removeSeaborn, removeMatPlot,
-				printFile, removeSaveFile);
+		pyt.runDirectPy(disableInlineDisplay, importSeaborn, importMatPlot, clearPlot, assigner, saveFileName, runPlot,
+				savePlot, closePlots, removeFrame, removeSeaborn, removeMatPlot, printFile, removeSaveFile);
 
-		String IF = insight.getInsightFolder();
-		seabornFile = Utility.normalizePath(seabornFile.replace("$IF", IF));
-		// a sandboxed worker leaves the plot in its own copy of the folder
-		SandboxPaths.pullFromWorker(insight.getUser(), seabornFile);
-
-		StringWriter sw = new StringWriter();
-		try {
-			// read the file and populate it
-			byte[] bytes = FileUtils.readFileToByteArray(new File(seabornFile));
-			String encodedString = Base64.getEncoder().encodeToString(bytes);
-			String mimeType = "image/png";
-			mimeType = Files.probeContentType(new File(seabornFile).toPath());
-			sw.write("<img src='data:" + mimeType + ";base64," + encodedString + "'>");
-		} catch (IOException e) {
-			classLogger.error("Failed to read and Base64-encode the generated Seaborn plot image file {}", seabornFile,
-					e);
+		String plotImage = takePlotImage(plotFile);
+		if (plotImage.isEmpty()) {
+			throw new IllegalArgumentException("Python did not save the seaborn plot. Check the plot expression");
 		}
-
-		new File(seabornFile).delete();
 
 		ConstantDataTask cdt = new ConstantDataTask();
 
@@ -225,7 +209,7 @@ public class CollectSeabornReactor extends TaskBuilderReactor {
 
 		outputMap.put("headers", new String[] {});
 		outputMap.put("rawHeaders", new String[] {});
-		outputMap.put("values", new String[] { sw.toString() });
+		outputMap.put("values", new String[] { plotImage });
 		outputMap.put("splot", command);
 		outputMap.put("format", format);
 

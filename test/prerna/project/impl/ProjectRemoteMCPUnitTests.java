@@ -103,7 +103,7 @@ class ProjectRemoteMCPUnitTests {
 	void anExportLeavesTheTokenOut(String token) throws IOException {
 		Path smss = folder.resolve("App__id.smss");
 		String original = "#Base Properties\nMCP_ENDPOINT\t" + ENDPOINT + "\nMCP_AUTH_TOKEN\t" + token
-				+ "\nPROJECT_ALIAS\tApp\n";
+				+ "\nOTHER_AUTH_TOKEN\t" + token + "\nPROJECT_ALIAS\tApp\n";
 		Files.writeString(smss, original);
 
 		ByteArrayOutputStream zip = new ByteArrayOutputStream();
@@ -118,6 +118,7 @@ class ProjectRemoteMCPUnitTests {
 			assertNull(zis.getNextEntry());
 		}
 		assertEquals("", exported.getProperty("MCP_AUTH_TOKEN"));
+		assertEquals("", exported.getProperty("OTHER_AUTH_TOKEN"));
 		assertEquals(ENDPOINT, exported.getProperty("MCP_ENDPOINT"));
 		assertEquals("App", exported.getProperty("PROJECT_ALIAS"));
 		assertEquals(original, Files.readString(smss));

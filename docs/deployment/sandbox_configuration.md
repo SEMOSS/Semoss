@@ -130,7 +130,7 @@ This is how it works today. Where the child inherits Tomcat's environment, any s
 | Launch path | Child environment |
 | --- | --- |
 | fakechroot python worker | Scrubbed: `env -i` with only `PATH` from `SANDBOX_PATH`, and the worker clears the rest |
-| fakechroot one-shot command | Scrubbed: only `HOME=/home/default` and `PATH` |
+| fakechroot one-shot command | Scrubbed: only `HOME=/home/default`, `PATH`, and the `GIT_*` variables with the user's name and email and the setting that lets git work in the linked folders |
 | namespace python worker | Scrubbed to the kept variables (`NAMESPACE_SCRUB_ENV`, default on), `PATH` from `SANDBOX_PATH` |
 | namespace node worker | Scrubbed to the kept variables (`NAMESPACE_SCRUB_ENV`, default on) |
 | nono python worker | Scrubbed to the kept variables (`NONO_SCRUB_ENV`, default on), `SANDBOX_PATH` prepended to `PATH`, `TMPDIR`/`HOME` pinned; project secrets arrive as 64-hex phantom tokens |

@@ -11,10 +11,10 @@ Unlimited.
 | --- | --- | --- |
 | Direct Limit | `usageLimit` on a person's grant on the model | the model's owners; admins in admin mode |
 | Team Limit | `usageLimit` on a team's grant on the model | the model's owners |
-| App Limit or Engine Limit | `usageLimit` on the permission the model gives an app or another engine (an `ENGINE` subject, with the type `PROJECT` for an app) | the model's owners; admins in admin mode |
+| App Limit or Engine Limit | `usageLimit` on the permission the model gives an app or another engine (a `GRANTEE` subject, with the type `PROJECT` for an app) | the model's owners; admins in admin mode |
 | Public Use Limit | a `PUBLIC` change on the model | the model's owners |
 | Model Total | a `MODEL` change on the model | the model's owners |
-| User's Total Model Limit | `SecurityAdminUtils.editUser` (`model_usage_limit`), `registerUser`, `addNativeUser` | admins |
+| User's General Limit | `SecurityAdminUtils.editUser` (`model_usage_limit`), `registerUser`, `addNativeUser` | admins |
 | Team Total | `SecurityModelUsageLimitUtils.setTeamTotal` | admins |
 | General Platform Limit | `SecurityModelUsageLimitUtils.setPlatformDefault` | admins |
 
@@ -46,7 +46,8 @@ validates every grant change on a model engine against its usage limit:
    [storage](limits_and_storage.md#validation-findproblem)).
 
 The grant and its limit are written in one transaction. After the commit,
-`markChanged()` moves the change version so the guard reads paths again.
+`AccessChangeVersion.markChanged()` moves the change version so the guard reads
+paths again.
 
 **What a change without `usageLimit` means** depends on the entry point:
 
@@ -110,7 +111,7 @@ engine method that raised it.
 | `getUsageLimitPath(adminUtils, user, ...)` | admins | anyone's path on any model, in full |
 
 For editors and owners, what the person may use elsewhere stays private: the User's
-Total Model Limit and General Platform Limit steps come with `rulesHidden` and no
+General Limit and General Platform Limit steps come with `rulesHidden` and no
 rules, and team steps have no `teamTotal`. The model being public is not enough to
 read someone's path.
 
@@ -140,8 +141,8 @@ every event the audit trail records), by
 | --- | --- |
 | `oldValue`, `newValue` | `{"usageLimit": ...}`: the limit before and after, null for no limit defined |
 | `details.limitType` | `DIRECT`, `TEAM`, `PUBLIC`, `MODEL_TOTAL`, `TEAM_TOTAL`, `ALL_MODELS` or `PLATFORM`, with `groupId` and `groupType` for a team's limit |
-| target | the model for a limit on a model; the user for a User's Total Model Limit; the team for a Team Total; `PLATFORM` for the General Platform Limit |
-| subject | the person, for a Direct Limit or a User's Total Model Limit |
+| target | the model for a limit on a model; the user for a User's General Limit; the team for a Team Total; `PLATFORM` for the General Platform Limit |
+| subject | the person, for a Direct Limit or a User's General Limit |
 
 - Limits on a model are recorded after their permission batch commits, one event
   per limit a change sets, changes or removes, even when an admin method records
@@ -149,7 +150,7 @@ every event the audit trail records), by
   with it (`details.removedWithGrant`).
 - The limits admins set across models are recorded after they are saved: the
   General Platform Limit (at high severity), a Team Total, and a person's User's
-  Total Model Limit, whether set when editing or registering the user.
+  General Limit, whether set when editing or registering the user.
 - A grant to a model that has ended is removed within about a minute, and its
   Direct Limit, Team Limit, App Limit or Engine Limit is recorded as removed with
   it, by SEMOSS

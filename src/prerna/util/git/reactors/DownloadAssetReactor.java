@@ -27,13 +27,7 @@
  *******************************************************************************/
 package prerna.util.git.reactors;
 
-import java.io.File;
-import java.io.IOException;
 import java.util.UUID;
-import java.util.zip.ZipOutputStream;
-
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 
 import prerna.om.InsightFile;
 import prerna.reactor.AbstractReactor;
@@ -42,12 +36,14 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
-import prerna.util.Utility;
-import prerna.util.ZipUtils;
+import prerna.util.FileSystemUtil;
 
+/**
+ * Makes a file or folder of a space ready to download and returns the key to
+ * download it with. The space is the current insight, the user's own assets or
+ * a project. A folder is downloaded as a zip file.
+ */
 public class DownloadAssetReactor extends AbstractReactor {
-
-	private static final Logger classLogger = LogManager.getLogger(DownloadAssetReactor.class);
 
 	public DownloadAssetReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FILE_PATH.getKey(), ReactorKeysEnum.SPACE.getKey() };
@@ -56,45 +52,13 @@ public class DownloadAssetReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
-		// get base asset folder
 		String filePath = this.keyValue.get(this.keysToGet[0]);
-		if (filePath != null && filePath.startsWith("/")) {
-			filePath = filePath.substring(1);
-		}
 		String space = this.keyValue.get(this.keysToGet[1]);
-		String assetFolder = AssetUtility.getRootFolderPath(this.insight, space, false).replace("\\", "/");
+		String rootFolder = AssetUtility.getRootFolderPath(this.insight, space, false);
 
-		File downloadF = null;
-		if (filePath != null) {
-			downloadF = new File(assetFolder + "/" + filePath);
-		} else {
-			downloadF = new File(assetFolder);
-		}
-
-		if (!downloadF.exists()) {
-			throw new IllegalArgumentException("Could not find file or directory with name " + filePath);
-		}
-
-		String downloadFileLocation = null;
-		if (downloadF.isDirectory()) {
-			// we need to make a zip
-			// and make sure its unique
-			// zip goes at same level as the directory
-			String zipFileLocation = Utility.getUniqueFilePath(downloadF.getParent(), downloadF.getName() + ".zip");
-			zipFolder(downloadF.getAbsolutePath(), zipFileLocation);
-			// the new download file location is now zipFileLocation
-			downloadFileLocation = zipFileLocation;
-
-			// TODO: add logic to add this to cloud
-			// TODO: add logic to add this to cloud
-			// TODO: add logic to add this to cloud
-			// TODO: add logic to add this to cloud
-			// TODO: add logic to add this to cloud
-			// TODO: add logic to add this to cloud
-
-		} else {
-			downloadFileLocation = downloadF.getAbsolutePath();
-		}
+		// a folder is zipped into the insight, since the user may only read the space
+		String downloadFileLocation = FileSystemUtil.prepareAssetForDownload(rootFolder, filePath,
+				this.insight.getInsightFolder());
 
 		// store the insight file
 		// in the insight so the FE can download it
@@ -108,33 +72,6 @@ public class DownloadAssetReactor extends AbstractReactor {
 		NounMetadata retNoun = new NounMetadata(downloadKey, PixelDataType.CONST_STRING,
 				PixelOperationType.FILE_DOWNLOAD);
 		return retNoun;
-	}
-
-	/**
-	 * Zip the directory
-	 * 
-	 * @param folder
-	 * @param downloadPath
-	 */
-	private void zipFolder(String folder, String downloadPath) {
-		ZipOutputStream zos = null;
-		try {
-			zos = ZipUtils.zipFolder(folder, downloadPath);
-		} catch (IOException e) {
-			classLogger.error("Error zipping folder <{}> with download path <{}>.", folder, downloadPath, e);
-			throw new IllegalArgumentException("Unable to zip and download directory");
-		} finally {
-			try {
-				if (zos != null) {
-					zos.flush();
-					zos.close();
-				}
-			} catch (IOException e) {
-				classLogger.error("Failed to flush or close zip output stream for download path <{}>.", downloadPath,
-						e);
-				throw new IllegalArgumentException("Could not flush or close Zip Output Stream.");
-			}
-		}
 	}
 
 }

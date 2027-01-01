@@ -44,7 +44,6 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.ConnectionUtils;
-import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.sql.RdbmsTypeEnum;
 
@@ -158,11 +157,11 @@ public class SnowflakeCopyIntoReactor extends AbstractReactor {
 
 		IDatabaseEngine snowflake = Utility.getDatabase(databaseId);
 		if (!(snowflake instanceof IRDBMSEngine)) {
-			throw new IllegalArgumentException("Database is not a snowlfake db");
+			throw new IllegalArgumentException("Database is not a Snowflake database");
 		}
 		IRDBMSEngine snowflakeRdbms = (IRDBMSEngine) snowflake;
 		if (snowflakeRdbms.getDbType() != RdbmsTypeEnum.SNOWFLAKE) {
-			throw new IllegalArgumentException("Database is not a snowlfake db");
+			throw new IllegalArgumentException("Database is not a Snowflake database");
 		}
 
 		Statement stmt = null;
@@ -172,7 +171,7 @@ public class SnowflakeCopyIntoReactor extends AbstractReactor {
 			int updatedRows = stmt.getUpdateCount();
 			return new NounMetadata("Updated rows = " + updatedRows, PixelDataType.CONST_STRING);
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Could not run the Snowflake COPY INTO on database {}", databaseId, e);
 			throw new IllegalArgumentException("A SQL exception was thrown. Detailed error = " + e.getMessage());
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(snowflakeRdbms, stmt);

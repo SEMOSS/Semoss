@@ -53,10 +53,13 @@ import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
-import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
-public class SecurityShareSessionUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+/**
+ * The tokens that share a session or a sign in with another window: making,
+ * checking and using them once.
+ */
+class SecurityShareSessionUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 	// table and column values (taken from SecurityShareSessionUtils)
 	private static final String SESSION_SHARE_TABLE_NAME = "SESSION_SHARE";
 	private static final String SHARE_VAL = "SHARE_VAL";
@@ -76,22 +79,17 @@ public class SecurityShareSessionUtilsUnitTests extends AbstractSecurityUtilsUni
 	private static String routeId = "routeId";
 
 	@BeforeEach
-	void setUp() throws Exception {
+	void signInTheUser() {
 		user = new User();
 		user.setPrimaryLogin(AuthProvider.GOOGLE);
 		AccessToken accessToken = new AccessToken();
 		accessToken.setProvider(AuthProvider.GOOGLE);
 		accessToken.setId(id);
 		user.setGlobalAccessToken(accessToken);
-
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		// clear the session share table before each test
-		securityDb.removeData("DELETE FROM " + SESSION_SHARE_TABLE_NAME);
-
 	}
 
 	@Test
-	void testCreateTokenForInvalidUser() {
+	void createToken_refusesAUserWhoIsNotLoggedIn() {
 		Exception e = assertThrows(IllegalArgumentException.class,
 				() -> SecurityShareSessionUtils.createToken(null, null, null, false, false));
 		assertEquals("Cannot share a session for a user who is not logged in", e.getMessage());
@@ -102,7 +100,7 @@ public class SecurityShareSessionUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testCreateShareToken() throws Exception {
+	void createShareToken_savesATokenThatSharesTheSession() throws Exception {
 		String token = SecurityShareSessionUtils.createShareToken(user, sessionId, routeId);
 		// validate entry in table
 		try (IRawSelectWrapper wrapper = getSessionSharedTableWrapper(null)) {
@@ -124,7 +122,7 @@ public class SecurityShareSessionUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testCreateAuthToken() throws Exception {
+	void createAuthToken_savesATokenThatSharesTheSignInAndNoSession() throws Exception {
 		String token = SecurityShareSessionUtils.createAuthToken(user, routeId);
 		// validate entry in table
 		try (IRawSelectWrapper wrapper = getSessionSharedTableWrapper(null)) {
@@ -146,7 +144,7 @@ public class SecurityShareSessionUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testGetAndValidateShareSessionDetails() throws SQLException {
+	void validateShareSessionDetails_acceptsANewToken() throws SQLException {
 		// create the token entry
 		String token = SecurityShareSessionUtils.createShareToken(user, sessionId, routeId);
 
@@ -167,7 +165,7 @@ public class SecurityShareSessionUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testGetAndValidateShareSessionDetailsFail() throws SQLException {
+	void validateShareSessionDetails_refusesATokenAlreadyUsed() throws SQLException {
 		// create the token entry
 		String token = SecurityShareSessionUtils.createShareToken(user, sessionId, routeId);
 
@@ -191,7 +189,7 @@ public class SecurityShareSessionUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testLogSessionUsed() throws Exception {
+	void logSessionUsed_marksTheTokenAsUsed() throws Exception {
 		// create the token entry
 		String token = SecurityShareSessionUtils.createShareToken(user, sessionId, routeId);
 		// verify session is not logged as "used"
@@ -221,7 +219,7 @@ public class SecurityShareSessionUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testGenerateAccessTokenForShareAuth() throws Exception {
+	void generateAccessTokenForShareAuth_hasTheDetailsOfTheUsersAccount() throws Exception {
 		// add user to security DB
 		String email = "test123@test.com";
 		String type = AuthProvider.GOOGLE.getLabel();
@@ -253,7 +251,7 @@ public class SecurityShareSessionUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testGenerateAccessTokenForShareAuthPreservesApiUserWithoutEmail() throws Exception {
+	void generateAccessTokenForShareAuth_restoresAnApiUserWithNoEmail() throws Exception {
 		String name = "Share Auth API User";
 		String clientId = SecurityAPIUserUtils.createAPIUser(null, name).get("clientId");
 		AccessToken originalToken = new AccessToken();
@@ -280,7 +278,7 @@ public class SecurityShareSessionUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testGenerateAccessTokenForShareAuthRejectsMissingIdentity() throws Exception {
+	void generateAccessTokenForShareAuth_refusesATokenWithNoUserIdOrLoginType() throws Exception {
 		String shareToken = SecurityShareSessionUtils.createAuthToken(user, routeId);
 		Object[] shareDetails = SecurityShareSessionUtils.getShareSessionDetails(shareToken);
 		for (String missingValue : new String[] { null, "", " " }) {
@@ -297,7 +295,7 @@ public class SecurityShareSessionUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testGenerateAccessTokenForShareAuthRejectsMissingAccount() throws Exception {
+	void generateAccessTokenForShareAuth_refusesAUserIdWithNoAccount() throws Exception {
 		String shareToken = SecurityShareSessionUtils.createAuthToken(user, routeId);
 		Object[] shareDetails = SecurityShareSessionUtils.getShareSessionDetails(shareToken);
 		shareDetails[8] = "missing-share-auth-account";
@@ -306,7 +304,7 @@ public class SecurityShareSessionUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testGenerateAccessTokenForShareAuthRejectsLookupFailure() throws Exception {
+	void generateAccessTokenForShareAuth_refusesWhenTheAccountLookupFails() throws Exception {
 		String shareToken = SecurityShareSessionUtils.createAuthToken(user, routeId);
 		Object[] shareDetails = SecurityShareSessionUtils.getShareSessionDetails(shareToken);
 		WrapperManager wrapperManager = mock(WrapperManager.class);
@@ -320,7 +318,7 @@ public class SecurityShareSessionUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testGenerateAccessTokenForShareAuthRejectsMismatchedLoginType() throws Exception {
+	void generateAccessTokenForShareAuth_refusesAnAccountOfAnotherLoginType() throws Exception {
 		String clientId = SecurityAPIUserUtils.createAPIUser(null, "Share Auth Type Check").get("clientId");
 		String shareToken = SecurityShareSessionUtils.createAuthToken(user, routeId);
 		Object[] shareDetails = SecurityShareSessionUtils.getShareSessionDetails(shareToken);
@@ -331,7 +329,7 @@ public class SecurityShareSessionUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testGenerateAccessTokenForShareAuthRejectsSessionToken() throws Exception {
+	void generateAccessTokenForShareAuth_refusesATokenThatSharesASession() throws Exception {
 		String shareToken = SecurityShareSessionUtils.createShareToken(user, sessionId, routeId);
 		Object[] shareDetails = SecurityShareSessionUtils.getShareSessionDetails(shareToken);
 		assertThrows(IllegalAccessException.class,
@@ -339,7 +337,7 @@ public class SecurityShareSessionUtilsUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void testGenerateAccessTokenForShareAuthRejectsUsedToken() throws Exception {
+	void generateAccessTokenForShareAuth_refusesATokenAlreadyUsed() throws Exception {
 		String shareToken = SecurityShareSessionUtils.createAuthToken(user, routeId);
 		Object[] shareDetails = SecurityShareSessionUtils.getShareSessionDetails(shareToken);
 		shareDetails[5] = true;
@@ -350,7 +348,6 @@ public class SecurityShareSessionUtilsUnitTests extends AbstractSecurityUtilsUni
 	// used to get a wrapper on the table to validate tests
 	// this wrapper needs to be closed after use
 	private IRawSelectWrapper getSessionSharedTableWrapper(String shareToken) throws Exception {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector(SESSION_SHARE_TABLE_NAME + "__" + SHARE_VAL));
 		qs.addSelector(new QueryColumnSelector(SESSION_SHARE_TABLE_NAME + "__" + SESSION_VAL));

@@ -70,12 +70,13 @@ import prerna.util.layout.PackedGraphLayout.Position;
  *
  * <p>
  * The security database is read in a fixed number of queries, whatever the size
- * of the graph: every engine and every project ({@link CatalogDependencyReader}),
- * and the descriptions of the catalog items shown. The links come from the ones
- * {@code CatalogDependencyLinks} keeps, and the permission a link's dependency
- * gives the catalog item that has it from the permissions the engine access
- * check keeps, so neither adds a query. A layout is kept for the nodes and links
- * it placed ({@link #LAYOUTS}), so the same graph is laid out once.
+ * of the graph: every engine and every project
+ * ({@link CatalogDependencyReader}), and the descriptions of the catalog items
+ * shown. The links come from the ones {@code CatalogDependencyLinks} keeps, and
+ * the permission a link's dependency gives the catalog item that has it from
+ * the permissions the engine access check keeps, so neither adds a query. A
+ * layout is kept for the nodes and links it placed ({@link #LAYOUTS}), so the
+ * same graph is laid out once.
  * </p>
  */
 public final class AdminCatalogDependencyGraph {
@@ -247,7 +248,7 @@ public final class AdminCatalogDependencyGraph {
 			edge.put("inCycle", layout.inCycleEdges().contains(shownEdge.id()));
 			// The level the dependency gives the catalog item that has it, from the
 			// permissions the engine access check keeps
-			AccessPermissionEnum delegatedPermission = SecurityCatalogDependencyUtils.getDelegatedPermission(
+			AccessPermissionEnum delegatedPermission = SecurityCatalogDependencyUtils.getDelegatedPermissionForLink(
 					link.catalogId(), link.catalogType(), link.dependencyId(), link.dependencyType(), link.role());
 			edge.put("delegatedPermission", delegatedPermission == null ? null : delegatedPermission.getId());
 			edges.add(edge);

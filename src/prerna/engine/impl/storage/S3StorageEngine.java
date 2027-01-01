@@ -28,6 +28,7 @@
 package prerna.engine.impl.storage;
 
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -81,7 +82,6 @@ import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
 import software.amazon.awssdk.services.s3.model.ListObjectVersionsRequest;
-import software.amazon.awssdk.services.s3.model.ListObjectVersionsResponse;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
 import software.amazon.awssdk.services.s3.model.ObjectVersion;
@@ -93,6 +93,12 @@ import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
 import software.amazon.awssdk.services.s3.model.UploadPartRequest;
 import software.amazon.awssdk.services.s3.paginators.ListObjectsV2Iterable;
 
+/**
+ * Storage engine for one bucket of Amazon S3 or of a service with the same API,
+ * such as MinIO, which is reached through the endpoint setting. It signs in
+ * with an access key, or else with the default credential chain of the server.
+ * Storage paths are relative to the bucket.
+ */
 public class S3StorageEngine extends AbstractStorageEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(S3StorageEngine.class);
@@ -114,6 +120,10 @@ public class S3StorageEngine extends AbstractStorageEngine {
 	private static final int MULTIPART_UPLOAD_CONCURRENCY = 4;
 	// S3 will not accept more than this many parts for one object
 	private static final int MULTIPART_MAX_PARTS = 10000;
+
+	// followed by the path the caller gave
+	private static final String NO_OBJECT_FOR_VERSION = "A version id only applies to a single object that is in "
+			+ "storage, and there is none at: ";
 
 	private transient String accessKey;
 	private transient String secretKey;
@@ -171,14 +181,10 @@ public class S3StorageEngine extends AbstractStorageEngine {
 	}
 
 	/**
-	 * Carries the MINIO_ property names forward onto the ones this engine reads.
+	 * Carries the MINIO_ property names over onto the ones this engine reads.
 	 *
-	 * The MINIO storage type was backed by an implementation that read its own
-	 * property names, so smss files already out there use those. Anything
-	 * explicitly set under the current key wins; these are only a fallback.
-	 *
-	 * The S3 storage type needs no such fallback, since the keys here are the same
-	 * ones its previous implementation read.
+	 * An smss of the MINIO storage type can use its own MINIO_ property names.
+	 * Anything set under the S3_ key wins; the MINIO_ one is only a fallback.
 	 *
 	 * @param smssProp the properties being opened, updated in place
 	 */
@@ -190,6 +196,13 @@ public class S3StorageEngine extends AbstractStorageEngine {
 		migrateLegacyProperty(smssProp, S3_ENDPOINT_KEY, RCloneMinioStorageEngine.MINIO_ENDPOINT_KEY);
 	}
 
+	/**
+	 * Builds the S3 client for the region, with the access key when the smss has
+	 * one and with the default credential chain when it does not. An endpoint in
+	 * the smss takes the place of the address of Amazon S3.
+	 *
+	 * @throws RuntimeException when the endpoint is not a valid URI
+	 */
 	public void createServiceClient() {
 		software.amazon.awssdk.services.s3.S3ClientBuilder builder = S3Client.builder();
 		builder.region(Region.of(this.region));
@@ -327,6 +340,7 @@ public class S3StorageEngine extends AbstractStorageEngine {
 
 		} catch (S3Exception e) {
 			classLogger.error("Failed to list S3 storage details for bucket='{}' path='{}'.", this.bucket, path, e);
+			throw new IOException("Could not list the storage path /" + path, e);
 		}
 
 		return objectDetails;
@@ -338,8 +352,7 @@ public class S3StorageEngine extends AbstractStorageEngine {
 		String key = normalizeStoragePrefixPath(storagePath);
 
 		ListObjectVersionsRequest request = ListObjectVersionsRequest.builder().bucket(this.bucket).prefix(key).build();
-		ListObjectVersionsResponse response = this.client.listObjectVersions(request);
-		for (ObjectVersion version : response.versions()) {
+		for (ObjectVersion version : this.client.listObjectVersionsPaginator(request).versions()) {
 			// Only include exact key matches (not prefix matches)
 			if (!version.key().equals(key)) {
 				continue;
@@ -369,19 +382,20 @@ public class S3StorageEngine extends AbstractStorageEngine {
 			if (!Files.exists(localFilePath)) {
 				throw new Exception("Invalid path:" + localPath);
 			}
-			Path localBasePath = Files.isDirectory(localFilePath) ? localFilePath : localFilePath.getParent();
+			boolean isFolder = Files.isDirectory(localFilePath);
+			Path localBasePath = isFolder ? localFilePath : localFilePath.getParent();
 
-			// Delete extra directory from AWS s3 storage
-			syncStorageDeletion(storagePath, localBasePath);
+			// only a folder says which objects are extra, one file says nothing about the
+			// other objects in the directory
+			if (isFolder) {
+				syncStorageDeletion(storagePath, localBasePath);
+			}
 
 			// one listing up front instead of a HEAD per file. A listing page carries the
 			// size and last modified of up to 1000 keys, which is all the comparison needs
 			Map<String, StoredObjectStat> alreadyStored = listStoredObjects(storagePath);
 
-			List<Path> localFiles;
-			try (Stream<Path> stream = Files.walk(localFilePath)) {
-				localFiles = stream.filter(Files::isRegularFile).toList();
-			}
+			List<Path> localFiles = listFilesToUpload(localFilePath);
 
 			List<Callable<TransferOutcome>> transfers = new ArrayList<>(localFiles.size());
 			for (Path file : localFiles) {
@@ -513,6 +527,15 @@ public class S3StorageEngine extends AbstractStorageEngine {
 				continue;
 			}
 
+			try {
+				// an object key can hold any characters, so check that its file is in the
+				// local folder before anything is created for it
+				Utility.resolveWithin(localDirectory, relativePath);
+			} catch (IllegalArgumentException e) {
+				classLogger.error("Failed to sync file: {}", Utility.cleanLogString(key), e);
+				transfers.add(() -> new TransferOutcome(relativePath, e));
+				continue;
+			}
 			Path localFilePath = localDirectory.resolve(relativePath.replace("/", File.separator));
 			cloudFiles.add(localFilePath.toString());
 			Files.createDirectories(localFilePath.getParent());
@@ -535,7 +558,7 @@ public class S3StorageEngine extends AbstractStorageEngine {
 				try {
 					retryOperation(() -> {
 						try {
-							downloadFile(this.bucket, key, localFilePath, null);
+							downloadFile(key, localFilePath, null);
 						} catch (IOException e) {
 							classLogger.error("Failed to write file: {}", localFilePath, e);
 							throw new RuntimeException("Error writing file: " + localFilePath, e);
@@ -582,7 +605,8 @@ public class S3StorageEngine extends AbstractStorageEngine {
 		}
 
 		if (!failedFiles.isEmpty()) {
-			classLogger.error("Some files failed to sync. Rolling back...");
+			classLogger.error("Some files of {} failed to sync. Rolling back the downloads of {}",
+					Utility.cleanLogString(storagePath), failedFiles);
 			rollbackDownloads(failedFiles, localDirectory);
 		}
 
@@ -594,33 +618,25 @@ public class S3StorageEngine extends AbstractStorageEngine {
 	@Override
 	public String copyToStorage(String localFilePath, String storageFolderPath, Map<String, Object> metadata)
 			throws Exception {
-		List<Path> paths = parseLocalPaths(localFilePath);
+		Path path = getLocalPath(localFilePath);
+		if (!Files.exists(path)) {
+			classLogger.error("File not found: {}", path);
+			throw new FileNotFoundException("File not found: " + path.getFileName());
+		}
 		List<String> uploadedFiles = new ArrayList<>();
 		List<String> failedFiles = new ArrayList<>();
+		Exception firstFailure = null;
 		AtomicReference<String> lastVersionId = new AtomicReference<>(null);
-		boolean found = false;
 
 		// gather every file first so they can all go out together rather than one
 		// directory at a time
 		Map<Path, String> filesToUpload = new LinkedHashMap<>();
-		for (Path path : paths) {
-			if (!Files.exists(path)) {
-				classLogger.error("File not found: {}", path);
-				failedFiles.add(path.toString());
-				continue;
+		if (Files.isDirectory(path)) {
+			for (Path file : listFilesToUpload(path)) {
+				filesToUpload.put(file, buildFileKey(storageFolderPath, file, path));
 			}
-
-			if (Files.isDirectory(path)) {
-				try (Stream<Path> stream = Files.walk(path)) {
-					for (Path file : stream.filter(Files::isRegularFile).toList()) {
-						filesToUpload.put(file, buildFileKey(storageFolderPath, file, path));
-					}
-				}
-				found = true;
-			} else {
-				filesToUpload.put(path, buildFileKey(storageFolderPath, path, path.getParent()));
-				found = true;
-			}
+		} else {
+			filesToUpload.put(path, buildFileKey(storageFolderPath, path, path.getParent()));
 		}
 
 		List<Callable<TransferOutcome>> transfers = new ArrayList<>(filesToUpload.size());
@@ -633,7 +649,7 @@ public class S3StorageEngine extends AbstractStorageEngine {
 					if (versionId != null) {
 						lastVersionId.set(versionId);
 					}
-					// the object key, not the local path - rollbackUploads deletes by key
+					// the object key, so the error can name the file without a path of the server
 					return new TransferOutcome(fileKey, null);
 				} catch (Exception e) {
 					classLogger.error("Failed to upload file: {}", file, e);
@@ -647,12 +663,16 @@ public class S3StorageEngine extends AbstractStorageEngine {
 				uploadedFiles.add(outcome.fileKey());
 			} else {
 				failedFiles.add(outcome.fileKey());
+				if (firstFailure == null) {
+					firstFailure = outcome.failure();
+				}
 			}
 		}
 		if (!failedFiles.isEmpty()) {
-			// rolled back once at the end rather than inside the loop, which used to
-			// re-delete the whole failed list on every failure
-			rollbackUploads(this.client, failedFiles);
+			// an upload that fails stores nothing, so an object that was there before
+			// keeps its content and there is nothing to clean up
+			throw new IOException("Could not upload " + failedFiles.size() + " of " + filesToUpload.size()
+					+ " files to " + storageFolderPath + ": " + String.join(", ", failedFiles), firstFailure);
 		}
 		// Delete empty blobs from S3
 		deleteEmptyBlobsFromS3(storageFolderPath);
@@ -661,8 +681,7 @@ public class S3StorageEngine extends AbstractStorageEngine {
 		} else {
 			classLogger.debug("Successfully uploaded files: {}", uploadedFiles);
 		}
-		classLogger.debug(found ? "Copy completed successfully for: {}" : "No files found to copy for: {}",
-				storageFolderPath);
+		classLogger.debug("Copy completed successfully for: {}", storageFolderPath);
 		return lastVersionId.get();
 	}
 
@@ -685,15 +704,23 @@ public class S3StorageEngine extends AbstractStorageEngine {
 	 * @param storageFilePath the storage files or folders, comma separated
 	 * @param localFolderPath the local folder their files are copied into
 	 * @param versionId       the version of the file to fetch, or null for the
-	 *                        current one
+	 *                        current one. With a version the path has to name one
+	 *                        object
 	 * @return what happened to each file that had to be downloaded
-	 * @throws Exception if storage cannot be listed or the local folder cannot be
-	 *                   written
+	 * @throws IllegalArgumentException if a version is given and the path does not
+	 *                                  name one object in storage
+	 * @throws Exception                if storage cannot be listed or the local
+	 *                                  folder cannot be written
 	 */
 	private List<TransferOutcome> copyToLocalWithOutcomes(String storageFilePath, String localFolderPath,
 			String versionId) throws Exception {
 		List<String> paths = parseStorageObjectPaths(storageFilePath);
 		Path localDirectory = Paths.get(localFolderPath);
+
+		boolean hasVersionId = versionId != null && !versionId.trim().isEmpty();
+		if (hasVersionId && paths.size() != 1) {
+			throw new IllegalArgumentException(NO_OBJECT_FOR_VERSION + storageFilePath);
+		}
 
 		// Ensure local directory exists
 		Files.createDirectories(localDirectory);
@@ -719,17 +746,27 @@ public class S3StorageEngine extends AbstractStorageEngine {
 				}
 
 				String relativePath = resolveRelativeStoragePath(key, requestedPath);
-				if (relativePath == null) {
+				// a version belongs to the one object the path names, not to its siblings or
+				// to what is below it
+				if (relativePath == null || (hasVersionId && !key.equals(requestedPath))) {
 					continue;
 				}
 
+				try {
+					// an object key can hold any characters, so check that its file is in the
+					// local folder before anything is created for it
+					Utility.resolveWithin(localDirectory, relativePath);
+				} catch (IllegalArgumentException e) {
+					classLogger.error("Failed to download: {}", Utility.cleanLogString(key), e);
+					transfers.add(() -> new TransferOutcome(relativePath, e));
+					continue;
+				}
 				Path localFilePath = localDirectory.resolve(relativePath.replace("/", File.separator));
 				found = true;
 
 				// a named version is always fetched, since the local timestamp says
 				// nothing about which version is sitting there
-				boolean useVersion = versionId != null && !versionId.trim().isEmpty();
-				if (!useVersion && !needsDownload(localFilePath,
+				if (!hasVersionId && !needsDownload(localFilePath,
 						s3Object.lastModified() == null ? null : s3Object.lastModified().toEpochMilli())) {
 					classLogger.debug("Skipping file (No changes detected): {}", key);
 					continue;
@@ -743,11 +780,10 @@ public class S3StorageEngine extends AbstractStorageEngine {
 					try {
 						retryOperation(() -> {
 							try {
-								downloadFile(this.bucket, key, localFilePath, versionId);
+								downloadFile(key, localFilePath, versionId);
 							} catch (Exception e) {
 								// rethrow so retryOperation can retry and the outcome
-								// reports the failure, instead of logging and calling it
-								// a success
+								// reports the failure
 								throw new RuntimeException("Failed to download: " + key, e);
 							}
 						}, "Downloading file: " + key);
@@ -760,6 +796,9 @@ public class S3StorageEngine extends AbstractStorageEngine {
 					}
 				});
 			}
+		}
+		if (hasVersionId && transfers.isEmpty()) {
+			throw new IllegalArgumentException(NO_OBJECT_FOR_VERSION + storageFilePath);
 		}
 
 		List<TransferOutcome> outcomes = runTransfersInParallel(transfers);
@@ -778,7 +817,8 @@ public class S3StorageEngine extends AbstractStorageEngine {
 		}
 
 		if (!failedFiles.isEmpty()) {
-			classLogger.error("Some files failed to download. Retrying...");
+			classLogger.error("Some files of {} failed to download. Rolling back the downloads of {}",
+					Utility.cleanLogString(storageFilePath), failedFiles);
 			rollbackDownloads(failedFiles, localDirectory);
 		}
 
@@ -823,13 +863,15 @@ public class S3StorageEngine extends AbstractStorageEngine {
 			classLogger.debug("Successfully deleted files: {}", deletedFiles);
 		}
 
-		if (!failedFiles.isEmpty()) {
-			classLogger.error("Some files failed to delete. Retrying...");
-			retryDelete(failedFiles);
-		}
-
+		// this comes before the retry, which throws when a file still cannot be deleted
 		if (leaveFolderStructure && !deletedFiles.isEmpty()) {
 			preserveFolderStructure(deletedFiles);
+		}
+
+		if (!failedFiles.isEmpty()) {
+			classLogger.error("Some files of {} failed to delete. Retrying {}", Utility.cleanLogString(storagePath),
+					failedFiles);
+			retryDelete(failedFiles);
 		}
 	}
 
@@ -877,7 +919,8 @@ public class S3StorageEngine extends AbstractStorageEngine {
 		}
 
 		if (!failedFiles.isEmpty()) {
-			classLogger.error("Some files failed to delete. Retrying...");
+			classLogger.error("Some files of {} failed to delete. Retrying {}",
+					Utility.cleanLogString(storageFolderPath), failedFiles);
 			retryDelete(failedFiles);
 		}
 
@@ -890,6 +933,16 @@ public class S3StorageEngine extends AbstractStorageEngine {
 		return failure instanceof S3Exception e && e.statusCode() == HttpURLConnection.HTTP_NOT_FOUND;
 	}
 
+	/**
+	 * Runs an operation up to three times, and waits twice as long after each
+	 * failure.
+	 *
+	 * @param operation         the operation to run
+	 * @param actionDescription what the operation does, for the log and the error
+	 * @throws RuntimeException when the last attempt fails, with that failure as
+	 *                          its cause, or when the thread is interrupted while
+	 *                          it waits
+	 */
 	private void retryOperation(Runnable operation, String actionDescription) {
 		int maxRetries = 3;
 
@@ -916,6 +969,13 @@ public class S3StorageEngine extends AbstractStorageEngine {
 		}
 	}
 
+	/**
+	 * Deletes the objects under a folder that have no file at the same relative
+	 * path in the local folder. An error from S3 is logged and ends the cleanup.
+	 *
+	 * @param storagePath   the folder in the bucket, empty for the whole bucket
+	 * @param localBasePath the local folder the objects are compared with
+	 */
 	private void syncStorageDeletion(String storagePath, Path localBasePath) {
 		try {
 			// normalize the same way uploadFile does, otherwise we list a prefix that
@@ -950,8 +1010,17 @@ public class S3StorageEngine extends AbstractStorageEngine {
 		}
 	}
 
-	private void downloadFile(String bucketName, String key, Path destinationPath, String versionId)
-			throws IOException {
+	/**
+	 * Downloads an object over the local file, makes the folders above it when they
+	 * are missing, and gives the file the object's last modified time.
+	 *
+	 * @param key             the object key to fetch
+	 * @param destinationPath where to write it
+	 * @param versionId       the version to fetch, or null or blank for the current
+	 *                        one
+	 * @throws IOException when the local file cannot be written
+	 */
+	private void downloadFile(String key, Path destinationPath, String versionId) throws IOException {
 		GetObjectRequest.Builder getRequestBuilder = GetObjectRequest.builder().bucket(this.bucket).key(key);
 		if (versionId != null && !(versionId = versionId.trim()).isEmpty()) {
 			getRequestBuilder.versionId(versionId);
@@ -974,6 +1043,13 @@ public class S3StorageEngine extends AbstractStorageEngine {
 		classLogger.debug("File downloaded from S3: {} -> {}", key, destinationPath);
 	}
 
+	/**
+	 * Deletes one object, with retries. An object that does not exist counts as
+	 * deleted, and a failure is logged rather than thrown.
+	 *
+	 * @param objectKey the key of the object
+	 * @return false when every attempt failed
+	 */
 	private boolean deleteObject(String objectKey) {
 		try {
 			retryOperation(() -> {
@@ -987,6 +1063,13 @@ public class S3StorageEngine extends AbstractStorageEngine {
 		}
 	}
 
+	/**
+	 * Uploads an empty placeholder for the folder of each deleted file, so the
+	 * folders still show when the bucket is browsed. Files at the root of the
+	 * bucket have no folder and are left out.
+	 *
+	 * @param deletedFiles the keys of the deleted objects
+	 */
 	private void preserveFolderStructure(List<String> deletedFiles) {
 		Set<String> folderPaths = deletedFiles.stream()
 				.map(file -> file.contains("/") ? file.substring(0, file.lastIndexOf("/") + 1) : "")
@@ -1000,18 +1083,32 @@ public class S3StorageEngine extends AbstractStorageEngine {
 		}
 	}
 
+	/**
+	 * Deletes the local files of downloads that failed, when they exist. A file
+	 * that cannot be deleted, or is not inside the local folder, is logged and
+	 * skipped.
+	 *
+	 * @param failedKeys    the files, relative to the local folder
+	 * @param baseDirectory the folder that was downloaded to
+	 */
 	private void rollbackDownloads(List<String> failedKeys, Path baseDirectory) {
 		for (String key : failedKeys) {
 			try {
-				Path filePath = baseDirectory.resolve(key.replace("/", File.separator));
+				Path filePath = Utility.resolveWithin(baseDirectory, key);
 				Files.deleteIfExists(filePath);
 				classLogger.info("Rolled back file: {}", filePath);
-			} catch (IOException e) {
-				classLogger.error("Failed to rollback file: {}", key, e);
+			} catch (IllegalArgumentException | IOException e) {
+				classLogger.error("Failed to rollback file: {}", Utility.cleanLogString(key), e);
 			}
 		}
 	}
 
+	/**
+	 * Cleans up the empty placeholders under a folder.
+	 *
+	 * @param storagePrefix the folder to bound the cleanup to, empty for the whole
+	 *                      bucket
+	 */
 	private void deleteEmptyBlobsFromS3(String storagePrefix) {
 		// normalize and bound to this folder, the same as syncStorageDeletion. A bare
 		// prefix of "dir" would also match "dirty/..." and delete zero byte objects
@@ -1028,21 +1125,6 @@ public class S3StorageEngine extends AbstractStorageEngine {
 						.key(s3Object.key()).build();
 				this.client.deleteObject(deleteRequest);
 				classLogger.debug("Deleted folder placeholder from S3: {}", s3Object.key());
-			}
-		}
-	}
-
-	private void rollbackUploads(S3Client client, List<String> failedFiles) {
-		for (String fileKey : failedFiles) {
-			try {
-				retryOperation(() -> {
-					DeleteObjectRequest deleteRequest = DeleteObjectRequest.builder().bucket(this.bucket).key(fileKey)
-							.build();
-					this.client.deleteObject(deleteRequest);
-					classLogger.info("Rolled back failed upload: {}", fileKey);
-				}, "Rolling back failed upload: " + fileKey);
-			} catch (Exception e) {
-				classLogger.error("Rollback failed for: {}", fileKey, e);
 			}
 		}
 	}
@@ -1072,13 +1154,15 @@ public class S3StorageEngine extends AbstractStorageEngine {
 	 *
 	 * @param fileKey  the object key to write, from buildFileKey
 	 * @param filePath the local file to upload
-	 * @param metadata user metadata to attach, may be null. Values are converted
-	 *                 with toString since S3 metadata is string only
+	 * @param metadata user metadata to attach, may be null. S3 metadata is string
+	 *                 only, so any other value is written as JSON, and null values
+	 *                 are left out
 	 * @return the S3 version id of the object just written, or null when the bucket
 	 *         is not versioned. A null here never means failure: a failed upload
 	 *         throws instead
 	 * @throws Exception if the upload still fails after retryOperation exhausts its
-	 *                   attempts
+	 *                   attempts, or if a part fails of a file large enough to go
+	 *                   out in parts
 	 */
 	private String uploadFile(String fileKey, Path filePath, Map<String, Object> metadata) throws Exception {
 		AtomicReference<String> versionIdRef = new AtomicReference<>(null);
@@ -1223,6 +1307,14 @@ public class S3StorageEngine extends AbstractStorageEngine {
 		private final FileChannel channel;
 		private long remaining;
 
+		/**
+		 * Opens the file at the start of the slice.
+		 *
+		 * @param file   the file to read
+		 * @param offset where the slice starts, in bytes
+		 * @param length how many bytes the slice holds
+		 * @throws IOException when the file cannot be opened
+		 */
 		private FileSliceStream(Path file, long offset, long length) throws IOException {
 			this.channel = FileChannel.open(file, StandardOpenOption.READ);
 			this.channel.position(offset);
@@ -1254,7 +1346,14 @@ public class S3StorageEngine extends AbstractStorageEngine {
 		}
 	}
 
-	private void retryDelete(List<String> failedFiles) {
+	/**
+	 * Tries again to delete objects that could not be deleted.
+	 *
+	 * @param failedFiles the keys of the objects
+	 * @throws IOException when objects are left that cannot be deleted. The message
+	 *                     names them
+	 */
+	private void retryDelete(List<String> failedFiles) throws IOException {
 		List<String> remainingFailedFiles = new ArrayList<>();
 
 		for (String objectKey : failedFiles) {
@@ -1266,10 +1365,10 @@ public class S3StorageEngine extends AbstractStorageEngine {
 		}
 
 		if (!remainingFailedFiles.isEmpty()) {
-			classLogger.error("Some files still failed to delete after retries: {}", remainingFailedFiles);
-		} else {
-			classLogger.info("All previously failed files were successfully deleted after retry.");
+			throw new IOException("Could not delete " + remainingFailedFiles.size() + " files from storage: "
+					+ String.join(", ", remainingFailedFiles));
 		}
+		classLogger.info("All previously failed files were successfully deleted after retry.");
 	}
 
 	@Override

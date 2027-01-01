@@ -1,0 +1,279 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["config:recommended"],
+  enabledManagers: ["maven", "dockerfile", "npm", "github-actions", "custom.regex"],
+
+  // One batch a week, at most 100 open PRs. An hourly limit of 0 lets the whole batch open together.
+  timezone: "America/New_York",
+  schedule: ["before 8am on monday"],
+  prConcurrentLimit: 100,
+  prHourlyLimit: 0,
+
+  // Wait a week after a release, so a bad or hijacked version is usually pulled before it is proposed.
+  // Security fixes skip this wait and the schedule.
+  minimumReleaseAge: "7 days",
+  vulnerabilityAlerts: { labels: ["security"] },
+
+  // Maven libraries get separate minor and patch updates, so patches keep coming while a minor version waits.
+  maven: { separateMinorPatch: true },
+
+  // Azul's list of the Java 25 builds. The download needs both numbers: Azul's own and the Java one.
+  customDatasources: {
+    "zulu-build": {
+      defaultRegistryUrlTemplate: "https://api.azul.com/metadata/v1/zulu/packages/?java_version=25&os=linux-glibc&arch=x64&archive_type=tar.gz&java_package_type=jdk&javafx_bundled=false&crac_supported=false&release_status=ga&availability_types=CA&latest=true",
+      transformTemplates: ['{"releases": [$.{"version": $join(distro_version[[0..2]].$string($), ".")}]}'],
+    },
+    "zulu-java": {
+      defaultRegistryUrlTemplate: "https://api.azul.com/metadata/v1/zulu/packages/?java_version=25&os=linux-glibc&arch=x64&archive_type=tar.gz&java_package_type=jdk&javafx_bundled=false&crac_supported=false&release_status=ga&availability_types=CA&latest=true",
+      transformTemplates: ['{"releases": [$.{"version": $join(java_version.$string($), ".")}]}'],
+    },
+  },
+
+  customManagers: [
+    {
+      description: "Java in the tomcat-builder image: Azul's build number",
+      customType: "regex",
+      managerFilePatterns: ["/^docker/Dockerfile\\.tomcat$/"],
+      matchStrings: ["ARG AZUL_ZULU_VERSION=(?<currentValue>[\\d.]+)"],
+      depNameTemplate: "zulu-build",
+      datasourceTemplate: "custom.zulu-build",
+      versioningTemplate: "loose",
+    },
+    {
+      description: "Java in the tomcat-builder image: the Java version",
+      customType: "regex",
+      managerFilePatterns: ["/^docker/Dockerfile\\.tomcat$/"],
+      matchStrings: ["ARG JDK_VERSION=(?<currentValue>[\\d.]+)"],
+      depNameTemplate: "zulu-java",
+      datasourceTemplate: "custom.zulu-java",
+      versioningTemplate: "loose",
+    },
+    {
+      description: "Tomcat in the tomcat-builder image and its workflow",
+      customType: "regex",
+      managerFilePatterns: ["/^docker/Dockerfile\\.tomcat$/", "/^\\.github/workflows/tomcat-builder\\.yml$/"],
+      matchStrings: [
+        "ARG TOMCAT_VERSION=(?<currentValue>[\\d.]+)",
+        "default: '(?<currentValue>11\\.[\\d.]+)'",
+        "inputs\\.version \\|\\| '(?<currentValue>[\\d.]+)'",
+      ],
+      depNameTemplate: "org.apache.tomcat:tomcat",
+      datasourceTemplate: "maven",
+    },
+    {
+      description: "Maven in the Docker images",
+      customType: "regex",
+      managerFilePatterns: ["/^docker/Dockerfile\\./"],
+      matchStrings: [
+        "ARG MAVEN_VERSION=(?<currentValue>[\\d.]+)",
+        "ARG MAVEN_HOME=/opt/apache-maven-(?<currentValue>[\\d.]+)",
+      ],
+      depNameTemplate: "org.apache.maven:apache-maven",
+      datasourceTemplate: "maven",
+    },
+    {
+      description: "Node.js in the Docker images",
+      customType: "regex",
+      managerFilePatterns: ["/^docker/Dockerfile\\./"],
+      matchStrings: ["ARG NODE_VERSION=(?<currentValue>[\\d.]+)"],
+      depNameTemplate: "node",
+      datasourceTemplate: "node-version",
+      versioningTemplate: "node",
+    },
+    {
+      description: "Python image in the sandbox workflow",
+      customType: "regex",
+      managerFilePatterns: ["/^\\.github/workflows/sandbox-builder\\.yml$/"],
+      matchStrings: ["PYTHON_BUILDER_TAG: \"(?<currentValue>[^\"]+)\""],
+      depNameTemplate: "quay.io/semoss/python-builder",
+      datasourceTemplate: "docker",
+    },
+    {
+      description: "FIPS BouncyCastle jars in the tomcat-builder image",
+      customType: "regex",
+      managerFilePatterns: ["/^docker/Dockerfile\\.tomcat$/"],
+      matchStrings: ["ARG (?<artifact>BC|BCTLS|BCPKIX|BCUTIL)_FIPS_VERSION=(?<currentValue>[\\d.]+)"],
+      depNameTemplate: "org.bouncycastle:{{{lowercase artifact}}}-fips",
+      datasourceTemplate: "maven",
+    },
+  ],
+
+  packageRules: [
+    // How updates are batched
+    {
+      description: "Major versions: wait for approval on the dashboard",
+      matchUpdateTypes: ["major"],
+      dependencyDashboardApproval: true,
+    },
+    {
+      description: "Minor versions of Maven libraries: wait for approval on the dashboard",
+      matchManagers: ["maven"],
+      matchUpdateTypes: ["minor"],
+      dependencyDashboardApproval: true,
+    },
+    {
+      description: "OWASP HTML sanitizer: no approval, its versions are dates",
+      matchPackageNames: ["com.googlecode.owasp-java-html-sanitizer:**"],
+      dependencyDashboardApproval: false,
+    },
+    {
+      description: "Patch versions of Maven libraries: one PR",
+      matchManagers: ["maven"],
+      matchUpdateTypes: ["patch"],
+      groupName: "maven patch updates",
+    },
+    {
+      description: "Commons Imaging: its own PR, it is an alpha version",
+      matchPackageNames: ["org.apache.commons:commons-imaging"],
+      groupName: null,
+    },
+    {
+      description: "Byte Buddy: skips the -jdk5 builds, which are for old Java",
+      matchPackageNames: ["net.bytebuddy:**"],
+      allowedVersions: "!/-jdk5$/",
+    },
+    {
+      description: "GitHub Actions: one PR",
+      matchManagers: ["github-actions"],
+      groupName: "github actions",
+    },
+    {
+      description: "Images from public.ecr.aws: no waiting period, the registry has no release dates",
+      matchPackageNames: ["public.ecr.aws/**"],
+      minimumReleaseAge: null,
+    },
+
+    // Versions that move together
+    {
+      description: "FIPS BouncyCastle jars in the pom and Dockerfile.tomcat",
+      matchPackageNames: ["org.bouncycastle:*-fips"],
+      groupName: "bouncycastle fips",
+      prBodyNotes: ["bctls-fips is also set by `bctls.fips.version` in Monolith/pom.xml. Keep the two equal."],
+    },
+    {
+      description: "FIPS certified BouncyCastle module: waits for approval",
+      matchPackageNames: ["org.bouncycastle:bc-fips"],
+      groupName: "bc-fips",
+      dependencyDashboardApproval: true,
+      prBodyNotes: ["Confirm that this version is on the CMVP active list before merging."],
+    },
+    {
+      description: "Java in the tomcat-builder image",
+      matchPackageNames: ["zulu-build", "zulu-java"],
+      groupName: "java in docker images",
+      prBodyNotes: ["Merging this rebuilds the tomcat-builder image. The other images get the new Java the next time they are built."],
+    },
+    {
+      description: "Tomcat in the tomcat-builder image: every version opens a PR",
+      matchPackageNames: ["org.apache.tomcat:tomcat"],
+      groupName: "tomcat builder",
+      dependencyDashboardApproval: false,
+      prBodyNotes: ["Merging this publishes a new tomcat-builder image. The PR that moves the other images to it follows."],
+    },
+    {
+      description: "Our own Docker images: no waiting period",
+      matchPackageNames: ["quay.io/semoss/**"],
+      minimumReleaseAge: null,
+    },
+    {
+      description: "Tomcat in the runtime images: every version opens a PR",
+      matchPackageNames: ["quay.io/semoss/tomcat-builder"],
+      groupName: "tomcat in runtime images",
+      dependencyDashboardApproval: false,
+      schedule: ["at any time"],
+    },
+    {
+      description: "Python in the runtime images: waits for approval",
+      matchPackageNames: ["quay.io/semoss/python-builder"],
+      groupName: "python in runtime images",
+      dependencyDashboardApproval: true,
+      prBodyNotes: ["Check that the packages in py/install_config/pyproject.toml support the new Python version."],
+    },
+    {
+      description: "Our own artifacts, whose versions are set by hand",
+      matchPackageNames: ["org.semoss:**"],
+      enabled: false,
+    },
+    {
+      description: "Maven in the Docker images",
+      matchPackageNames: ["org.apache.maven:apache-maven"],
+      groupName: "maven in docker images",
+    },
+    {
+      description: "Node.js in the Docker images",
+      matchDatasources: ["node-version"],
+      groupName: "node in docker images",
+      prBodyNotes: [
+        "Monolith/local-docker-testing/Dockerfile sets the same NODE_VERSION.",
+        "Update the comment above NPM_VERSION, which names the npm that this Node ships with.",
+      ],
+    },
+    {
+      description: "Node.js, Java and Tomcat in the Docker images: updates open right after a release",
+      matchPackageNames: ["node", "zulu-build", "zulu-java", "org.apache.tomcat:tomcat"],
+      schedule: ["at any time"],
+      minimumReleaseAge: null,
+    },
+
+    // npm packages
+    {
+      description: "npm packages for agent Node.js code (js/node_env)",
+      matchManagers: ["npm"],
+      matchUpdateTypes: ["minor", "patch"],
+      groupName: "node worker packages",
+      prBodyNotes: ["Run the tests in js/test before merging. The pptx skill uses pptxgenjs, react and sharp."],
+    },
+    {
+      description: "image-size: set by hand in the npm overrides",
+      matchManagers: ["npm"],
+      matchPackageNames: ["image-size"],
+      groupName: null,
+      dependencyDashboardApproval: true,
+    },
+    {
+      description: "React app template: updated by hand",
+      matchManagers: ["npm"],
+      matchFileNames: ["project/**"],
+      enabled: false,
+    },
+
+    // OS images: the file name fixes the version, and rebuilding picks up the patches
+    {
+      description: "OS base images: not tracked",
+      matchDatasources: ["docker"],
+      matchPackageNames: ["/(^|/)ubuntu$/", "/(^|/)amazonlinux$/", "/(^|/)ubi[89]/ubi$/"],
+      enabled: false,
+    },
+    {
+      description: "CUDA base image: waits for approval",
+      matchPackageNames: ["/nvidia/cuda$/"],
+      dependencyDashboardApproval: true,
+    },
+
+    // Reminders that show up in the PR
+    {
+      description: "Playwright",
+      matchPackageNames: ["com.microsoft.playwright:playwright"],
+      groupName: "playwright",
+      prBodyNotes: ["Set the same version in playwright-pom.xml in semoss-artifacts."],
+    },
+    {
+      description: "SSHJ",
+      matchPackageNames: ["com.hierynomus:sshj"],
+      groupName: "sshj",
+      prBodyNotes: ["Review the algorithms listed in docker/SSHJ-FIPS.md against this version."],
+    },
+    {
+      description: "Swagger",
+      matchPackageNames: ["io.swagger.core.v3:**"],
+      groupName: "swagger",
+      prBodyNotes: ["Keep equal to `swagger.version` in Monolith/pom.xml."],
+    },
+    {
+      description: "Snowflake JDBC driver",
+      matchPackageNames: ["net.snowflake:snowflake-jdbc-thin"],
+      groupName: "snowflake",
+      prBodyNotes: ["Check the driver's own dependency list. The build does not notice a missing library."],
+    },
+  ],
+}

@@ -27,8 +27,10 @@
  *******************************************************************************/
 package prerna.auth.utils;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -37,19 +39,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Method;
-import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
-import java.time.ZonedDateTime;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 
 import org.javatuples.Pair;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
@@ -65,7 +62,6 @@ import prerna.auth.access.ModelUsageLimitRule.Counts;
 import prerna.auth.access.ModelUsageLimitRule.Metric;
 import prerna.auth.access.ModelUsageLimitRule.Window;
 import prerna.engine.api.IEngine;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.query.interpreters.sql.ParameterizedSqlInterpreter;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
@@ -73,34 +69,18 @@ import prerna.util.Constants;
 import prerna.util.DIHelperTestUtils;
 import prerna.util.InternalUtility;
 import prerna.util.QueryExecutionUtility;
-import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
-public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
-
-	private IRDBMSEngine securityDb;
-	private List<String> tables = new ArrayList<>();
-
-	@BeforeEach
-	void setup() {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		// The tables are emptied after each test, so this makes sure the security
-		// database in use is the junit copy
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		assertNotNull(this.securityDb);
-	}
-
-	@AfterEach
-	void cleanup() throws SQLException {
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		// clear test database inside of temp directory
-		// quicker than deleting and recreating
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
-	}
+/**
+ * What start up does to the security database, which brings older tables up to
+ * date, and the checks that say which names are taken and which databases are
+ * left out of the catalog.
+ */
+class AbstractSecurityUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	@Test
-	void testDefaultVariables() {
+	void exportersAndInsightSharingAreNotKeptForAdminsByDefault() {
 		assertFalse(AbstractSecurityUtils.adminSetExporter());
 		assertFalse(AbstractSecurityUtils.adminOnlyInsightSetPublic());
 		assertFalse(AbstractSecurityUtils.adminOnlyInsightAddAccess());
@@ -108,13 +88,12 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testInitialize_alreadyInitialized() throws Exception {
-		// just testing no errors thrown
-		AbstractSecurityUtils.initialize();
+	void initialize_canRunAgainOnAnInitializedDatabase() throws Exception {
+		assertDoesNotThrow(AbstractSecurityUtils::initialize);
 	}
 
 	@Test
-	void testInitialize_copiesOldModelUsageLimitsAndDropsTheirColumns() throws Exception {
+	void initialize_copiesOldModelUsageLimitsAndDropsTheirColumns() throws Exception {
 		AbstractSqlQueryUtil queryUtil = securityDb.getQueryUtil();
 		String[][] oldEngineColumns = { { "USAGERESTRICTION", "VARCHAR(255)" }, { "USAGEFREQUENCY", "VARCHAR(255)" },
 				{ "MAXTOKENS", "INTEGER" }, { "MAXRESPONSETIME", "DOUBLE" } };
@@ -172,7 +151,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testInitialize_dropsTheAccessKeyIdColumnAndTheKeysOnlyItNames() throws Exception {
+	void initialize_dropsTheAccessKeyIdColumnAndTheKeysOnlyItNames() throws Exception {
 		securityDb.insertData(
 				securityDb.getQueryUtil().alterTableAddColumn("SMSS_USER_ACCESS_KEYS", "ID", "VARCHAR(255)"));
 		execute("INSERT INTO SMSS_USER_ACCESS_KEYS (ID, TYPE, ACCESSKEY) VALUES (?,?,?)", "jdoe", "NATIVE", "old-key");
@@ -190,7 +169,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testInitialize_movesAnInsightFramesIndexMadeOnInsightMeta() throws Exception {
+	void initialize_movesAnInsightFramesIndexMadeOnInsightMeta() throws Exception {
 		AbstractSqlQueryUtil queryUtil = securityDb.getQueryUtil();
 		securityDb.removeData(queryUtil.dropIndex("INSIGHTFRAMES_PROJECTID_INDEX", "INSIGHTFRAMES"));
 		securityDb.insertData(queryUtil.createIndex("INSIGHTFRAMES_PROJECTID_INDEX", "INSIGHTMETA", "PROJECTID"));
@@ -207,7 +186,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	 * login type has an index on the user id alone.
 	 */
 	@Test
-	void testInitialize_replacesTheGrantTablesUserIdIndexesWithUserIdAndType() throws Exception {
+	void initialize_replacesTheGrantTablesUserIdIndexesWithUserIdAndType() throws Exception {
 		AbstractSqlQueryUtil queryUtil = securityDb.getQueryUtil();
 		List<String> grantTables = List.of("ENGINEPERMISSION", "PROJECTPERMISSION", "USERINSIGHTPERMISSION");
 		for (String table : grantTables) {
@@ -232,7 +211,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	 * after the repeat is gone, creates it.
 	 */
 	@Test
-	void testInitialize_aUniqueKeyThatFailsHoldsBackNoPlainIndexAndTheNextStartCreatesIt() throws Exception {
+	void initialize_aFailedUniqueKeyIsRetriedAndHoldsBackNoPlainIndex() throws Exception {
 		securityDb.insertData("DROP INDEX IF EXISTS IX_MSGC_USER_UNIQUE");
 		securityDb.insertData("DROP INDEX IF EXISTS SMSS_USER_ID_INDEX");
 		try {
@@ -262,7 +241,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	 * The start up before these tests made the tables.
 	 */
 	@Test
-	void testInitialize_makesPreferencesNotFavoritedAndVisibleByDefault() throws Exception {
+	void initialize_makesPreferencesNotFavoritedAndVisibleByDefault() throws Exception {
 		execute("INSERT INTO USERENGINEPREFERENCE (USERID, TYPE, ENGINEID) VALUES (?,?,?)", "jdoe", "NATIVE",
 				"engine1");
 		execute("INSERT INTO USERPROJECTPREFERENCE (USERID, TYPE, PROJECTID) VALUES (?,?,?)", "jdoe", "NATIVE",
@@ -281,7 +260,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	 * The start up before these tests made the tables and indexes.
 	 */
 	@Test
-	void testInitialize_refusesASecondModelUsageLimitIdOrEngineGrantToOneGrantee() throws Exception {
+	void initialize_makesModelUsageLimitIdsAndEngineGrantsUnique() throws Exception {
 		String insertLimit = "INSERT INTO MODELUSAGELIMIT (ID, LIMITTYPE) VALUES (?,?)";
 		execute(insertLimit, "limit1", "PUBLIC");
 		assertThrows(Exception.class, () -> execute(insertLimit, "limit1", "PUBLIC"));
@@ -293,7 +272,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testInitialize_oldModelUsageLimitsKeepALimitAlreadyDefined() throws Exception {
+	void initialize_keepsADefinedModelUsageLimitOverAnOldOne() throws Exception {
 		ModelUsageLimitKey key = ModelUsageLimitKey.direct("model", "jdoe", null);
 		ModelUsageLimit current = ModelUsageLimit
 				.of(List.of(new ModelUsageLimitRule(Metric.TOKENS, 1000L, Window.MINUTE, Counts.EACH_PERSON),
@@ -316,7 +295,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testInitialize_indexesModelUsageLimitsByEngineLimitTypeAndSubjectId() throws Exception {
+	void initialize_indexesModelUsageLimitsByEngineLimitTypeAndSubjectId() throws Exception {
 		List<String> columns = QueryExecutionUtility.queryList(securityDb,
 				"SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.INDEX_COLUMNS "
 						+ "WHERE INDEX_NAME = 'MODELUSAGELIMIT_SUBJECT_INDEX' ORDER BY ORDINAL_POSITION",
@@ -328,7 +307,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testInitialize_backfillsEngineTypesAndDisplayNames() throws Exception {
+	void initialize_backfillsEngineTypesAndDisplayNames() throws Exception {
 		execute("INSERT INTO ENGINE (ENGINEID, ENGINENAME) VALUES (?,?)", "engine1", "name1");
 
 		AbstractSecurityUtils.initialize();
@@ -339,7 +318,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testInitialize_engineBackfillFailureRollsBackTheEngineTypes() throws Exception {
+	void initialize_rollsBackTheEngineTypesWhenTheDisplayNamesFail() throws Exception {
 		// The constraint refuses the display name "refused", which the backfill
 		// copies from the engine name of the row below
 		securityDb.insertData(
@@ -358,7 +337,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testInitialize_backfillsProjectDisplayNamesAndTemplateFlags() throws Exception {
+	void initialize_backfillsProjectDisplayNamesAndTemplateFlags() throws Exception {
 		execute("INSERT INTO PROJECT (PROJECTID, PROJECTNAME) VALUES (?,?)", "project1", "name1");
 
 		AbstractSecurityUtils.initialize();
@@ -368,7 +347,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testInitialize_backfillsProjectCustomLoginFlagsAsOff() throws Exception {
+	void initialize_backfillsProjectCustomLoginFlagsAsOff() throws Exception {
 		execute("INSERT INTO PROJECT (PROJECTID, PROJECTNAME, GLOBAL) VALUES (?,?,?)", "publicproject", "name1", true);
 		execute("INSERT INTO PROJECT (PROJECTID, PROJECTNAME) VALUES (?,?)", "privateproject", "name2");
 
@@ -381,7 +360,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testInitialize_projectBackfillFailureRollsBackTheDisplayNames() throws Exception {
+	void initialize_rollsBackTheProjectDisplayNamesWhenTheTemplateFlagsFail() throws Exception {
 		// The constraint refuses a template flag on the project named "refused"
 		securityDb.insertData("ALTER TABLE PROJECT ADD CONSTRAINT TEST_REFUSE_TEMPLATE CHECK "
 				+ "(IS_TEMPLATE IS NULL OR PROJECTNAME <> 'refused')");
@@ -405,7 +384,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	 * starting at the same time, moves nothing.
 	 */
 	@Test
-	void testInitialize_movesProjectDependenciesToCatalogDependenciesWithTheirTypes() throws Exception {
+	void initialize_movesProjectDependenciesToCatalogDependenciesWithTheirTypes() throws Exception {
 		execute("CREATE TABLE PROJECTDEPENDENCIES (PROJECTID VARCHAR(255), ENGINEID VARCHAR(255), "
 				+ "ENGINETYPE VARCHAR(255), USERID VARCHAR(255), TYPE VARCHAR(255), DATEADDED TIMESTAMP)");
 		execute("INSERT INTO ENGINE (ENGINEID, ENGINENAME, ENGINETYPE) VALUES (?,?,?)", "engine1", "name1", "MODEL");
@@ -435,7 +414,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testInitialize_metaKeyDefaultsAreReplacedInOneTransaction() throws Exception {
+	void initialize_replacesTooFewMetaKeysWithTheDefaultsInOneTransaction() throws Exception {
 		execute("DELETE FROM " + Constants.PROJECT_METAKEYS);
 		execute("INSERT INTO " + Constants.PROJECT_METAKEYS + " (METAKEY, SINGLEMULTI, DISPLAYORDER, DISPLAYOPTIONS) "
 				+ "VALUES (?,?,?,?)", "custom", "single", 0, "textarea");
@@ -457,7 +436,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testInitialize_permissionLevelsAreReplacedInOneTransaction() throws Exception {
+	void initialize_restoresTheThreePermissionLevelsInOneTransaction() throws Exception {
 		execute("INSERT INTO PERMISSION (ID, NAME) VALUES (?,?)", 4, "EXTRA");
 		try {
 			UnitTestFailingTrigger.install(securityDb, "TEST_REFUSE_PERMISSION", "INSERT", "PERMISSION");
@@ -482,7 +461,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testUpdateUserTypeEnum_aColumnThatFailsKeepsItsValuesAndTheOthersChange() throws Exception {
+	void updateUserTypeEnum_aColumnThatFailsKeepsItsValuesAndTheOthersChange() throws Exception {
 		execute("INSERT INTO SMSS_USER (ID, NAME, TYPE) VALUES (?,?,?)", "user1", "name1", "Native");
 		execute("INSERT INTO PASSWORD_HISTORY (ID, USERID, TYPE) VALUES (?,?,?)", "history1", "user1", "Native");
 		UnitTestFailingTrigger.install(securityDb, "TEST_REFUSE_PASSWORD_HISTORY", "UPDATE", "PASSWORD_HISTORY");
@@ -511,19 +490,6 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	/**
-	 * Reads the first column of the first row of a query on the security database.
-	 *
-	 * @return the value, or null when there is no row
-	 */
-	private Object queryValue(String sql, Object... values) throws Exception {
-		return QueryExecutionUtility.queryOne(securityDb, sql, ps -> {
-			for (int i = 0; i < values.length; i++) {
-				ps.setObject(i + 1, values[i]);
-			}
-		}, rs -> rs.getObject(1));
-	}
-
-	/**
 	 * Reads the first column of every row of a query on the security database.
 	 *
 	 * @return the values, in row order
@@ -533,21 +499,9 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 				rs -> rs.getString(1));
 	}
 
-	private void execute(String sql, Object... values) throws Exception {
-		QueryExecutionUtility.executeUpdate(securityDb, sql, ps -> {
-			for (int i = 0; i < values.length; i++) {
-				ps.setObject(i + 1, values[i]);
-			}
-		});
-	}
-
 	private boolean hasColumn(String table, String column) throws Exception {
 		return count("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = '" + table
 				+ "' AND COLUMN_NAME = '" + column + "'") > 0;
-	}
-
-	private long count(String sql) throws Exception {
-		return ((Number) UnitTestGroupTables.queryValue(securityDb, sql)).longValue();
 	}
 
 	private static void assertOneRule(ModelUsageLimitKey key, Metric metric, long amount, Window window) {
@@ -563,70 +517,70 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testContainsEngineName_doesContain() {
+	void containsEngineName_isTrueWhenAnEngineHasTheName() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("testEngine", "testName", user);
 		assertTrue(AbstractSecurityUtils.containsEngineName("testName"));
 	}
 
 	@Test
-	void testContainsEngineName_notThere() {
+	void containsEngineName_isFalseWhenNoEngineHasTheName() {
 		assertFalse(AbstractSecurityUtils.containsEngineName("testName"));
 	}
 
 	@Test
-	void testContainsProjectName_present() {
+	void containsProjectName_isTrueWhenAProjectHasTheName() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProject", "testName", user);
 		assertTrue(AbstractSecurityUtils.containsProjectName("testName"));
 	}
 
 	@Test
-	void testContainsProjectName_notPresent() {
+	void containsProjectName_isFalseWhenNoProjectHasTheName() {
 		assertFalse(AbstractSecurityUtils.containsProjectName("testName"));
 	}
 
 	@Test
-	void testContainsEngineId_Security() {
+	void containsEngineId_isTrueForTheSecurityDatabase() {
 		assertTrue(AbstractSecurityUtils.containsEngineId("security"));
 	}
 
 	@Test
-	void testContainsEngineId_present() {
+	void containsEngineId_isTrueForAnEngineThatExists() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("testEngine", "testName", user);
 		assertTrue(AbstractSecurityUtils.containsEngineId("testEngine"));
 	}
 
 	@Test
-	void testContainsEngineId_missing() {
+	void containsEngineId_isFalseForAnEngineThatDoesNotExist() {
 		assertFalse(AbstractSecurityUtils.containsEngineId("testEngine"));
 	}
 
 	@Test
-	void testContainsProjectId_Security() {
+	void containsProjectId_isTrueForTheSecurityDatabase() {
 		assertTrue(AbstractSecurityUtils.containsProjectId("security"));
 	}
 
 	@Test
-	void testContainsProjectId_present() {
+	void containsProjectId_isTrueForAProjectThatExists() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProject", "testName", user);
 		assertTrue(AbstractSecurityUtils.containsProjectId("testProject"));
 	}
 
 	@Test
-	void testContainsProjectId_missing() {
+	void containsProjectId_isFalseForAProjectThatDoesNotExist() {
 		assertFalse(AbstractSecurityUtils.containsProjectId("testProject"));
 	}
 
 	@Test
-	void testIgnoreDatabase_security() {
+	void ignoreDatabase_isTrueForTheSecurityDatabase() {
 		assertTrue(AbstractSecurityUtils.ignoreDatabase("security"));
 	}
 
 	@Test
-	void testIgnoreDatabase_isAssetProject() throws SQLException {
+	void ignoreDatabase_isTrueForAUsersAssetProject() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProject", "testName", user);
 
@@ -636,11 +590,11 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testIgnoreDatabase_enginePropertiesDatabaseApp() throws IOException {
+	void ignoreDatabase_isTrueWhenTheSmssFileMarksAnAssetApp() throws IOException {
 		Properties properties = new Properties();
 		properties.setProperty(Constants.IS_ASSET_APP, "true");
-		UnitTestSecurityAuthUtils.createSmssFileFromProps(properties, databaseFolder, "test.smss");
-		String smssFile = databaseFolder + File.separator + "test.smss";
+		UnitTestSecurityAuthUtils.createSmssFileFromProps(properties, dbDir, "test.smss");
+		String smssFile = dbDir.resolve("test.smss").toString();
 		InternalUtility.setEngineSmssPath("test", smssFile);
 
 		assertTrue(AbstractSecurityUtils.ignoreDatabase("test"));
@@ -650,12 +604,12 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testIgnoreDatabase_false() {
+	void ignoreDatabase_isFalseForAnUnknownDatabase() {
 		assertFalse(AbstractSecurityUtils.ignoreDatabase("noDatabase"));
 	}
 
 	@Test
-	void testGetStockImage_layoutNull() {
+	void getStockImage_isTheLogoForAnInsightThatDoesNotExist() {
 		UnitTestSecurityAuthUtils.setupImageDir(semossDir);
 
 		File f = AbstractSecurityUtils.getStockImage("blah", "blah");
@@ -666,7 +620,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testGetStockImage_layoutTreemap() {
+	void getStockImage_isTheTreemapImageForATreemap() {
 		UnitTestSecurityAuthUtils.setupImageDir(semossDir, "treemap.png");
 
 		User adminUser = UnitTestSecurityAuthUtils.createUser("admin", true);
@@ -680,7 +634,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testGetStockImage_unknownLayout() {
+	void getStockImage_isTheLogoForAnUnknownLayout() {
 		UnitTestSecurityAuthUtils.setupImageDir(semossDir, "treemap.png");
 
 		User adminUser = UnitTestSecurityAuthUtils.createUser("admin", true);
@@ -694,7 +648,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testGetSimpleQuery_smssUsers() {
+	void getSimpleQuery_returnsARowAsAMapOfColumnNameToValue() {
 		UnitTestSecurityAuthUtils.createUser("admin", true);
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__TYPE"));
@@ -707,7 +661,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testValidEmail_emailNull() {
+	void validEmail_refusesNull() {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> AbstractSecurityUtils.validEmail(null, true));
 		assertEquals("null is not a valid email address. ", e.getMessage());
@@ -715,14 +669,14 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 
 	@ParameterizedTest
 	@ValueSource(strings = { "", "blah", "hey@blah" })
-	void testValidEmail_emailMalformed(String test) {
+	void validEmail_refusesAMalformedEmail(String test) {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> AbstractSecurityUtils.validEmail(test, true));
 		assertEquals(test + " is not a valid email address. ", e.getMessage());
 	}
 
 	@Test
-	void testValidEmail_userExists() {
+	void validEmail_refusesATakenEmailForANewUser() {
 		User user = UnitTestSecurityAuthUtils.createUser("one", true);
 		String email = user.getPrimaryLoginToken().getEmail();
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
@@ -731,22 +685,22 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testValidEmail_validEmail() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("one", true);
+	void validEmail_acceptsAnEmailNobodyHas() throws Exception {
+		UnitTestSecurityAuthUtils.createUser("one", true);
 
-		AbstractSecurityUtils.validEmail("email@test.com", true);
+		assertDoesNotThrow(() -> AbstractSecurityUtils.validEmail("email@test.com", true));
 	}
 
 	@ParameterizedTest
 	@NullAndEmptySource
-	void testValidPassword_nullAndEmpty(String password) {
+	void validPassword_refusesAnEmptyPassword(String password) {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> AbstractSecurityUtils.validPassword("oneId", AuthProvider.NATIVE, password));
 		assertEquals("Password cannot be empty. ", e.getMessage());
 	}
 
 	@Test
-	void testValidPassord_reusingOldPassword() {
+	void validPassword_refusesAPasswordTheUserAlreadyUsed() {
 		AccessToken at = UnitTestSecurityAuthUtils.createAccessToken("one");
 		SecurityNativeUserUtils.addNativeUser(at, "Test123!");
 
@@ -757,27 +711,28 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testValidPassord_valid() throws Exception {
+	void validPassword_acceptsANewPassword() throws Exception {
 		AccessToken at = UnitTestSecurityAuthUtils.createAccessToken("one");
 		SecurityNativeUserUtils.addNativeUser(at, "Test123!");
-		AbstractSecurityUtils.validPassword("oneid", AuthProvider.NATIVE, "Foobar123!");
+
+		assertDoesNotThrow(() -> AbstractSecurityUtils.validPassword("oneid", AuthProvider.NATIVE, "Foobar123!"));
 	}
 
 	@Test
-	void testFormatPhone_null() throws Exception {
+	void formatPhone_returnsNullForNull() throws Exception {
 		String phone = AbstractSecurityUtils.formatPhone(null);
 		assertNull(phone);
 	}
 
 	@Test
-	void testFormatPhone_empty() throws Exception {
+	void formatPhone_returnsAnEmptyPhoneAsIs() throws Exception {
 		String phone = AbstractSecurityUtils.formatPhone("");
 		assertEquals("", phone);
 	}
 
 	@ParameterizedTest
 	@ValueSource(strings = { "hello", "333hj3h3333", "1092!93323" })
-	void testFormatPhone_invalidCharacters(String source) {
+	void formatPhone_refusesInvalidCharacters(String source) {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> AbstractSecurityUtils.formatPhone(source));
 		assertEquals("Phone number " + source + " contains invalid characters. ", e.getMessage());
@@ -785,7 +740,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 
 	@ParameterizedTest
 	@ValueSource(strings = { "7777777", "1112223333444" })
-	void testFormatPhone_wrongLengths(String source) {
+	void formatPhone_refusesANumberThatIsTooShortOrTooLong(String source) {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> AbstractSecurityUtils.formatPhone(source));
 
@@ -794,14 +749,14 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 
 	@ParameterizedTest
 	@NullAndEmptySource
-	void testValidUsername_nullandempty(String source) {
+	void validUsername_refusesAnEmptyUsername(String source) {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 				() -> AbstractSecurityUtils.validUsername(source));
 		assertEquals("Username cannot be empty. ", e.getMessage());
 	}
 
 	@Test
-	void testValidUsername_userExists() {
+	void validUsername_refusesATakenUsername() {
 		User user = UnitTestSecurityAuthUtils.createUser("one", true);
 		String username = user.getPrimaryLoginToken().getUsername();
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
@@ -810,33 +765,32 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testValidUsername_valid() {
-		// no error thrown good
-		AbstractSecurityUtils.validUsername("working");
+	void validUsername_acceptsAUsernameNobodyHas() {
+		assertDoesNotThrow(() -> AbstractSecurityUtils.validUsername("working"));
 	}
 
 	@Test
-	void testGenerateSalt_success() {
+	void generateSalt_isNotEmpty() {
 		String salt = AbstractSecurityUtils.generateSalt();
 		assertNotNull(salt);
 		assertFalse(salt.isEmpty());
 	}
 
 	@Test
-	void testHash_successful() {
+	void hash_isTheSameOnlyForTheSamePasswordAndSalt() {
 		String salt = AbstractSecurityUtils.generateSalt();
 		String hashed = AbstractSecurityUtils.hash("password", salt);
-		assertNotNull(hashed);
-		assertFalse(hashed.isEmpty());
+
+		assertNotEquals("password", hashed);
+		assertEquals(hashed, AbstractSecurityUtils.hash("password", salt));
+		assertNotEquals(hashed, AbstractSecurityUtils.hash("password2", salt));
+		assertNotEquals(hashed, AbstractSecurityUtils.hash("password", AbstractSecurityUtils.generateSalt()));
 	}
 
 	@Test
-	void testCalculateEndDate() {
-		ZonedDateTime now = ZonedDateTime.now();
-		String nowString = now.toString();
-		Timestamp ts = AbstractSecurityUtils.calculateEndDate(nowString);
-		// probably figure out a better way to test the timestamp is in utc.
-		assertNotNull(ts);
+	void calculateEndDate_isTheSameMomentInUtc() {
+		assertEquals(Timestamp.valueOf("2026-05-04 14:00:00"),
+				AbstractSecurityUtils.calculateEndDate("2026-05-04T10:00:00-04:00"));
 	}
 
 	@Test

@@ -43,6 +43,10 @@ import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
+/**
+ * Lists the files and folders at a path in the assets folder of an engine.
+ * Users who can only view the engine see only its public folder.
+ */
 public class BrowseEngineAssetsReactor extends AbstractReactor {
 
 	public BrowseEngineAssetsReactor() {
@@ -66,29 +70,15 @@ public class BrowseEngineAssetsReactor extends AbstractReactor {
 		IEngine engine = Utility.getEngine(engineId);
 
 		String relativeFilePath = this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
-		if (relativeFilePath != null) {
-			relativeFilePath = Utility.normalizePath(relativeFilePath.trim());
-			if (!relativeFilePath.isEmpty()) {
-				relativeFilePath = relativeFilePath.replace('\\', '/');
-				if (!relativeFilePath.startsWith("/")) {
-					relativeFilePath = "/" + relativeFilePath;
-				}
-			}
-		}
 
 		// throws if a view-only user browses outside the public folder; true if we
 		// should only expose the public folder node (view-only user at the assets root)
 		boolean publicFolderOnly = FileSystemUtil.restrictBrowseToPublicFolder(canEdit, relativeFilePath);
 
-		String filePath = EngineUtility.getSpecificEngineAssetsFolder(engine.getCatalogType(), engine.getEngineId(),
+		String assetFolder = EngineUtility.getSpecificEngineAssetsFolder(engine.getCatalogType(), engine.getEngineId(),
 				engine.getEngineName());
-		int pathSubstringIndex = filePath.length();
-		if (relativeFilePath != null && !relativeFilePath.isEmpty()) {
-			filePath += relativeFilePath;
-		}
-
-		List<Map<String, Object>> retObj = FileSystemUtil.browseFileSystem(user, filePath, relativeFilePath,
-				pathSubstringIndex, publicFolderOnly);
+		List<Map<String, Object>> retObj = FileSystemUtil.browseFileSystem(user, assetFolder, relativeFilePath,
+				publicFolderOnly);
 
 		return new NounMetadata(retObj, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 	}

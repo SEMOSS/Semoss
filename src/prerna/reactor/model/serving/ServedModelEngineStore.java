@@ -33,6 +33,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -42,6 +43,7 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.model.serving.ServedModelGuard;
 import prerna.reactor.model.serving.ServedModelEngineLinks.ModelEngine;
+import prerna.util.EngineSyncUtility;
 import prerna.util.InternalUtility;
 
 /**
@@ -83,26 +85,31 @@ final class ServedModelEngineStore {
 	 * Link a model engine to a served model, or unlink it when the served model is
 	 * null: in its smss file, in the engine itself when it is loaded (its ask guard
 	 * reads the properties from memory, so it needs no restart), and in the
-	 * cluster's copy of the smss.
+	 * cluster's copy of the smss. All of it runs under the engine's lock.
 	 *
 	 * @return false when the engine already was, and nothing changed
 	 */
-	static synchronized boolean link(ModelEngine engine, String namespace, String servedModel) {
+	static boolean link(ModelEngine engine, String namespace, String servedModel) {
+		// Every save of this smss holds this lock, so two at once keep both changes
+		ReentrantLock lock = EngineSyncUtility.getEngineLock(engine.engineId());
+		lock.lock();
 		try {
 			if (!ServedModelEngineLinks.writeLink(engine.smss(), namespace, servedModel)) {
 				return false;
 			}
+			IEngine loaded = InternalUtility.getLoadedEngine(engine.engineId());
+			if (loaded != null) {
+				setLink(loaded.getSmssProp(), namespace, servedModel);
+				setLink(loaded.getOrigSmssProp(), namespace, servedModel);
+			}
+			ClusterUtil.pushEngineSmss(engine.engineId());
+			return true;
 		} catch (IOException e) {
 			throw new IllegalArgumentException(
 					"The smss file of " + engine.engineName() + " could not be changed: " + e.getMessage(), e);
+		} finally {
+			lock.unlock();
 		}
-		IEngine loaded = InternalUtility.getLoadedEngine(engine.engineId());
-		if (loaded != null) {
-			setLink(loaded.getSmssProp(), namespace, servedModel);
-			setLink(loaded.getOrigSmssProp(), namespace, servedModel);
-		}
-		ClusterUtil.pushEngineSmss(engine.engineId());
-		return true;
 	}
 
 	private static void setLink(Properties properties, String namespace, String servedModel) {

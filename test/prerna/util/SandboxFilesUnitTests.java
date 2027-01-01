@@ -31,16 +31,20 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.io.OutputStream;
 import java.io.Reader;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.atomic.AtomicReference;
@@ -67,7 +71,10 @@ import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 
 import jakarta.activation.FileDataSource;
+import jakarta.mail.internet.MimeBodyPart;
 import prerna.auth.User;
+import prerna.engine.impl.storage.LocalFileSystemStorageEngine;
+import prerna.io.connector.ms.outlook.MicrosoftOutlookMailHelper;
 import prerna.om.ThreadStore;
 
 /**
@@ -80,6 +87,7 @@ import prerna.om.ThreadStore;
 class SandboxFilesUnitTests {
 
 	private static final String SANDBOXED_PATH = "prerna/util/SandboxedJavaExecution.sandboxedPath";
+	private static final String SHARED_PATH = "prerna/util/SandboxedJavaExecution.sandboxedSharedPath";
 	private static final String PATH = "java/nio/file/Path";
 
 	@TempDir
@@ -318,7 +326,27 @@ class SandboxFilesUnitTests {
 			"org/apache/poi/openxml4j/opc/OPCPackage, create, (Ljava/lang/String;)Lorg/apache/poi/openxml4j/opc/OPCPackage;, true",
 			"org/apache/poi/ooxml/POIXMLDocument, openPackage, (Ljava/lang/String;)Lorg/apache/poi/openxml4j/opc/OPCPackage;, true",
 			"jakarta/mail/internet/MimeBodyPart, attachFile, (Ljava/lang/String;)V, false",
-			"jakarta/mail/internet/MimeBodyPart, saveFile, (Ljava/lang/String;)V, false" })
+			"jakarta/mail/internet/MimeBodyPart, saveFile, (Ljava/lang/String;)V, false",
+			"prerna/om/InsightFile, setFilePath, (Ljava/lang/String;)V, false",
+			"prerna/engine/impl/model/message/MessageInputMedia, encodeFileToBase64, (Ljava/lang/String;)Ljava/lang/String;, true",
+			"prerna/engine/impl/json/FlatXML, getData, (Ljava/lang/String;)V, false",
+			"prerna/util/FileSystemUtil, getAssetAsString, (Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;, true",
+			"prerna/util/FileSystemUtil, browseFileSystem, (Lprerna/auth/User;Ljava/lang/String;Ljava/lang/String;)Ljava/util/List;, true",
+			"prerna/util/FileSystemUtil, search, (Lprerna/auth/User;Ljava/lang/String;Ljava/lang/String;Ljava/util/regex/Pattern;)Ljava/util/List;, true",
+			"prerna/util/FileSystemUtil, search, (Lprerna/auth/User;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)Ljava/util/List;, true",
+			"prerna/util/FileSystemUtil, prepareAssetForDownload, (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;, true",
+			"prerna/util/TCPChromeDriverUtility, captureImage, (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V, true",
+			"prerna/util/git/GitRepoUtils, getFile, (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;, true",
+			"prerna/util/git/GitRepoUtils, commitAddedFiles, (Ljava/lang/String;Ljava/lang/String;)V, true",
+			"prerna/util/git/GitPushUtils, clone, (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lprerna/auth/AuthProvider;)Lprerna/sablecc2/om/nounmeta/NounMetadata;, true",
+			"prerna/util/git/GitAssetUtils, listAssetMetadata, (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/List;)Ljava/util/List;, true",
+			"prerna/util/git/gitlab/GitlabUtility, pullJobArtifact, (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;)Ljava/io/File;, true",
+			"prerna/reactor/export/pdf/PDFUtility, pdfContainsImages, (Ljava/lang/String;)Z, true",
+			"prerna/reactor/agent/mcp/MCPUtility, readMcpJson, (Ljava/lang/String;)Lorg/json/JSONObject;, true",
+			"prerna/io/connector/ms/onedrive/MicrosoftOneDriveHelper, uploadFile, (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/util/Map;, true",
+			"prerna/io/connector/ms/teams/MicrosoftTeamsHelper, downloadFile, (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/util/Map;, true",
+			"prerna/io/connector/jira/JiraHelper, addAttachment, (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/util/Map;, true",
+			"prerna/util/ZipUtils, zipFolder, (Ljava/lang/String;Ljava/lang/String;)Ljava/util/zip/ZipOutputStream;, true" })
 	void aCallThatTakesAPathAsTextGetsThePathRule(String owner, String name, String descriptor, boolean isStatic) {
 		int opcode = isStatic ? Opcodes.INVOKESTATIC : Opcodes.INVOKEVIRTUAL;
 		byte[] original = new SandboxProbe().method("run", SandboxProbe.call(opcode, owner, name, descriptor)).bytes();
@@ -327,6 +355,190 @@ class SandboxFilesUnitTests {
 
 		assertTrue(calls.contains(SANDBOXED_PATH), calls.toString());
 		assertTrue(calls.indexOf(SANDBOXED_PATH) < calls.indexOf(owner + "." + name), calls.toString());
+	}
+
+	@ParameterizedTest
+	@CsvSource({
+			"prerna/engine/api/IStorageEngine, copyToStorage, (Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;)Ljava/lang/String;, sandboxedSharedPath",
+			"prerna/engine/api/IStorageEngine, syncLocalToStorage, (Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;)Lprerna/engine/api/StorageSyncStatus;, sandboxedSharedPath",
+			"prerna/engine/api/IStorageEngine, syncStorageToLocal, (Ljava/lang/String;Ljava/lang/String;)V, sandboxedSharedPath",
+			"prerna/engine/api/IStorageEngine, copyToLocal, (Ljava/lang/String;Ljava/lang/String;)V, sandboxedSharedPath",
+			"prerna/engine/api/IStorageEngine, copyToLocal, (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V, sandboxedSharedPath",
+			"prerna/engine/api/IVectorDatabaseEngine, addDocument, (Ljava/util/List;Ljava/util/Map;)Ljava/util/List;, sandboxedSharedPaths" })
+	void aFileHandedToAnEngineByNameGetsThePathRule(String owner, String name, String descriptor, String rule) {
+		byte[] original = new SandboxProbe()
+				.method("run", SandboxProbe.call(Opcodes.INVOKEINTERFACE, owner, name, descriptor)).bytes();
+
+		List<String> calls = SandboxProbe.calls(SemossClassLoader.applyBytecodeTransformations(original));
+
+		assertEquals(List.of("prerna/util/SandboxedJavaExecution." + rule, owner + "." + name), calls);
+	}
+
+	@Test
+	void theFileOfAQueryStructureGetsThePathRule() {
+		byte[] original = new SandboxProbe().method("run", SandboxProbe.call(Opcodes.INVOKEVIRTUAL,
+				"prerna/query/querystruct/CsvQueryStruct", "setFilePath", "(Ljava/lang/String;)V")).bytes();
+
+		assertTrue(SandboxProbe.calls(SemossClassLoader.applyBytecodeTransformations(original)).contains(SHARED_PATH));
+	}
+
+	@Test
+	void anEngineGetsTheServerPathOfAFolderTheUserWorksIn() throws Exception {
+		Path insight = Files.createDirectories(this.outside.resolveSibling("insight"));
+		Files.createSymbolicLink(insideCopyOf(insight), insight);
+		SandboxedJavaExecution.setSandboxRootForCurrentThread(this.root.toString());
+
+		// a file that exists, one the call creates, and one named through the user's
+		// folder
+		Files.writeString(insight.resolve("data.csv"), "a,b");
+		assertEquals(insight.resolve("data.csv").toString(),
+				SandboxedJavaExecution.sandboxedSharedPath(insight.resolve("data.csv").toString()));
+		assertEquals(insight.resolve("new/export.csv").toString(),
+				SandboxedJavaExecution.sandboxedSharedPath(insight.resolve("new/export.csv").toString()));
+		assertEquals(insight.resolve("data.csv").toString(),
+				SandboxedJavaExecution.sandboxedSharedPath(insideCopyOf(insight).resolve("data.csv").toString()));
+	}
+
+	@Test
+	void anEngineGetsTheFileInsideTheUsersFolderForAnyOtherPath() {
+		SandboxedJavaExecution.setSandboxRootForCurrentThread(this.root.toString());
+
+		assertEquals(this.inside.toString(), SandboxedJavaExecution.sandboxedSharedPath(this.outside.toString()));
+		assertEquals(this.root.resolve("notes.txt").toString(),
+				SandboxedJavaExecution.sandboxedSharedPath("notes.txt"));
+		assertNull(SandboxedJavaExecution.sandboxedSharedPath(null));
+		assertEquals(Arrays.asList(this.inside.toString(), this.inside.toFile(), this.inside, null),
+				SandboxedJavaExecution.sandboxedSharedPaths(
+						Arrays.asList(this.outside.toString(), this.outside.toFile(), this.outside, null)));
+		assertNull(SandboxedJavaExecution.sandboxedSharedPaths(null));
+	}
+
+	@Test
+	void aStorageEngineCopiesTheFileInsideTheUsersFolder() throws Throwable {
+		LocalFileSystemStorageEngine storage = new LocalFileSystemStorageEngine();
+		Path stored = Files.createDirectories(this.outside.resolveSibling("stored"));
+		Properties smss = new Properties();
+		smss.setProperty(LocalFileSystemStorageEngine.PATH_PREFIX, stored.toString());
+		storage.setBasic(true);
+		storage.open(smss);
+		Class<?> probe = SandboxProbe.load(this.folder, new SandboxProbe().method("run", mv -> {
+			mv.visitFieldInsn(Opcodes.GETSTATIC, "prerna/util/SandboxProbe", "heldObject", "Ljava/lang/Object;");
+			mv.visitTypeInsn(Opcodes.CHECKCAST, "prerna/engine/api/IStorageEngine");
+			mv.visitLdcInsn(this.outside.toString());
+			mv.visitLdcInsn("/");
+			mv.visitInsn(Opcodes.ACONST_NULL);
+			mv.visitMethodInsn(Opcodes.INVOKEINTERFACE, "prerna/engine/api/IStorageEngine", "copyToStorage",
+					"(Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;)Ljava/lang/String;", true);
+		}).bytes());
+		SandboxedJavaExecution.setSandboxRootForCurrentThread(this.root.toString());
+		SandboxProbe.heldObject = storage;
+		try {
+			SandboxProbe.run(probe, "run");
+		} finally {
+			SandboxProbe.heldObject = null;
+		}
+
+		assertEquals("inside", Files.readString(stored.resolve("outside.txt")));
+	}
+
+	@ParameterizedTest
+	@CsvSource({
+			"prerna/engine/impl/storage/S3StorageEngine, copyToStorage, (Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;)Ljava/lang/String;",
+			"prerna/engine/impl/function/mail/engine/ExchangeSMTPFunctionEngine, sendEmail, ",
+			"jakarta/mail/internet/MimeBodyPart, attachFile, (Ljava/lang/String;)V",
+			"jakarta/mail/internet/MimeBodyPart, attachFile, (Ljava/io/File;)V" })
+	void aFileMethodAProjectClassInheritsGetsThePathRule(String superName, String name, String descriptor)
+			throws Exception {
+		byte[] original = new SandboxProbe("custom/sandbox/Inherits", superName).bytes();
+
+		byte[] sandboxed = SemossClassLoader.applyBytecodeTransformations(original);
+
+		List<String> calls = SandboxProbe.calls(sandboxed, name, descriptor);
+		assertFalse(calls.isEmpty(), "The class has no " + name + " of its own");
+		assertTrue(calls.get(0).startsWith("prerna/util/SandboxedJavaExecution.sandboxed"), calls.toString());
+		assertEquals(superName + "." + name, calls.get(calls.size() - 1));
+	}
+
+	@Test
+	void aFileMethodAProjectClassWritesItselfIsLeftAsItIs() {
+		String descriptor = "(Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;)Ljava/lang/String;";
+		byte[] original = new SandboxProbe("custom/sandbox/OwnStorage", "prerna/engine/impl/storage/S3StorageEngine")
+				.instanceMethod("copyToStorage", descriptor, mv -> mv.visitLdcInsn("own")).bytes();
+
+		byte[] sandboxed = SemossClassLoader.applyBytecodeTransformations(original);
+
+		assertEquals(Collections.emptyList(), SandboxProbe.calls(sandboxed, "copyToStorage", descriptor));
+	}
+
+	@Test
+	void anInheritedFileMethodOpensTheFileInsideTheUsersFolder() throws Throwable {
+		String part = "jakarta/mail/internet/MimeBodyPart";
+		String ownPart = "custom/sandbox/OwnPart";
+		SandboxProbe.write(this.folder, ownPart, new SandboxProbe(ownPart, part).constructor("()V", mv -> {
+			mv.visitVarInsn(Opcodes.ALOAD, 0);
+			mv.visitMethodInsn(Opcodes.INVOKESPECIAL, part, "<init>", "()V", false);
+		}).bytes());
+		Class<?> probe = SandboxProbe.load(this.folder, new SandboxProbe().method("run", mv -> {
+			mv.visitTypeInsn(Opcodes.NEW, ownPart);
+			mv.visitInsn(Opcodes.DUP);
+			mv.visitMethodInsn(Opcodes.INVOKESPECIAL, ownPart, "<init>", "()V", false);
+			mv.visitInsn(Opcodes.DUP);
+			mv.visitLdcInsn(this.outside.toString());
+			mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, ownPart, "attachFile", "(Ljava/lang/String;)V", false);
+		}).bytes());
+		SandboxedJavaExecution.setSandboxRootForCurrentThread(this.root.toString());
+
+		MimeBodyPart attached = assertInstanceOf(MimeBodyPart.class, SandboxProbe.run(probe, "run"));
+
+		assertEquals("inside", new String(attached.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+	}
+
+	@Test
+	void theFilesAttachedToAnEmailGetThePathRule() throws Exception {
+		Method sendEmail = Arrays
+				.stream(EmailUtility.class.getDeclaredMethods()).filter(method -> "sendEmail".equals(method.getName())
+						&& method.getParameterCount() > 8 && method.getParameterTypes()[8] == String[].class)
+				.findFirst().orElseThrow();
+		byte[] original = new SandboxProbe().method("run", SandboxProbe.call(Opcodes.INVOKESTATIC,
+				"prerna/util/EmailUtility", "sendEmail", Type.getMethodDescriptor(sendEmail))).bytes();
+
+		List<String> calls = SandboxProbe.calls(SemossClassLoader.applyBytecodeTransformations(original));
+
+		assertTrue(calls.contains(SANDBOXED_PATH + "s"), calls.toString());
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "fileAttachments", "buildMessage" })
+	void theFilesAttachedToAnOutlookMessageGetThePathRule(String name) {
+		Method attaches = Arrays.stream(MicrosoftOutlookMailHelper.class.getDeclaredMethods())
+				.filter(method -> name.equals(method.getName())).findFirst().orElseThrow();
+		byte[] original = new SandboxProbe().method("run", SandboxProbe.call(Opcodes.INVOKESTATIC,
+				Type.getInternalName(MicrosoftOutlookMailHelper.class), name, Type.getMethodDescriptor(attaches)))
+				.bytes();
+
+		List<String> calls = SandboxProbe.calls(SemossClassLoader.applyBytecodeTransformations(original));
+
+		assertEquals(1, Collections.frequency(calls, SANDBOXED_PATH + "s"), calls.toString());
+	}
+
+	@Test
+	void aPathThatClimbsOutOnceItIsTidiedIsRefused() {
+		SandboxedJavaExecution.setSandboxRootForCurrentThread(this.root.toString());
+
+		// folders named with two full-width dots, which tidying turns into plain ones
+		assertThrows(SecurityException.class,
+				() -> SandboxedJavaExecution.sandboxedPath("/data/\uFF0E\uFF0E/\uFF0E\uFF0E/outside.txt"));
+		assertEquals(this.root.resolve("data/a\uFF0Eb.txt").toString(),
+				SandboxedJavaExecution.sandboxedPath("/data/a\uFF0Eb.txt"));
+	}
+
+	@Test
+	void everyPathOfAListIsTheOneInsideTheUsersFolder() {
+		SandboxedJavaExecution.setSandboxRootForCurrentThread(this.root.toString());
+
+		assertArrayEquals(new String[] { this.inside.toString(), null },
+				SandboxedJavaExecution.sandboxedPaths(new String[] { this.outside.toString(), null }));
+		assertNull(SandboxedJavaExecution.sandboxedPaths(null));
 	}
 
 	@Test

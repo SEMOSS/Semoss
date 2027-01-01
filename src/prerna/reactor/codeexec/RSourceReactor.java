@@ -32,6 +32,7 @@ import java.util.List;
 
 import org.apache.commons.io.FilenameUtils;
 
+import prerna.ds.r.RSyntaxHelper;
 import prerna.reactor.frame.r.AbstractRFrameReactor;
 import prerna.reactor.frame.r.util.AbstractRJavaTranslator;
 import prerna.sablecc2.om.PixelDataType;
@@ -42,6 +43,13 @@ import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
 
+/**
+ * Runs an R file of a space in the environment of the insight's R session.
+ * While it runs, the file can use ROOT for the insight's folder, APP_ROOT for
+ * the project's folder when the insight is saved and USER_ROOT for the user's
+ * own folder. With smart sync on, changes to the insight's frame are picked up
+ * afterwards.
+ */
 public class RSourceReactor extends AbstractRFrameReactor {
 
 	public RSourceReactor() {
@@ -51,13 +59,6 @@ public class RSourceReactor extends AbstractRFrameReactor {
 	@Override
 	public NounMetadata execute() {
 		this.organizeKeys();
-		String relativePath = Utility.normalizePath(this.keyValue.get(this.keysToGet[0]));
-		// strip leading separators so we don't get a double slash after concat with
-		// assetFolder
-		while (relativePath.startsWith("/") || relativePath.startsWith("\\")) {
-			relativePath = relativePath.substring(1);
-		}
-
 		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.DISABLE_TERMINAL))) {
 			throw new IllegalArgumentException("Terminal and user code execution has been disabled.");
 		}
@@ -74,8 +75,8 @@ public class RSourceReactor extends AbstractRFrameReactor {
 		String space = this.keyValue.get(this.keysToGet[1]);
 		String assetFolder = AssetUtility.getRootFolderPath(this.insight, space, false);
 
-		String path = assetFolder + "/" + relativePath;
-		path = path.replace('\\', '/');
+		String path = Utility.fileInFolder(assetFolder, this.keyValue.get(this.keysToGet[0])).getPath().replace('\\',
+				'/');
 
 		// strict script source, we will check if its .r/.R or .py/.Py
 		String strict_script_source = Utility.getDIHelperProperty(Constants.STRICT_SCRIPT_SOURCE);
@@ -105,28 +106,28 @@ public class RSourceReactor extends AbstractRFrameReactor {
 		String userRootPath = null;
 
 		insightRootPath = this.insight.getInsightFolder().replace('\\', '/');
-		insightRootAssignment = "ROOT <- '" + insightRootPath + "';";
+		insightRootAssignment = "ROOT <- " + RSyntaxHelper.quote(insightRootPath) + ";";
 		removePathVariables = "ROOT";
 
 		if (this.insight.isSavedInsight()) {
 			appRootPath = this.insight.getAppFolder();
 			appRootPath = appRootPath.replace('\\', '/');
-			appRootAssignment = "APP_ROOT <- '" + appRootPath + "';";
+			appRootAssignment = "APP_ROOT <- " + RSyntaxHelper.quote(appRootPath) + ";";
 			removePathVariables += ", APP_ROOT";
 		}
 		try {
 			userRootPath = AssetUtility.getRootFolderPath(this.insight, AssetUtility.USER_SPACE_KEY, false);
 			userRootPath = userRootPath.replace('\\', '/');
-			userRootAssignment = "USER_ROOT <- '" + userRootPath + "';";
+			userRootAssignment = "USER_ROOT <- " + RSyntaxHelper.quote(userRootPath) + ";";
 			removePathVariables += ", USER_ROOT";
 		} catch (Exception ignore) {
-			// ignore
+			// without a folder of their own the user's script gets no USER_ROOT
 		}
 
 		String rScript = "with(" + rJavaTranslator.env + ", {" + insightRootAssignment + appRootAssignment
 				+ userRootAssignment + "});";
 		rJavaTranslator.executeEmptyRDirect(rScript);
-		rScript = "source(\"" + path + "\", " + rJavaTranslator.env + ");";
+		rScript = "source(" + RSyntaxHelper.quote(path) + ", " + rJavaTranslator.env + ");";
 		rJavaTranslator.executeEmptyRDirect(rScript);
 		rScript = "with(" + rJavaTranslator.env + ", { rm(" + removePathVariables + ") });";
 		rJavaTranslator.executeEmptyRDirect(rScript);
@@ -135,8 +136,8 @@ public class RSourceReactor extends AbstractRFrameReactor {
 		outputs.add(new NounMetadata(true, PixelDataType.BOOLEAN));
 
 		NounMetadata smartSyncVar = insight.getVarStore().get("SMART_SYNC");
-		boolean smartSync = Boolean.parseBoolean(smartSyncVar != null ? smartSyncVar.getValue().toString()
-				: Utility.getDIHelperProperty("SMART_SYNC"));
+		boolean smartSync = Boolean.parseBoolean(
+				smartSyncVar != null ? smartSyncVar.getValue().toString() : Utility.getDIHelperProperty("SMART_SYNC"));
 		if (smartSync) {
 			if (smartSync(rJavaTranslator)) {
 				outputs.add(new NounMetadata(this.insight.getCurrentFrame(), PixelDataType.FRAME,

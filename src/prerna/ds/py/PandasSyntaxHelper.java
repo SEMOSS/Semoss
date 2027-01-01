@@ -40,6 +40,11 @@ import prerna.poi.main.helper.CSVFileHelper;
 import prerna.poi.main.helper.excel.ExcelRange;
 import prerna.sablecc2.om.Join;
 
+/**
+ * Builds the Python scripts that load, save, join, rename and filter the pandas
+ * data frames of a SEMOSS Python frame. Each method only returns the script as
+ * text; the caller runs it.
+ */
 public class PandasSyntaxHelper {
 
 	public static final List<String> OPERATOR_LIST = new ArrayList<String>(6);
@@ -63,44 +68,57 @@ public class PandasSyntaxHelper {
 	}
 
 	/**
-	 * Get the syntax to construct get the wrapper for a pandas frame
-	 * 
-	 * @param wrapper
-	 * @param tableName
-	 * @return
+	 * Builds the script that wraps a data frame in a {@code PyFrame}.
+	 *
+	 * @param wrapper   the variable for the wrapper
+	 * @param tableName the variable of the data frame
+	 * @return the script
 	 */
 	public static String makeWrapper(String wrapper, String tableName) {
 		return "from clean import PyFrame\n" + wrapper + " = PyFrame.makefm(" + tableName + ")";
 	}
 
 	/**
-	 * Get the name of the wrapper variable to be used
-	 * 
-	 * @param frameName
-	 * @return
+	 * Gives the variable that holds the wrapper of a frame: the frame's name with a
+	 * {@code w} after it.
+	 *
+	 * @param frameName the variable of the data frame
+	 * @return the variable of its wrapper
 	 */
 	public static String createFrameWrapperName(String frameName) {
 		return frameName + "w";
 	}
 
 	/**
-	 * Execute a .py file
-	 * 
-	 * @param fileLocation
-	 * @return
+	 * Builds the call that runs a Python file.
+	 *
+	 * @param fileLocation the full path of the file, which is put in quotes here
+	 * @return the call
 	 */
 	public static String execFile(String fileLocation) {
-		return "execfile('" + fileLocation.replaceAll("\\\\+", "/") + "')";
+		return "execfile(" + quotePath(fileLocation) + ")";
 	}
 
 	/**
-	 * Get the syntax to load a csv file Defaults the encoding to utf-8
-	 * 
-	 * @param pandasImportVar
-	 * @param numpyImportVar
-	 * @param fileLocation
-	 * @param tableName
-	 * @return
+	 * Writes the path of a file as a Python string, with forward slashes and with
+	 * every character that means something in one escaped.
+	 *
+	 * @param fileLocation the path
+	 * @return the Python string
+	 */
+	private static String quotePath(String fileLocation) {
+		return PyUtils.pyQuote(fileLocation.replace("\\", "/"));
+	}
+
+	/**
+	 * Builds the script that reads a CSV file into a data frame, with commas
+	 * between the columns and in UTF-8.
+	 *
+	 * @param pandasImportVar the name pandas is imported under
+	 * @param numpyImportVar  the name numpy is imported under
+	 * @param fileLocation    the full path of the file, which is put in quotes here
+	 * @param tableName       the variable for the data frame
+	 * @return the script
 	 */
 	public static String getCsvFileRead(String pandasImportVar, String numpyImportVar, String fileLocation,
 			String tableName) {
@@ -108,16 +126,18 @@ public class PandasSyntaxHelper {
 	}
 
 	/**
-	 * Get the syntax to load a csv file
-	 * 
-	 * @param pandasImportVar
-	 * @param numpyImportVar
-	 * @param fileLocation
-	 * @param tableName
-	 * @param sep
-	 * @param quoteChar
-	 * @param escapeChar
-	 * @return
+	 * Builds the script that reads a CSV file into a data frame, in UTF-8.
+	 *
+	 * @param pandasImportVar the name pandas is imported under
+	 * @param numpyImportVar  the name numpy is imported under
+	 * @param fileLocation    the full path of the file, which is put in quotes here
+	 * @param tableName       the variable for the data frame
+	 * @param sep             the column separator, or null or empty for a comma
+	 * @param quoteChar       the character that quotes a value, or null for a
+	 *                        double quote
+	 * @param escapeChar      the character that escapes a quote, or null for a
+	 *                        backslash
+	 * @return the script
 	 */
 	public static String getCsvFileRead(String pandasImportVar, String numpyImportVar, String fileLocation,
 			String tableName, String sep, String quoteChar, String escapeChar) {
@@ -137,17 +157,18 @@ public class PandasSyntaxHelper {
 	}
 
 	/**
-	 * Get the syntax to load a CSV file that preserves leading zeros.
-	 * 
-	 * @param pandasImportVar
-	 * @param numpyImportVar
-	 * @param fileLocation
-	 * @param tableName
-	 * @param sep
-	 * @param quoteChar
-	 * @param escapeChar
-	 * @param encoding
-	 * @return
+	 * Builds the script that reads a CSV file into a data frame and keeps leading
+	 * zeros.
+	 *
+	 * @param pandasImportVar the name pandas is imported under
+	 * @param numpyImportVar  the name numpy is imported under
+	 * @param fileLocation    the full path of the file, which is put in quotes here
+	 * @param tableName       the variable for the data frame
+	 * @param sep             the column separator
+	 * @param quoteChar       the character that quotes a value
+	 * @param escapeChar      the character that escapes a quote
+	 * @param encoding        the encoding, or null or empty for UTF-8
+	 * @return the script
 	 */
 	public static String getCsvFileRead(String pandasImportVar, String numpyImportVar, String fileLocation,
 			String tableName, String sep, String quoteChar, String escapeChar, String encoding) {
@@ -161,20 +182,20 @@ public class PandasSyntaxHelper {
 	}
 
 	/**
-	 * Builds the script to read in a CSV file to a pandas data frame. Code
-	 * preserves leading zeros of integers. Returned data frame can have mixed
-	 * columns of floats and ints, but if there is a string present, the column type
-	 * is returned as an object.
-	 * 
-	 * @param pandasImportVar
-	 * @param numpyImportVar
-	 * @param fileLocation
-	 * @param tableName
-	 * @param sep
-	 * @param quoteChar
-	 * @param escapeChar
-	 * @param encoding
-	 * @return
+	 * Builds the script that reads a CSV file into a data frame and keeps leading
+	 * zeros. A column can come back with both whole and decimal numbers. A column
+	 * with any text in it comes back as text. The file is opened here to count its
+	 * columns, and values are quoted the way pandas expects by default.
+	 *
+	 * @param pandasImportVar the name pandas is imported under
+	 * @param numpyImportVar  the name numpy is imported under
+	 * @param fileLocation    the full path of the file, which is put in quotes here
+	 * @param tableName       the variable for the data frame
+	 * @param sep             the column separator
+	 * @param quoteChar       not part of the script, which reads double quotes
+	 * @param escapeChar      not part of the script
+	 * @param encoding        the encoding
+	 * @return the script
 	 */
 	public static StringBuffer buildReadCsv(String pandasImportVar, String numpyImportVar, String fileLocation,
 			String tableName, String sep, String quoteChar, String escapeChar, String encoding) {
@@ -183,8 +204,9 @@ public class PandasSyntaxHelper {
 		StringBuffer converter = new StringBuffer("converters={i: lambda x: x.strip() if (isinstance(");
 		StringBuffer numeric = new StringBuffer("");
 
-		// pandas 3 removed to_numeric(errors='ignore'): coerce, then fall back to the raw string
-		// (values that parse to NaN are mapped to NaN by the NAN_VALUES replace below either way)
+		// pandas 3 removed to_numeric(errors='ignore'): coerce, then fall back to the
+		// raw string (values that parse to NaN are mapped to NaN by the NAN_VALUES
+		// replace below either way)
 		numeric.append("(lambda n: x if ").append(pandasImportVar).append(".isna(n) else n)(").append(pandasImportVar)
 				.append(".to_numeric(x,errors='coerce'))");
 		replace.append(NAN_VALUES).append(",").append(numpyImportVar).append(".nan)");
@@ -192,42 +214,50 @@ public class PandasSyntaxHelper {
 				.append(".integer) and x.strip()[0] == '0' and len(x.strip()) > 1) else ").append(numeric)
 				.append(" for i in range(" + numberOfColumns(fileLocation) + ")}");
 
-		script.append(tableName).append(" =").append(pandasImportVar).append(".read_csv('")
-				.append(fileLocation.replaceAll("\\\\+", "/"))
-				.append("',sep='" + sep + "',encoding='" + encoding + "',").append(converter + ")").append(replace)
+		script.append(tableName).append(" =").append(pandasImportVar).append(".read_csv(")
+				.append(quotePath(fileLocation)).append(",sep='" + sep + "',encoding='" + encoding + "',")
+				.append(converter + ")").append(replace)
 				.append(".apply(lambda x: x.astype(str) if (any(x.map(type) == str)) else x)").append(replace);
 
 		return script;
 	}
 
 	/**
-	 * Returns the number of columns in a csv file.
-	 * 
-	 * @param filePath
-	 * @return
+	 * Counts the columns of a CSV file by reading its headers.
+	 *
+	 * @param filePath the full path of the file
+	 * @return the number of columns
 	 */
 	public static Number numberOfColumns(String filePath) {
 		CSVFileHelper csv = new CSVFileHelper();
-		csv.parse(filePath);
-		return csv.getHeaders().length;
+		try {
+			csv.parse(filePath);
+			return csv.getHeaders().length;
+		} finally {
+			csv.clear();
+		}
 	}
 
 	/**
-	 * Reads a CSV using pandas. less greedy / dynamic version.
-	 * 
-	 * @param pandasImportVar
-	 * @param numpyImportVar
-	 * @param fileLocation
-	 * @param tableName
-	 * @param sep
-	 * @param encoding
-	 * @param dataTypeMaps
-	 * @return
+	 * Builds the script that reads a CSV file into a data frame with the types that
+	 * are given. Without types, pandas works them out.
+	 *
+	 * @param pandasImportVar the name pandas is imported under
+	 * @param numpyImportVar  the name numpy is imported under
+	 * @param fileLocation    the full path of the file, which is put in quotes here
+	 * @param tableName       the variable for the data frame
+	 * @param sep             the column separator
+	 * @param quoteChar       the character that quotes a value
+	 * @param escapeChar      the character that escapes a quote
+	 * @param encoding        the encoding, or null or empty for UTF-8
+	 * @param dataTypeMaps    the type of each column by its name, or null or empty
+	 *                        for none
+	 * @param limit           the most rows to read, or 0 or less for all
+	 * @return the script
 	 */
 	public static String getCsvFileRead(String pandasImportVar, String numpyImportVar, String fileLocation,
 			String tableName, String sep, String quoteChar, String escapeChar, String encoding,
 			Map<String, ?> dataTypeMaps, long limit) {
-		fileLocation = fileLocation.replaceAll("\\\\+", "/");
 		StringBuffer script = new StringBuffer();
 		if (encoding == null || encoding.isEmpty()) {
 			encoding = ",encoding='utf-8',encoding_errors='backslashreplace'";
@@ -241,9 +271,9 @@ public class PandasSyntaxHelper {
 			if (limit > 0) {
 				nrows = ",nrows=" + limit;
 			}
-			script.append(tableName).append("=").append(pandasImportVar).append(".read_csv('").append(fileLocation)
-					.append("',sep='" + sep + "',quotechar='" + quoteChar + "',escapechar='" + escapeChar + "'"
-							+ encoding + nrows + ")");
+			script.append(tableName).append("=").append(pandasImportVar).append(".read_csv(")
+					.append(quotePath(fileLocation)).append(",sep='" + sep + "',quotechar='" + quoteChar
+							+ "',escapechar='" + escapeChar + "'" + encoding + nrows + ")");
 		} else {
 			script = buildReadCsv(pandasImportVar, numpyImportVar, fileLocation, tableName, sep, quoteChar, escapeChar,
 					encoding, dataTypeMaps, limit);
@@ -252,20 +282,23 @@ public class PandasSyntaxHelper {
 	}
 
 	/**
-	 * Builds the pandas CSV read method. Less greedy approach that accounts for
-	 * date parsing.
-	 * https://pandas.pydata.org/pandas-docs/version/0.15.1/generated/pandas.read_csv.html
-	 * 
-	 * @param pandasImportVar
-	 * @param numpyImportVar
-	 * @param fileLocation
-	 * @param tableName
-	 * @param sep
-	 * @param quoteChar
-	 * @param escapeChar
-	 * @param encoding
-	 * @param dataTypeMaps
-	 * @return
+	 * Builds the script that reads a CSV file into a data frame with the types that
+	 * are given. Date columns are parsed as dates, and a column of an unknown type
+	 * is left for pandas to work out. The options are the ones of <a href=
+	 * "https://pandas.pydata.org/docs/reference/api/pandas.read_csv.html">pandas.read_csv</a>.
+	 *
+	 * @param pandasImportVar the name pandas is imported under
+	 * @param numpyImportVar  the name numpy is imported under
+	 * @param fileLocation    the full path of the file, which is put in quotes here
+	 * @param tableName       the variable for the data frame
+	 * @param sep             the column separator
+	 * @param quoteChar       the character that quotes a value
+	 * @param escapeChar      the character that escapes a quote
+	 * @param encoding        the encoding options as they go in the call, starting
+	 *                        with a comma
+	 * @param dataTypeMaps    the type of each column by its name
+	 * @param limit           the most rows to read, or 0 or less for all
+	 * @return the script
 	 */
 	private static StringBuffer buildReadCsv(String pandasImportVar, String numpyImportVar, String fileLocation,
 			String tableName, String sep, String quoteChar, String escapeChar, String encoding,
@@ -289,12 +322,13 @@ public class PandasSyntaxHelper {
 				if (dateList.length() > 0) {
 					dateList.append(",");
 				}
-				dateList.append("'").append(column).append("'");
+				dateList.append(PyUtils.pyQuote(column));
 			} else {
 				if (dataMap.length() > 0) {
 					dataMap.append(",");
 				}
-				dataMap.append("'").append(column).append("':").append(convertSemossDataType(numpyImportVar, dataType));
+				dataMap.append(PyUtils.pyQuote(column)).append(":")
+						.append(convertSemossDataType(numpyImportVar, dataType));
 			}
 		}
 		dataMap = new StringBuffer("{").append(dataMap).append("}");
@@ -304,10 +338,9 @@ public class PandasSyntaxHelper {
 		if (limit > 0) {
 			nrows = ",nrows=" + limit;
 		}
-		// we assume file location is already clean in this method
 		StringBuffer sb = new StringBuffer();
-		sb.append(tableName).append("=").append(pandasImportVar).append(".read_csv('").append(fileLocation)
-				.append("',sep='" + sep + "',quotechar='" + quoteChar + "',escapechar='" + escapeChar + "',dtype="
+		sb.append(tableName).append("=").append(pandasImportVar).append(".read_csv(").append(quotePath(fileLocation))
+				.append(",sep='" + sep + "',quotechar='" + quoteChar + "',escapechar='" + escapeChar + "',dtype="
 						+ dataMap.toString())
 				.append(",parse_dates=").append(dateList)
 				// note, we assume encoding is the actual ,encoding='value' format
@@ -318,21 +351,23 @@ public class PandasSyntaxHelper {
 	}
 
 	/**
-	 * Reads a JSON using pandas. less greedy / dynamic version.
-	 * 
-	 * @param pandasImportVar
-	 * @param numpyImportVar
-	 * @param fileLocation
-	 * @param tableName
-	 * @param dataTypeMaps
-	 * @return
+	 * Builds the script that reads a JSON file into a data frame. Without types,
+	 * pandas works them out.
+	 *
+	 * @param pandasImportVar the name pandas is imported under
+	 * @param numpyImportVar  the name numpy is imported under
+	 * @param fileLocation    the full path of the file, which is put in quotes here
+	 * @param tableName       the variable for the data frame
+	 * @param dataTypeMaps    the type of each column by its name, or null or empty
+	 *                        for none
+	 * @return the script
 	 */
 	public static String getJsonFileRead(String pandasImportVar, String numpyImportVar, String fileLocation,
 			String tableName, Map<String, ?> dataTypeMaps) {
 		StringBuffer script = new StringBuffer();
 		if (dataTypeMaps == null || dataTypeMaps.isEmpty()) {
-			script.append(tableName).append("=").append(pandasImportVar).append(".read_json('")
-					.append(fileLocation.replaceAll("\\\\+", "/"));
+			script.append(tableName).append("=").append(pandasImportVar).append(".read_json(")
+					.append(quotePath(fileLocation)).append(")");
 		} else {
 			script = buildReadJson(pandasImportVar, numpyImportVar, fileLocation, tableName, dataTypeMaps);
 		}
@@ -340,20 +375,16 @@ public class PandasSyntaxHelper {
 	}
 
 	/**
-	 * Builds the pandas JSON read method. Less greedy approach that accounts for
-	 * date parsing.
-	 * https://pandas.pydata.org/pandas-docs/version/0.15.1/generated/pandas.read_csv.html
-	 * 
-	 * @param pandasImportVar
-	 * @param numpyImportVar
-	 * @param fileLocation
-	 * @param tableName
-	 * @param sep
-	 * @param quoteChar
-	 * @param escapeChar
-	 * @param encoding
-	 * @param dataTypeMaps
-	 * @return
+	 * Builds the script that reads a JSON file into a data frame with the types
+	 * that are given. Date columns are parsed as dates, and a column of an unknown
+	 * type is left for pandas to work out.
+	 *
+	 * @param pandasImportVar the name pandas is imported under
+	 * @param numpyImportVar  the name numpy is imported under
+	 * @param fileLocation    the full path of the file, which is put in quotes here
+	 * @param tableName       the variable for the data frame
+	 * @param dataTypeMaps    the type of each column by its name
+	 * @return the script
 	 */
 	public static StringBuffer buildReadJson(String pandasImportVar, String numpyImportVar, String fileLocation,
 			String tableName, Map<String, ?> dataTypeMaps) {
@@ -361,6 +392,8 @@ public class PandasSyntaxHelper {
 		StringBuffer dataMap = new StringBuffer();
 		StringBuffer dateList = new StringBuffer();
 
+		// dates go in the list of columns to parse, and any other column in the map of
+		// types
 		for (String column : dataTypeMaps.keySet()) {
 			Object inputType = dataTypeMaps.get(column);
 			SemossDataType dataType = null;
@@ -377,30 +410,33 @@ public class PandasSyntaxHelper {
 				if (dateList.length() > 0) {
 					dateList.append(",");
 				}
-				dateList.append("'").append(column).append("'");
+				dateList.append(PyUtils.pyQuote(column));
 			} else {
 				if (dataMap.length() > 0) {
 					dataMap.append(",");
 				}
-				dataMap.append("'").append(column).append("':").append(convertSemossDataType(numpyImportVar, dataType));
+				dataMap.append(PyUtils.pyQuote(column)).append(":")
+						.append(convertSemossDataType(numpyImportVar, dataType));
 			}
 		}
+		// pandas takes the types as a dict and the dates as a list
 		dataMap = new StringBuffer("{").append(dataMap).append("}");
 		dateList = new StringBuffer("[").append(dateList).append("]");
 
-		sb.append(tableName).append("=").append(pandasImportVar).append(".read_json('")
-				.append(fileLocation.replaceAll("\\\\+", "/")).append("',dtype=" + dataMap.toString())
-				.append(",convert_dates=").append(dateList).append(")");
+		sb.append(tableName).append("=").append(pandasImportVar).append(".read_json(").append(quotePath(fileLocation))
+				.append(",dtype=" + dataMap.toString()).append(",convert_dates=").append(dateList).append(")");
 
 		return sb;
 	}
 
 	/**
-	 * Maps Semoss data types to Pandas / Numpy data types.
-	 * 
-	 * @param numpyImportVar
-	 * @param type
-	 * @return
+	 * Maps a SEMOSS data type to the one pandas reads the column as. Whole numbers
+	 * are read as floats, since a float column can hold missing values. Anything
+	 * that is not a number is read as an object.
+	 *
+	 * @param numpyImportVar the name numpy is imported under
+	 * @param inputType      the type, as a {@link SemossDataType} or as its name
+	 * @return the pandas or numpy type
 	 */
 	public static String convertSemossDataType(String numpyImportVar, Object inputType) {
 		// account for string or enum type
@@ -417,13 +453,10 @@ public class PandasSyntaxHelper {
 			return numpyImportVar + ".float64";
 		} else if (type == SemossDataType.BOOLEAN) {
 			return "object";
-//			return numpyImportVar + ".bool";
 		}
 		if (type == SemossDataType.DATE) {
 			return "object";
-			// return numpyImportVar + ".datetime64";
 		} else if (type == SemossDataType.TIMESTAMP) {
-			// return numpyImportVar + ".datetime64";
 			return "object";
 		} else {
 			return "object";
@@ -431,21 +464,24 @@ public class PandasSyntaxHelper {
 	}
 
 	/**
-	 * 
-	 * @param tableName
-	 * @param fileLocation
-	 * @return
+	 * Builds the script that writes a data frame to a file with commas between the
+	 * columns, in UTF-8.
+	 *
+	 * @param tableName    the variable for the data frame
+	 * @param fileLocation the full path of the file, which is put in quotes here
+	 * @return the script
 	 */
 	public static String getWriteCsvFile(String tableName, String fileLocation) {
 		return getWriteCsvFile(tableName, fileLocation, null);
 	}
 
 	/**
-	 * 
-	 * @param tableName
-	 * @param fileLocation
-	 * @param sep
-	 * @return
+	 * Builds the script that writes a data frame to a file in UTF-8.
+	 *
+	 * @param tableName    the variable for the data frame
+	 * @param fileLocation the full path of the file, which is put in quotes here
+	 * @param sep          the column separator, or null or empty for a comma
+	 * @return the script
 	 */
 	public static String getWriteCsvFile(String tableName, String fileLocation, String sep) {
 		if (sep == null || sep.isEmpty()) {
@@ -455,22 +491,35 @@ public class PandasSyntaxHelper {
 	}
 
 	/**
-	 * 
-	 * @param tableName
-	 * @param fileLocation
-	 * @param sep
-	 * @param encoding
-	 * @return
+	 * Builds the script that writes a data frame to a file, without the index
+	 * column.
+	 *
+	 * @param tableName    the variable for the data frame
+	 * @param fileLocation the full path of the file, which is put in quotes here
+	 * @param sep          the column separator
+	 * @param encoding     the encoding, or null or empty for UTF-8
+	 * @return the script
 	 */
 	public static String getWriteCsvFile(String tableName, String fileLocation, String sep, String encoding) {
 		if (encoding == null || encoding.isEmpty()) {
 			encoding = "utf-8";
 		}
-		String readCsv = tableName + ".to_csv('" + fileLocation.replaceAll("\\\\+", "/") + "', sep='" + sep
-				+ "', encoding='" + encoding + "', index=False)";
+		String readCsv = tableName + ".to_csv(" + quotePath(fileLocation) + ", sep='" + sep + "', encoding='" + encoding
+				+ "', index=False)";
 		return readCsv;
 	}
 
+	/**
+	 * Builds the script that reads one range of an Excel sheet into a data frame.
+	 * The first row of the range holds the names of the columns.
+	 *
+	 * @param pandasImportVar the name pandas is imported under
+	 * @param fileLocation    the full path of the file, which is put in quotes here
+	 * @param tableName       the variable for the data frame
+	 * @param sheetName       the name of the sheet, which is put in quotes here
+	 * @param sheetRange      the range to read, such as {@code A1:D20}
+	 * @return the script
+	 */
 	public static String loadExcelSheet(String pandasImportVar, String fileLocation, String tableName, String sheetName,
 			String sheetRange) {
 		int[] rangeIndicies = ExcelRange.getSheetRangeIndex(sheetRange);
@@ -478,62 +527,84 @@ public class PandasSyntaxHelper {
 		int startRow = rangeIndicies[1];
 		int endCol = rangeIndicies[2];
 		int endRow = rangeIndicies[3];
-		fileLocation = fileLocation.replace("\\", "/");
 		StringBuffer sb = new StringBuffer();
-		sb.append(tableName + " = " + pandasImportVar + ".read_excel('" + fileLocation + "',");
+		sb.append(tableName + " = " + pandasImportVar + ".read_excel(" + quotePath(fileLocation) + ",");
 		// add column range
-		sb.append("sheet_name='" + sheetName + "', usecols=range(" + (startCol - 1) + ", " + endCol + "), ");
+		sb.append("sheet_name=" + PyUtils.pyQuote(sheetName) + ", usecols=range(" + (startCol - 1) + ", " + endCol
+				+ "), ");
 		// add row range
 		int rowNum = endRow - startRow;
 		sb.append("skiprows = " + (startRow - 1) + ", nrows=" + rowNum + ")");
 		return sb.toString();
 	}
 
+	/**
+	 * Builds the script that saves a data frame to a pickle file.
+	 *
+	 * @param pickleVarName the name pickle is imported under
+	 * @param tableName     the variable for the data frame
+	 * @param fileLocation  the full path of the file, which is put in quotes here
+	 * @return the script
+	 */
 	public static String getWritePandasToPickle(String pickleVarName, String tableName, String fileLocation) {
-		return pickleVarName + ".dump(" + tableName + ", open(\"" + fileLocation.replaceAll("\\\\+", "/")
-				+ "\", \"wb\"))";
-	}
-
-	public static String getReadPickleToPandas(String pandasImportVar, String fileLocation, String tableName) {
-		return tableName + " = " + pandasImportVar + ".read_pickle(\"" + fileLocation.replaceAll("\\\\+", "/") + "\")";
-		// return tableName + " = " + pickleVarName + ".load(open(\"" +
-		// fileLocation.replaceAll("\\\\+", "/") + "\", \"wb\"))";
+		return pickleVarName + ".dump(" + tableName + ", open(" + quotePath(fileLocation) + ", \"wb\"))";
 	}
 
 	/**
-	 * Reads a Parquet File using pandas. less greedy / dynamic version.
-	 * 
-	 * @param pandasImportVar
-	 * @param numpyImportVar
-	 * @param fileLocation
-	 * @param tableName
-	 * @param dataTypeMaps
-	 * @return
+	 * Builds the script that reads a pickle file into a data frame.
+	 *
+	 * @param pandasImportVar the name pandas is imported under
+	 * @param fileLocation    the full path of the file, which is put in quotes here
+	 * @param tableName       the variable for the data frame
+	 * @return the script
+	 */
+	public static String getReadPickleToPandas(String pandasImportVar, String fileLocation, String tableName) {
+		return tableName + " = " + pandasImportVar + ".read_pickle(" + quotePath(fileLocation) + ")";
+	}
+
+	/**
+	 * Builds the script that reads a Parquet file into a data frame. The file holds
+	 * the types of its columns.
+	 *
+	 * @param pandasImportVar the name pandas is imported under
+	 * @param numpyImportVar  the name numpy is imported under, which this script
+	 *                        does not need
+	 * @param fileLocation    the full path of the file, which is put in quotes here
+	 * @param tableName       the variable for the data frame
+	 * @return the script
 	 */
 	public static String getParquetFileRead(String pandasImportVar, String numpyImportVar, String fileLocation,
 			String tableName) {
 		StringBuffer script = new StringBuffer();
-		script.append(tableName).append("=").append(pandasImportVar).append(".read_parquet('")
-				.append(fileLocation.replaceAll("\\\\+", "/")).append("')");
+		script.append(tableName).append("=").append(pandasImportVar).append(".read_parquet(")
+				.append(quotePath(fileLocation)).append(")");
 		return script.toString();
 	}
 
 	/**
-	 * Merges two dataframes. if nonEqui is true, implicitly performs a join by
-	 * taking the cross product.
-	 * 
-	 * @param leftTableName
-	 * @param rightTableName
-	 * @param joinType
-	 * @param joinCols
-	 * @return
+	 * Builds the script that joins two data frames. When {@code nonEqui} is true it
+	 * pairs every left row with every right row in a cross join, and the script of
+	 * {@link #getMergeFilterSyntax} then keeps the rows that match.
+	 *
+	 * @param pandasFrameVar the name pandas is imported under
+	 * @param returnTable    the variable for the joined data frame
+	 * @param leftTableName  the variable of the left data frame
+	 * @param rightTableName the variable of the right data frame
+	 * @param joinType       {@code inner.join}, {@code left.outer.join},
+	 *                       {@code right.outer.join} or {@code outer.join}, which
+	 *                       only counts when {@code nonEqui} is false
+	 * @param joinCols       the columns to join on, each as a map of the left
+	 *                       column to the right column
+	 * @param nonEqui        whether any join compares with something other than
+	 *                       equals
+	 * @return the script
+	 * @throws IllegalArgumentException when {@code nonEqui} is false and the join
+	 *                                  type is none of the four
 	 */
 	public static String getMergeSyntax(String pandasFrameVar, String returnTable, String leftTableName,
 			String rightTableName, String joinType, List<Map<String, String>> joinCols, boolean nonEqui) {
-		/*
-		 * joinCols = [ {leftTable.Title -> rightTable.Movie} , {leftTable.Genre ->,
-		 * rightTable.Genre} ]
-		 */
+		// joinCols is a list such as [{Title: Movie}, {Genre: Genre}], with the left
+		// column as the key and the right column as the value
 
 		StringBuffer builder = new StringBuffer();
 
@@ -552,15 +623,29 @@ public class PandasSyntaxHelper {
 				builder.append("], how=\"right\")");
 			} else if (joinType.equals("outer.join")) {
 				builder.append("], how=\"outer\")");
+			} else {
+				throw new IllegalArgumentException("Unknown join type " + joinType
+						+ ". Use inner.join, left.outer.join, right.outer.join or outer.join");
 			}
 		} else {
 			builder.append(returnTable).append("=").append(pandasFrameVar).append(".merge(").append(leftTableName)
-					.append(".assign(key=0),").append(rightTableName)
-					.append(".assign(key=0),on='key').drop('key',axis=1)");
+					.append(",").append(rightTableName).append(",how='cross')");
 		}
 		return builder.toString();
 	}
 
+	/**
+	 * Builds the script that keeps the rows of a cross product that match every
+	 * join, and drops the right join columns whose name is the left column with
+	 * {@code _CTD} after it.
+	 *
+	 * @param tableName       the variable of the data frame to filter in place
+	 * @param joinCols        the columns to compare, each as a map of the left
+	 *                        column to the right column
+	 * @param joinComparators the Python comparator of each join, at the same index
+	 *                        as in {@code joinCols}
+	 * @return the script
+	 */
 	public static String getMergeFilterSyntax(String tableName, List<Map<String, String>> joinCols,
 			List<String> joinComparators) {
 		StringBuffer builder = new StringBuffer();
@@ -570,16 +655,17 @@ public class PandasSyntaxHelper {
 			if (builder.length() > 0) {
 				builder.append(" & ");
 			}
-			if (dropSyntax.length() > 0) {
-				dropSyntax.append(", ");
-			}
 			Map<String, String> joinMap = joinCols.get(i);
 			for (String lColumn : joinMap.keySet()) {
 				String rColumn = joinMap.get(lColumn);
-				builder.append("(").append(tableName).append("['").append(lColumn).append("']")
-						.append(joinComparators.get(i)).append(tableName).append("['").append(rColumn).append("'])");
+				builder.append("(").append(tableName).append("[").append(PyUtils.pyQuote(lColumn)).append("]")
+						.append(joinComparators.get(i)).append(tableName).append("[").append(PyUtils.pyQuote(rColumn))
+						.append("])");
 				if (rColumn.equals(lColumn + "_CTD")) {
-					dropSyntax.append("'" + rColumn + "'");
+					if (dropSyntax.length() > 0) {
+						dropSyntax.append(", ");
+					}
+					dropSyntax.append(PyUtils.pyQuote(rColumn));
 				}
 			}
 		}
@@ -592,11 +678,12 @@ public class PandasSyntaxHelper {
 	}
 
 	/**
-	 * Get the correct py syntax for the table join columns This uses the join
-	 * information keys since it is {leftCol -> rightCol}
-	 * 
-	 * @param builder
-	 * @param colNames
+	 * Writes the join columns of one side as quoted names with commas between them.
+	 *
+	 * @param builder  the script to add the names to
+	 * @param colNames the join columns, each as a map of the left column to the
+	 *                 right column
+	 * @param grabKeys true for the left columns, false for the right columns
 	 */
 	public static void getMergeColsSyntax(StringBuffer builder, List<Map<String, String>> colNames, boolean grabKeys) {
 		// iterate through the map
@@ -624,7 +711,7 @@ public class PandasSyntaxHelper {
 			int counter = 0;
 			int numCols = tableCols.size();
 			for (String colName : tableCols) {
-				builder.append("\"").append(colName).append("\"");
+				builder.append(PyUtils.pyQuote(colName));
 				if (counter + 1 != numCols) {
 					builder.append(",");
 				}
@@ -634,12 +721,29 @@ public class PandasSyntaxHelper {
 		}
 	}
 
+	/**
+	 * Builds the script that renames one column of a data frame in place.
+	 *
+	 * @param tableName the variable of the data frame
+	 * @param oldHeader the name of the column
+	 * @param newHeader the name to give it
+	 * @return the script
+	 */
 	public static String alterColumnName(String tableName, String oldHeader, String newHeader) {
-		return tableName + ".rename(columns={'" + oldHeader + "':'" + newHeader + "'}, inplace=True)";
+		return tableName + ".rename(columns={" + PyUtils.pyQuote(oldHeader) + ":" + PyUtils.pyQuote(newHeader)
+				+ "}, inplace=True)";
 	}
 
+	/**
+	 * Builds the script that renames columns of a data frame in place.
+	 *
+	 * @param tableName  the variable of the data frame
+	 * @param oldHeaders the names of the columns
+	 * @param newHeaders the name to give each column, at the same index as in
+	 *                   {@code oldHeaders}
+	 * @return the script
+	 */
 	public static String alterColumnNames(String tableName, String[] oldHeaders, String[] newHeaders) {
-		// create loop to generate key value pair
 		Map<String, String> headerMapping = new HashMap<>();
 		for (int i = 0; i < oldHeaders.length; i++) {
 			headerMapping.put(oldHeaders[i], newHeaders[i]);
@@ -647,18 +751,24 @@ public class PandasSyntaxHelper {
 		return alterColumnNames(tableName, headerMapping);
 	}
 
+	/**
+	 * Builds the script that renames columns of a data frame in place.
+	 *
+	 * @param tableName     the variable of the data frame
+	 * @param oldNewHeaders the name to give each column, by its current name
+	 * @return the script
+	 */
 	public static String alterColumnNames(String tableName, Map<String, String> oldNewHeaders) {
-		// create loop to generate key value pair
 		int numRenames = oldNewHeaders.size();
 		StringBuilder keyValues = new StringBuilder();
 		int i = 1;
 		for (String oldHeader : oldNewHeaders.keySet()) {
 			String newHeader = oldNewHeaders.get(oldHeader);
+			keyValues.append(PyUtils.pyQuote(oldHeader)).append(":").append(PyUtils.pyQuote(newHeader));
 			if (i == numRenames) {
-				keyValues.append("'" + oldHeader + "':'" + newHeader + "'");
 				break;
 			} else {
-				keyValues.append("'" + oldHeader + "':'" + newHeader + "',");
+				keyValues.append(",");
 			}
 			i++;
 		}
@@ -666,20 +776,22 @@ public class PandasSyntaxHelper {
 	}
 
 	/**
-	 * Generate an alter statement to add new columns, taking into consideration
-	 * joins and new column alias's
-	 * 
-	 * @param tableName
-	 * @param existingColumns
-	 * @param newColumns
-	 * @param joins
-	 * @param newColumnAlias
-	 * @return
+	 * Builds the expression for a data frame with its current columns and the new
+	 * ones, which start out empty. A new column that is joined on is left out,
+	 * since its values are in the left join column.
+	 *
+	 * @param tableName           the variable of the data frame
+	 * @param curHeaders          the columns the data frame has
+	 * @param newColumnsToTypeMap the type of each new column by its name, which can
+	 *                            be {@code table__column}
+	 * @param joins               the joins whose right columns are left out
+	 * @param newColumnAlias      the name to give a new column, by its name without
+	 *                            the table
+	 * @return the expression
 	 */
 	public static String alterMissingColumns(String tableName, String[] curHeaders,
 			Map<String, SemossDataType> newColumnsToTypeMap, List<Join> joins, Map<String, String> newColumnAlias) {
 		List<String> newColumnsToAdd = new Vector<String>();
-		List<SemossDataType> newColumnsToAddTypes = new Vector<SemossDataType>();
 
 		// get all the join columns
 		List<String> joinColumns = new Vector<String>();
@@ -692,7 +804,6 @@ public class PandasSyntaxHelper {
 		}
 
 		for (String newColumn : newColumnsToTypeMap.keySet()) {
-			SemossDataType newColumnType = newColumnsToTypeMap.get(newColumn);
 			// modify the header
 			if (newColumn.contains("__")) {
 				newColumn = newColumn.split("__")[1];
@@ -709,12 +820,7 @@ public class PandasSyntaxHelper {
 			} else {
 				newColumnsToAdd.add(newColumn);
 			}
-			// and store the type at the same index
-			// in its list
-			newColumnsToAddTypes.add(newColumnType);
 		}
-
-		// TODO: account for column types
 
 		StringBuffer command = new StringBuffer(tableName).append(".reindex(columns=[");
 		// add current headers
@@ -726,54 +832,70 @@ public class PandasSyntaxHelper {
 		int numNew = newColumnsToAdd.size();
 		for (int i = 0; i < numNew; i++) {
 			String newCol = newColumnsToAdd.get(i);
-			SemossDataType newColType = newColumnsToAddTypes.get(i);
-
 			command.append("\"").append(newCol).append("\"");
 			if ((i + 1) < numNew) {
 				command.append(",");
 			}
-
-			// if(newColType == SemossDataType.DOUBLE) {
-			// command.append(newColSyntax).append(" <-
-			// as.numeric(").append(newColSyntax).append(");");
-			// } else if(newColType == SemossDataType.INT) {
-			// command.append(newColSyntax).append(" <-
-			// as.integer(").append(newColSyntax).append(");");
-			// } else {
-			// command.append(newColSyntax).append(" <-
-			// as.character(").append(newColSyntax).append(");");
-			// }
 		}
 
 		command.append("])");
 		return command.toString();
 	}
 
-	// gets the number of rows in a given data frame
+	/**
+	 * Builds the expression for the number of rows of a data frame.
+	 *
+	 * @param tableName the variable of the data frame
+	 * @return the expression
+	 */
 	public static String getDFLength(String tableName) {
 		String dfLength = "len(" + tableName + ".index)";
 		return dfLength;
 	}
 
-	// gets all the columns as an array
+	/**
+	 * Builds the expression for the names of the columns of a data frame as a list.
+	 *
+	 * @param tableName the variable of the data frame
+	 * @return the expression
+	 */
 	public static String getColumns(String tableName) {
 		String cols = "list(" + tableName + ".columns)";
 		return cols;
 	}
 
-	// get all types
-	// this needs to be used in combination with get columns
+	/**
+	 * Builds the expression for the types of the columns of a data frame as a list,
+	 * in the same order as {@link #getColumns}.
+	 *
+	 * @param tableName the variable of the data frame
+	 * @return the expression
+	 */
 	public static String getTypes(String tableName) {
 		String types = "list(" + tableName + ".dtypes.astype(str))";
 		return types;
 	}
 
+	/**
+	 * Builds the expression for the type of one column.
+	 *
+	 * @param tableName the variable of the data frame
+	 * @param column    the name of the column
+	 * @return the expression
+	 */
 	public static String getColumnType(String tableName, String column) {
-		String types = tableName + "['" + column + "'].dtype.name";
+		String types = tableName + "[" + PyUtils.pyQuote(column) + "].dtype.name";
 		return types;
 	}
 
-	// gets the record
+	/**
+	 * Builds the script that changes the type of one column.
+	 *
+	 * @param tableName the variable of the data frame
+	 * @param colName   the name of the column
+	 * @param type      the pandas type to convert the column to
+	 * @return the script
+	 */
 	public static String getColumnChange(String tableName, String colName, String type) {
 		String typeChanger = tableName + "['" + colName + "'] = " + tableName + "['" + colName + "'].astype('" + type
 				+ "')";
@@ -793,11 +915,13 @@ public class PandasSyntaxHelper {
 	}
 
 	/**
-	 * Create a pandas vector from a java vector
-	 * 
-	 * @param row      The object[] to convert
-	 * @param dataType The data type for each entry in the object[]
-	 * @return String containing the equivalent r column vector
+	 * Writes values as a Python list in round brackets, ready to follow a call such
+	 * as {@code .isin}. Without a type, the type of each value decides how it is
+	 * written.
+	 *
+	 * @param row      the values
+	 * @param dataType the type of the values, or null when it is not known
+	 * @return the list, such as {@code (['a','b'])}
 	 */
 	public static String createPandasColVec(List<Object> row, SemossDataType dataType) {
 		StringBuffer str = new StringBuffer("([");
@@ -805,23 +929,19 @@ public class PandasSyntaxHelper {
 		int size = row.size();
 		for (; i < size; i++) {
 			if (SemossDataType.STRING == dataType || SemossDataType.FACTOR == dataType) {
-				String escaper = row.get(i) + "";
-				escaper = escaper.replace("'", "\\'");
-				str.append("'").append(escaper).append("'");
+				str.append(PyUtils.pyQuote(row.get(i) + ""));
 			} else if (SemossDataType.INT == dataType || SemossDataType.DOUBLE == dataType) {
 				str.append(row.get(i).toString());
 			} else if (SemossDataType.DATE == dataType) {
-				str.append("np.datetime64(\"" + row.get(i).toString() + "\")");
+				str.append("np.datetime64(" + PyUtils.pyQuote(row.get(i).toString()) + ")");
 			} else if (SemossDataType.TIMESTAMP == dataType) {
-				str.append("np.datetime64(\"" + row.get(i).toString() + "\")");
+				str.append("np.datetime64(" + PyUtils.pyQuote(row.get(i).toString()) + ")");
 			} else {
 				// just in case this is not defined yet...
 				// see the type of the value and add it in based on that
 				if (dataType == null) {
 					if (row.get(i) instanceof String) {
-						String escaper = row.get(i) + "";
-						escaper = escaper.replace("'", "\\'");
-						str.append("'").append(escaper).append("'");
+						str.append(PyUtils.pyQuote((String) row.get(i)));
 					} else {
 						str.append(row.get(i));
 					}
@@ -838,6 +958,15 @@ public class PandasSyntaxHelper {
 		return str.toString();
 	}
 
+	/**
+	 * Writes one value the way a filter compares a column of the given type with
+	 * it: text in quotes, a date as a numpy date and a number as it is.
+	 *
+	 * @param value    the value
+	 * @param dataType the type of the column, or null to go by the type of the
+	 *                 value
+	 * @return the value as text of the script
+	 */
 	public static String formatFilterValue(Object value, SemossDataType dataType) {
 		if (SemossDataType.STRING == dataType) {
 			return "'" + value + "'";
@@ -862,13 +991,22 @@ public class PandasSyntaxHelper {
 		}
 	}
 
+	/**
+	 * Builds the script that renames the columns of a data frame to names that are
+	 * safe to use as headers, as {@link HeadersException#getCleanHeaders} makes
+	 * them.
+	 *
+	 * @param frameName the variable of the data frame, which is changed in place
+	 * @param colNames  the names of its columns
+	 * @return the script
+	 */
 	public static String cleanFrameHeaders(String frameName, String[] colNames) {
 		HeadersException headerChecker = HeadersException.getInstance();
 		String[] pyColNames = headerChecker.getCleanHeaders(colNames);
-		// update frame header names in R
+		// map each column name to its clean name
 		StringBuffer colRen = new StringBuffer("{");
 		for (int i = 0; i < colNames.length; i++) {
-			colRen.append("'").append(colNames[i]).append("':'").append(pyColNames[i]).append("'");
+			colRen.append(PyUtils.pyQuote(colNames[i])).append(":").append(PyUtils.pyQuote(pyColNames[i]));
 			if (i < colNames.length - 1) {
 				colRen.append(", ");
 			}
@@ -879,11 +1017,11 @@ public class PandasSyntaxHelper {
 	}
 
 	/**
-	 * Set the column names for a frame
-	 * 
-	 * @param tableName
-	 * @param headers   the new column names to use
-	 * @return
+	 * Builds the script that names all columns of a data frame, in order.
+	 *
+	 * @param tableName the variable of the data frame
+	 * @param headers   the new column names, one for every column
+	 * @return the script
 	 */
 	public static String setColumnNames(String tableName, String[] headers) {
 		StringBuffer sb = new StringBuffer();
@@ -893,7 +1031,7 @@ public class PandasSyntaxHelper {
 			} else {
 				sb.append(",");
 			}
-			sb.append("'").append(headers[headerIndex]).append("'");
+			sb.append(PyUtils.pyQuote(headers[headerIndex]));
 		}
 		sb.append("]");
 		String headerS = tableName + ".columns=" + sb.toString();
@@ -901,27 +1039,29 @@ public class PandasSyntaxHelper {
 	}
 
 	/**
-	 * Filters a data frame on specified columns.
-	 * 
-	 * @param tableName
-	 * @param newTableName
-	 * @param columns
-	 * @return
+	 * Builds the script that keeps only the given columns of a data frame, in the
+	 * order given.
+	 *
+	 * @param tableName    the variable of the data frame
+	 * @param newTableName the variable for the result
+	 * @param columns      the names of the columns, where null or an empty list
+	 *                     keeps all
+	 * @return the script
 	 */
 	public static String filterByColumn(String tableName, String newTableName, List<String> columns) {
 		StringBuffer sb = new StringBuffer();
-		if (columns.isEmpty() || columns == null) {
+		if (columns == null || columns.isEmpty()) {
 			return newTableName + "=" + tableName;
 		}
 		sb.append("[");
 
 		if (columns.size() == 1) {
-			sb.append("'" + columns.get(0) + "'");
+			sb.append(PyUtils.pyQuote(columns.get(0)));
 		} else {
 			for (int i = 0; i < columns.size() - 1; i++) {
-				sb.append("'" + columns.get(i) + "', ");
+				sb.append(PyUtils.pyQuote(columns.get(i)) + ", ");
 			}
-			sb.append("'" + columns.get(columns.size() - 1) + "'");
+			sb.append(PyUtils.pyQuote(columns.get(columns.size() - 1)));
 		}
 		sb.append("]");
 
@@ -930,13 +1070,17 @@ public class PandasSyntaxHelper {
 	}
 
 	/**
-	 * Filters a data frame by taking a slice based on index values.
-	 * 
-	 * @param tableName
-	 * @param newTableName
-	 * @param rowEnd
-	 * @param rowStart
-	 * @return
+	 * Builds the script that keeps the rows between two positions, or between two
+	 * labels when either of them is not a whole number.
+	 *
+	 * @param tableName    the variable of the data frame
+	 * @param newTableName the variable for the result
+	 * @param indexEnd     the position or label to end at, as a string
+	 * @param indexStart   the position or label to start at, as a string, or null
+	 *                     to start at the first row
+	 * @return the script
+	 * @throws IllegalArgumentException when there is no start and the end is a
+	 *                                  label
 	 */
 	public static String filterRowBySlice(String tableName, String newTableName, Object indexEnd, Object indexStart) {
 		boolean nullPassed = false;
@@ -960,17 +1104,19 @@ public class PandasSyntaxHelper {
 	}
 
 	/**
-	 * Filters data frame by rows, either numeric or label.
-	 * 
-	 * @param tableName
-	 * @param newTableName
-	 * @param rowIndex
-	 * @return
+	 * Builds the script that keeps the given rows, by position when all of them are
+	 * whole numbers and by label otherwise.
+	 *
+	 * @param tableName    the variable of the data frame
+	 * @param newTableName the variable for the result
+	 * @param rowIndex     the positions or labels, where null or an empty list
+	 *                     keeps all
+	 * @return the script
 	 */
 	public static String filterByRow(String tableName, String newTableName, List<String> rowIndex) {
 		StringBuffer sb = new StringBuffer();
 
-		if (rowIndex.isEmpty() || rowIndex == null) {
+		if (rowIndex == null || rowIndex.isEmpty()) {
 			String script = newTableName + " = " + tableName;
 			return script;
 		}
@@ -1011,15 +1157,17 @@ public class PandasSyntaxHelper {
 	}
 
 	/**
-	 * Filter pandas data frame by specified value and operator. Handles both
-	 * numeric and object value types.
-	 * 
-	 * @param tableName
-	 * @param newTableName
-	 * @param columnName
-	 * @param operator
-	 * @param value
-	 * @return
+	 * Builds the script that keeps the rows where a column compares to one value.
+	 * Text that is a number is compared as a number, and any other text in quotes.
+	 *
+	 * @param tableName    the variable of the data frame
+	 * @param newTableName the variable for the result
+	 * @param columnName   the column to compare
+	 * @param operator     one of {@link #OPERATOR_LIST}, and only equal or not
+	 *                     equal for a value that is not a number
+	 * @param value        the value, as a string
+	 * @return the script
+	 * @throws IllegalArgumentException when the operator does not fit the value
 	 */
 	public static String filterBySingleValue(String tableName, String newTableName, String columnName, String operator,
 			Object value) {
@@ -1046,15 +1194,16 @@ public class PandasSyntaxHelper {
 	}
 
 	/**
-	 * Filters a data frame using boolean expressions on multiple values in a single
-	 * column.
-	 * 
-	 * @param tableName
-	 * @param newTableName
-	 * @param columnName
-	 * @param values
-	 * @param negation     -- default to null
-	 * @return
+	 * Builds the script that keeps the rows where a column has one of the given
+	 * values. The values are compared as numbers when all of them are numbers, and
+	 * as text otherwise.
+	 *
+	 * @param tableName    the variable of the data frame
+	 * @param newTableName the variable for the result
+	 * @param columnName   the column to compare
+	 * @param values       the values, where null or an empty list keeps all rows
+	 * @param negation     {@code ~} to keep the other rows, or null
+	 * @return the script
 	 */
 	public static String filterByMultipleValues(String tableName, String newTableName, String columnName,
 			List<String> values, Object negation) {
@@ -1063,7 +1212,7 @@ public class PandasSyntaxHelper {
 		}
 		StringBuffer sb = new StringBuffer();
 
-		if (values.isEmpty() || values == null) {
+		if (values == null || values.isEmpty()) {
 			String script = newTableName + " = " + tableName;
 			return script;
 		}
@@ -1107,15 +1256,15 @@ public class PandasSyntaxHelper {
 	}
 
 	/**
-	 * Filters a data frame by whether a specified column contains an expression.
-	 * Requirements are that columnType is object.
-	 * 
-	 * @param tableName
-	 * @param newTableName
-	 * @param columnName
-	 * @param expression
-	 * @param negation     -- default to null
-	 * @return
+	 * Builds the script that keeps the rows where a text column contains an
+	 * expression.
+	 *
+	 * @param tableName    the variable of the data frame
+	 * @param newTableName the variable for the result
+	 * @param columnName   the column to search, which has to hold text
+	 * @param expression   the regular expression to look for
+	 * @param negation     {@code ~} to keep the other rows, or null
+	 * @return the script
 	 */
 	public static String filterByExpression(String tableName, String newTableName, String columnName, Object expression,
 			Object negation) {
@@ -1128,15 +1277,16 @@ public class PandasSyntaxHelper {
 	}
 
 	/**
-	 * Filters a data frame by selecting all rows between 2 values.
-	 * 
-	 * @param tableName
-	 * @param newTableName
-	 * @param columnName
-	 * @param floor
-	 * @param ceiling
-	 * @param negation     -- default to null
-	 * @return
+	 * Builds the script that keeps the rows where a column is between two numbers,
+	 * both included.
+	 *
+	 * @param tableName    the variable of the data frame
+	 * @param newTableName the variable for the result
+	 * @param columnName   the column to compare
+	 * @param floor        the lowest number
+	 * @param ceiling      the highest number
+	 * @param negation     {@code ~} to keep the other rows, or null
+	 * @return the script
 	 */
 	public static String filterBetweenNumbers(String tableName, String newTableName, String columnName, Object floor,
 			Object ceiling, Object negation) {

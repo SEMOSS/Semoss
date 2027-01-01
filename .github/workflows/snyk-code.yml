@@ -8,13 +8,13 @@ jobs:
     name: SAST Scan
     runs-on: codebuild-semoss-github-runner-${{ github.run_id }}-${{ github.run_attempt }}
     container:
-      image: quay.io/semoss/test-quay:ubuntu-dind
+      image: quay.io/semoss/dind-builder:latest
     permissions:
       contents: read
       security-events: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Snyk
         uses: snyk/actions/setup@master

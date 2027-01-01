@@ -165,8 +165,16 @@ public final class CatalogDependencySync {
 	}
 
 	/**
-	 * An engine's smss references, the guardrails its pipeline.json runs (but for a
-	 * guardrail's own), and a model router's routes, recorded in one transaction
+	 * Records an engine's smss references, the guardrails its pipeline.json runs
+	 * (but for a guardrail's own), and a model router's routes, in one transaction.
+	 *
+	 * @param user     who asks, recorded on each row
+	 * @param engineId the engine id
+	 * @throws IllegalStateException when the engine cannot be loaded, or its
+	 *                               pipeline.json or router.json cannot be parsed;
+	 *                               nothing is written then
+	 * @throws Exception             when one of its files cannot be read or its
+	 *                               dependencies cannot be recorded
 	 */
 	public static void syncEngine(User user, String engineId) throws Exception {
 		IEngine engine = Utility.getEngine(engineId);
@@ -176,7 +184,17 @@ public final class CatalogDependencySync {
 		syncEngine(user, engine);
 	}
 
-	/** {@link #syncEngine(User, String)} for an engine already loaded */
+	/**
+	 * Does what {@link #syncEngine(User, String)} does, for an engine that is
+	 * already loaded.
+	 *
+	 * @param user   who asks, recorded on each row
+	 * @param engine the engine
+	 * @throws IOException           when its pipeline.json or router.json cannot be
+	 *                               read
+	 * @throws IllegalStateException when its pipeline.json or router.json cannot be
+	 *                               parsed; nothing is written then
+	 */
 	static void syncEngine(User user, IEngine engine) throws IOException {
 		Properties smss = engine.getSmssProp();
 		String pipelineName = pipelineFileName(smss);
@@ -211,8 +229,7 @@ public final class CatalogDependencySync {
 		}
 		String assetsFolder = EngineUtility.getSpecificEngineAssetsFolder(engineType, engineId, engineName);
 		String pipelineName = pipelineFileName(smss);
-		File pipelineFile = pipelineName == null ? null
-				: new File((assetsFolder + "/" + pipelineName).replace("\\", "/"));
+		File pipelineFile = pipelineName == null ? null : Utility.fileInFolder(assetsFolder, pipelineName);
 		File routerConfigFile = null;
 		if (isModelRouter(smss)) {
 			String configName = smss.getProperty(ModelRouterEngine.ROUTER_CONFIG);
@@ -221,7 +238,7 @@ public final class CatalogDependencySync {
 			}
 			String routerAssetsFolder = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.MODEL,
 					engineId, engineName);
-			routerConfigFile = new File((routerAssetsFolder + "/" + configName.trim()).replace("\\", "/"));
+			routerConfigFile = Utility.fileInFolder(routerAssetsFolder, configName);
 		}
 		saveEngineDependencies(user, engineId, engineType, smss, pipelineFile, routerConfigFile);
 	}
@@ -260,7 +277,7 @@ public final class CatalogDependencySync {
 
 	/**
 	 * Whether an engine's smss names a model router class, without loading the
-	 * engine
+	 * engine. A class that cannot be found or linked is not one.
 	 */
 	private static boolean isModelRouter(Properties smss) {
 		String className = smss.getProperty(Constants.ENGINE_TYPE);
@@ -312,9 +329,9 @@ public final class CatalogDependencySync {
 	}
 
 	/**
-	 * An agent's tools, knowledge, skills, model and subagents, from the resources
-	 * and the config json it has saved. An agent with no config json records no
-	 * model or subagents.
+	 * Records an agent's tools, knowledge, skills, model and subagents, from the
+	 * resources and the config json it has saved. An agent with no config json
+	 * records no model or subagents.
 	 *
 	 * @param user        who asks or who saved the agent, recorded on each row
 	 * @param workspaceId the agent's id
@@ -368,11 +385,13 @@ public final class CatalogDependencySync {
 	}
 
 	/**
-	 * The engines, apps and agents an automation's nodes use. A workflow with no
-	 * nodes records none. A missing definition file is refused before the read,
-	 * since {@link AutomationDefinitionService#load} gives an empty workflow for
-	 * it, which would clear the nodes.
+	 * Records the engines, apps and agents an automation's nodes use. A workflow
+	 * with no nodes records none. A missing definition file is refused before the
+	 * read, since {@link AutomationDefinitionService#load} gives an empty workflow
+	 * for it, which would clear the nodes.
 	 *
+	 * @param user      who asks, recorded on each row
+	 * @param projectId the automation's id
 	 * @throws IllegalStateException when the automation, or its saved definition,
 	 *                               cannot be found or parsed
 	 */
@@ -426,10 +445,10 @@ public final class CatalogDependencySync {
 	}
 
 	/**
-	 * A blocks app's BLOCK_ENGINE dependencies, read from its saved blocks json. An
-	 * app with no blocks json records none. The file is read here rather than
-	 * through {@link IProject#getBlocksEngineDependencies()}, which gives null both
-	 * for no blocks json and for one it cannot read.
+	 * Records a blocks app's BLOCK_ENGINE dependencies, read from its saved blocks
+	 * json. An app with no blocks json records none. The file is read here rather
+	 * than through {@link IProject#getBlocksEngineDependencies()}, which gives null
+	 * both for no blocks json and for one it cannot read.
 	 *
 	 * @param user      who asks or who saved the blocks, recorded on each row
 	 * @param projectId the app's id
@@ -473,8 +492,8 @@ public final class CatalogDependencySync {
 	}
 
 	/**
-	 * A code app's CODE_REFERENCE dependencies: the engine and project ids found in
-	 * its files.
+	 * Records a code app's CODE_REFERENCE dependencies: the engine and project ids
+	 * found in its files.
 	 *
 	 * @param user      who asks, recorded on each row
 	 * @param projectId the app's id

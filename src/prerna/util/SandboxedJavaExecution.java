@@ -38,9 +38,12 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.nio.file.FileSystems;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
@@ -64,11 +67,11 @@ import prerna.security.SensitiveKeys;
  * 
  * <pre>{@code
  * 
- * SandboxedPaths.setSandboxRootForCurrentThread(user.getChrootPath());
+ * SandboxedJavaExecution.setSandboxRootForCurrentThread(user.getUserSymlinkHelper().getUserChrootFolder());
  * try {
  * 	// run reactor code
  * } finally {
- * 	SandboxedPaths.clearSandboxRootForCurrentThread();
+ * 	SandboxedJavaExecution.clearSandboxRootForCurrentThread();
  * }
  * }</pre>
  * 
@@ -77,11 +80,11 @@ import prerna.security.SensitiveKeys;
  *
  * <h3>Symlink support</h3>
  * <p>
- * Path validation uses {@link Path#normalize()}. This prevents {@code ../}
- * traversal while allowing admin-placed symlinks inside the chroot to be
- * followed transparently at I/O time. Reactor code cannot exploit this because
- * {@code Files.createSymbolicLink()} is blocked by the bytecode transformer,
- * closing the user-created symlink escape vector.
+ * A path is checked after {@link Path#normalize()}, so {@code ../} steps are
+ * worked out first. The links the platform places inside the chroot, such as
+ * those to the projects of the user, are followed when a file is opened. The
+ * class loader turns {@code Files.createSymbolicLink()} in reactor code into
+ * {@link #blockSymlinkCreation()}.
  */
 public final class SandboxedJavaExecution {
 
@@ -104,8 +107,8 @@ public final class SandboxedJavaExecution {
 	private static final ThreadLocal<String> THREAD_SANDBOX_ROOT = new ThreadLocal<>();
 
 	/**
-	 * Global fallback root used when no thread-local has been set. {@code null}
-	 * disables sandboxing (not recommended in production).
+	 * Global fallback root used when no thread-local has been set, or {@code null}
+	 * for none.
 	 */
 	private static volatile String globalSandboxRoot = null;
 
@@ -127,8 +130,8 @@ public final class SandboxedJavaExecution {
 					"os.name", "os.arch", "os.version",
 					// Path / encoding conventions (safe - no server-specific paths)
 					"file.separator", "path.separator", "line.separator", "file.encoding", "sun.jnu.encoding",
-					// Temp dir - reactors may need this; sandbox transforms actual File/Path
-					// usage anyway so the value alone cannot bypass path controls
+					// Temp dir, which reactors may need; a file opened below it follows the same
+					// path rule as any other
 					"java.io.tmpdir",
 					// TLS protocol & cipher configuration (not credentials or keystore paths)
 					"https.protocols", "https.cipherSuites", "jdk.tls.client.protocols", "jdk.tls.server.protocols",
@@ -155,7 +158,7 @@ public final class SandboxedJavaExecution {
 	 * (allow-list the key, expose its real value).</li>
 	 * </ul>
 	 */
-	private static final ConcurrentHashMap<String, String> PLATFORM_PROPERTIES = new ConcurrentHashMap<>();
+	private static final Map<String, String> PLATFORM_PROPERTIES = new ConcurrentHashMap<>();
 
 	private SandboxedJavaExecution() {
 	}
@@ -189,6 +192,9 @@ public final class SandboxedJavaExecution {
 	 * Sandboxed replacement for {@code System.getProperty(String)}. Returns the
 	 * property value if the key is in {@link #DEFAULT_SAFE_PROPERTIES} or was
 	 * registered via {@link #addPlatformProperties}, otherwise {@code null}.
+	 *
+	 * @param key the name of the property, or null
+	 * @return the value, or null when the property is not set or not allowed
 	 */
 	public static String sandboxedGetProperty(String key) {
 		if (key == null) {
@@ -207,6 +213,11 @@ public final class SandboxedJavaExecution {
 	/**
 	 * Sandboxed replacement for {@code System.getProperty(String, String)}. Returns
 	 * the property value when the key is allowed, otherwise {@code defaultValue}.
+	 *
+	 * @param key          the name of the property, or null
+	 * @param defaultValue what to return when the property is not set or not
+	 *                     allowed
+	 * @return the value or the default
 	 */
 	public static String sandboxedGetProperty(String key, String defaultValue) {
 		if (key == null) {
@@ -270,16 +281,18 @@ public final class SandboxedJavaExecution {
 	/**
 	 * Sets the sandbox root for the <em>current thread</em> to the given user
 	 * chroot path. Must be matched with {@link #clearSandboxRootForCurrentThread()}
-	 * in a {@code finally} block.
+	 * in a {@code finally} block, or with setting the root the thread had before
+	 * where one piece of reactor code can run inside another.
 	 *
 	 * <p>
 	 * Typical call site - the executor that launches reactor code:
 	 * 
 	 * <pre>{@code
-	 * SandboxedPaths.setSandboxRootForCurrentThread(user.getChrootPath());
+	 * SandboxedJavaExecution.setSandboxRootForCurrentThread(user.getUserSymlinkHelper().getUserChrootFolder());
 	 * }</pre>
 	 *
-	 * @param chrootPath absolute path to the user's chroot directory
+	 * @param chrootPath absolute path to the user's chroot directory, or null for
+	 *                   none
 	 */
 	public static void setSandboxRootForCurrentThread(String chrootPath) {
 		if (chrootPath == null) {
@@ -291,8 +304,8 @@ public final class SandboxedJavaExecution {
 
 	/**
 	 * Removes the thread-local sandbox root. Always call this in a {@code finally}
-	 * block after reactor code finishes to prevent the chroot path leaking to
-	 * subsequent work on the same thread.
+	 * block after reactor code finishes, so the next work on the same thread starts
+	 * without it.
 	 */
 	public static void clearSandboxRootForCurrentThread() {
 		THREAD_SANDBOX_ROOT.remove();
@@ -300,27 +313,30 @@ public final class SandboxedJavaExecution {
 
 	/**
 	 * The sandbox root set on the current thread, without the global fallback, so
-	 * work handed to another thread can open files in the same folder.
+	 * work handed to another thread can open files in the same folder, and a nested
+	 * run can put it back.
 	 *
 	 * @return the user's chroot folder, or null when none is set on this thread
 	 */
-	static String sandboxRootForCurrentThread() {
+	public static String sandboxRootForCurrentThread() {
 		return THREAD_SANDBOX_ROOT.get();
 	}
 
 	/**
 	 * Sets a global sandbox root used as a fallback when no thread-local root has
-	 * been configured. Pass {@code null} to disable global sandboxing.
+	 * been configured.
 	 *
-	 * @param root absolute path to the sandbox root
+	 * @param root absolute path to the sandbox root, or null for none
 	 */
 	public static void setGlobalSandboxRoot(String root) {
 		globalSandboxRoot = root == null ? null : Path.of(root).toAbsolutePath().normalize().toString();
 	}
 
 	/**
-	 * Returns the sandbox root for the current thread: the thread-local value if
-	 * set, otherwise the global fallback, otherwise {@code null} (no sandboxing).
+	 * Finds the sandbox root for the current thread: the thread-local value if set,
+	 * otherwise the global fallback.
+	 *
+	 * @return the root, or null when neither is set
 	 */
 	private static String getEffectiveSandboxRoot() {
 		String threadRoot = THREAD_SANDBOX_ROOT.get();
@@ -334,15 +350,16 @@ public final class SandboxedJavaExecution {
 	 * normalized path string ready for use in I/O operations.
 	 *
 	 * <p>
-	 * Security guarantee: the normalized path must start with the sandbox root.
-	 * This prevents {@code ../} traversal and absolute paths outside the chroot.
-	 * Symlinks are not resolved here - they are followed at I/O time by the OS,
-	 * which is safe because {@code Files.createSymbolicLink()} is blocked by the
-	 * bytecode transformer.
+	 * Security guarantee: the normalized path starts with the sandbox root, and
+	 * still does after {@link Utility#normalizePath(String)}, which platform
+	 * helpers tidy a path with once more. An absolute path outside the root is read
+	 * as one from the root, as in a real chroot. Links are followed by the
+	 * operating system when the file is opened.
 	 *
 	 * @param rawPath path as provided by reactor code
-	 * @return sanitized path
-	 * @throws SecurityException if the path would escape the sandbox root
+	 * @return sanitized path, or the path as given when chroot is off
+	 * @throws SecurityException if the path leads out of the sandbox root, or the
+	 *                           thread has no root while chroot is on
 	 */
 	static String sanitize(String rawPath) {
 		String root = getEffectiveSandboxRoot();
@@ -371,10 +388,28 @@ public final class SandboxedJavaExecution {
 		} else {
 			resolved = base.resolve(rawPath).normalize();
 		}
-		if (!resolved.startsWith(root)) {
+		if (!resolved.startsWith(root) || !staysInsideWhenTidied(root, resolved)) {
 			throw new SecurityException("Path escape attempt blocked by project reactor sandbox: " + rawPath);
 		}
 		return resolved.toString();
+	}
+
+	/**
+	 * Checks a path as a platform helper sees it. {@link Utility#normalizePath}
+	 * turns full-width dots and slashes into plain ones, so a folder name made of
+	 * them becomes a step up.
+	 *
+	 * @param root     the sandbox root
+	 * @param resolved the path below it
+	 * @return whether the tidied path is still inside the root
+	 */
+	private static boolean staysInsideWhenTidied(String root, Path resolved) {
+		try {
+			return Path.of(Utility.normalizePath(resolved.toString())).startsWith(Utility.normalizePath(root));
+		} catch (IllegalArgumentException e) {
+			classLogger.debug("The path climbs above the root folder once it is tidied", e);
+			return false;
+		}
 	}
 
 	/**
@@ -396,18 +431,57 @@ public final class SandboxedJavaExecution {
 
 	// ------------------------------------------------------------------ File
 
+	/**
+	 * Sandboxed replacement for {@code new File(String)}. All the methods of this
+	 * class that take a path use this rule: a path that is not below the sandbox
+	 * root yet is read from there, also when it is absolute.
+	 *
+	 * @param path the path the project passed
+	 * @return the file inside the sandbox root
+	 * @throws SecurityException if the path leads out of the sandbox root
+	 */
 	public static File file(String path) {
 		return new File(sanitize(path));
 	}
 
+	/**
+	 * Sandboxed replacement for {@code new File(String, String)}.
+	 *
+	 * @param parent the path of the folder, or null to use the child path alone
+	 * @param child  the path in it
+	 * @return the file inside the sandbox root
+	 * @throws SecurityException if the path leads out of the sandbox root
+	 */
 	public static File file(String parent, String child) {
+		if (parent == null) {
+			return file(child);
+		}
 		return new File(sanitize(parent + File.separator + child));
 	}
 
+	/**
+	 * Sandboxed replacement for {@code new File(File, String)}.
+	 *
+	 * @param parent the folder, or null to use the child path alone
+	 * @param child  the path in it
+	 * @return the file inside the sandbox root
+	 * @throws SecurityException if the path leads out of the sandbox root
+	 */
 	public static File file(File parent, String child) {
+		if (parent == null) {
+			return file(child);
+		}
 		return new File(sanitize(parent.getAbsolutePath() + File.separator + child));
 	}
 
+	/**
+	 * Sandboxed replacement for {@code new File(URI)}, which uses the path of the
+	 * address alone.
+	 *
+	 * @param uri the address of the file
+	 * @return the file inside the sandbox root
+	 * @throws SecurityException if the path leads out of the sandbox root
+	 */
 	public static File file(URI uri) {
 		return new File(sanitize(uri.getPath()));
 	}
@@ -417,6 +491,9 @@ public final class SandboxedJavaExecution {
 	 * chroot-relative form. E.g. {@code /chroot/user123/data.txt} becomes
 	 * {@code /data.txt}. If no sandbox root is active or the path is not under the
 	 * root, the value is returned unchanged.
+	 *
+	 * @param abs the absolute path
+	 * @return the path as reactor code sees it
 	 */
 	private static String stripChrootPrefix(String abs) {
 		String root = getEffectiveSandboxRoot();
@@ -427,20 +504,33 @@ public final class SandboxedJavaExecution {
 		return stripped.isEmpty() ? "/" : stripped;
 	}
 
-	/** Sandboxed replacement for {@code File.getAbsolutePath()}. */
+	/**
+	 * Sandboxed replacement for {@code File.getAbsolutePath()}.
+	 *
+	 * @param file the file the project holds
+	 * @return its absolute path, seen from the sandbox root
+	 */
 	public static String sandboxedGetAbsolutePath(File file) {
 		return stripChrootPrefix(file.getAbsolutePath());
 	}
 
 	/**
-	 * Sandboxed replacement for {@code File.getCanonicalPath()}. Falls back to
-	 * {@code getAbsolutePath()} if the canonical path cannot be resolved.
+	 * Sandboxed replacement for {@code File.getCanonicalPath()}.
+	 *
+	 * @param file the file the project holds
+	 * @return its canonical path, seen from the sandbox root when it is below it
+	 * @throws java.io.IOException when the canonical path cannot be worked out
 	 */
 	public static String sandboxedGetCanonicalPath(File file) throws java.io.IOException {
 		return stripChrootPrefix(file.getCanonicalPath());
 	}
 
-	/** Sandboxed replacement for {@code File.toPath()}. */
+	/**
+	 * Sandboxed replacement for {@code File.toPath()}.
+	 *
+	 * @param file the file the project holds
+	 * @return its absolute path, seen from the sandbox root
+	 */
 	public static Path sandboxedFileToPath(File file) {
 		return Path.of(stripChrootPrefix(file.getAbsolutePath()));
 	}
@@ -449,6 +539,9 @@ public final class SandboxedJavaExecution {
 	 * Sandboxed replacement for {@code File.getParentFile()}. Returns {@code null}
 	 * if the parent would be outside the chroot root, matching the natural JVM
 	 * behaviour when {@code getParentFile()} is called on a filesystem root.
+	 *
+	 * @param file the file the project holds
+	 * @return its folder, or null
 	 */
 	public static File sandboxedGetParentFile(File file) {
 		File parent = file.getAbsoluteFile().getParentFile();
@@ -465,6 +558,9 @@ public final class SandboxedJavaExecution {
 	/**
 	 * Sandboxed replacement for {@code File.getParent()}. Returns {@code null} if
 	 * the parent would be outside the chroot root.
+	 *
+	 * @param file the file the project holds
+	 * @return the path of its folder on the server, or null
 	 */
 	public static String sandboxedGetParent(File file) {
 		File parent = sandboxedGetParentFile(file);
@@ -473,38 +569,102 @@ public final class SandboxedJavaExecution {
 
 	// -------------------------------------------------------- FileInputStream
 
+	/**
+	 * Sandboxed replacement for {@code new FileInputStream(String)}.
+	 *
+	 * @param path the file to read
+	 * @return a stream that the caller closes
+	 * @throws FileNotFoundException when the file does not exist or cannot be read
+	 * @throws SecurityException     if the path leads out of the sandbox root
+	 */
 	public static FileInputStream fileInputStream(String path) throws FileNotFoundException {
 		return new FileInputStream(sanitize(path));
 	}
 
+	/**
+	 * Sandboxed replacement for {@code new FileInputStream(File)}.
+	 *
+	 * @param file the file to read
+	 * @return a stream that the caller closes
+	 * @throws FileNotFoundException when the file does not exist or cannot be read
+	 * @throws SecurityException     if the path leads out of the sandbox root
+	 */
 	public static FileInputStream fileInputStream(File file) throws FileNotFoundException {
 		return new FileInputStream(sanitize(file.getAbsolutePath()));
 	}
 
-	/** FileDescriptor carries no path - delegate directly. */
+	/**
+	 * Opens a descriptor as it is, since it carries no path to check.
+	 *
+	 * @param fd the open file
+	 * @return a stream that reads from it
+	 */
 	public static FileInputStream fileInputStream(FileDescriptor fd) {
 		return new FileInputStream(fd);
 	}
 
 	// ------------------------------------------------------- FileOutputStream
 
+	/**
+	 * Sandboxed replacement for {@code new FileOutputStream(String)}. A file that
+	 * exists is emptied first.
+	 *
+	 * @param path the file to write
+	 * @return a stream that the caller closes
+	 * @throws FileNotFoundException when the file cannot be made or written
+	 * @throws SecurityException     if the path leads out of the sandbox root
+	 */
 	public static FileOutputStream fileOutputStream(String path) throws FileNotFoundException {
 		return new FileOutputStream(sanitize(path));
 	}
 
+	/**
+	 * Sandboxed replacement for {@code new FileOutputStream(String, boolean)}.
+	 *
+	 * @param path   the file to write
+	 * @param append whether to write after what the file holds, instead of emptying
+	 *               it first
+	 * @return a stream that the caller closes
+	 * @throws FileNotFoundException when the file cannot be made or written
+	 * @throws SecurityException     if the path leads out of the sandbox root
+	 */
 	public static FileOutputStream fileOutputStream(String path, boolean append) throws FileNotFoundException {
 		return new FileOutputStream(sanitize(path), append);
 	}
 
+	/**
+	 * Sandboxed replacement for {@code new FileOutputStream(File)}. A file that
+	 * exists is emptied first.
+	 *
+	 * @param file the file to write
+	 * @return a stream that the caller closes
+	 * @throws FileNotFoundException when the file cannot be made or written
+	 * @throws SecurityException     if the path leads out of the sandbox root
+	 */
 	public static FileOutputStream fileOutputStream(File file) throws FileNotFoundException {
 		return new FileOutputStream(sanitize(file.getAbsolutePath()));
 	}
 
+	/**
+	 * Sandboxed replacement for {@code new FileOutputStream(File, boolean)}.
+	 *
+	 * @param file   the file to write
+	 * @param append whether to write after what the file holds, instead of emptying
+	 *               it first
+	 * @return a stream that the caller closes
+	 * @throws FileNotFoundException when the file cannot be made or written
+	 * @throws SecurityException     if the path leads out of the sandbox root
+	 */
 	public static FileOutputStream fileOutputStream(File file, boolean append) throws FileNotFoundException {
 		return new FileOutputStream(sanitize(file.getAbsolutePath()), append);
 	}
 
-	/** FileDescriptor carries no path - delegate directly. */
+	/**
+	 * Opens a descriptor as it is, since it carries no path to check.
+	 *
+	 * @param fd the open file
+	 * @return a stream that writes to it
+	 */
 	public static FileOutputStream fileOutputStream(FileDescriptor fd) {
 		return new FileOutputStream(fd);
 	}
@@ -514,6 +674,11 @@ public final class SandboxedJavaExecution {
 	/**
 	 * Sandboxed replacement for {@code Paths.get(String, String...)}. The varargs
 	 * array is already constructed by the caller's bytecode.
+	 *
+	 * @param first the path, or the first part of it
+	 * @param more  the other parts, or null
+	 * @return the path inside the sandbox root
+	 * @throws SecurityException if the path leads out of the sandbox root
 	 */
 	public static Path pathsGet(String first, String[] more) {
 		String raw = (more == null || more.length == 0) ? first : Paths.get(first, more).toString();
@@ -522,6 +687,11 @@ public final class SandboxedJavaExecution {
 
 	/**
 	 * Sandboxed replacement for {@code Path.of(String, String...)}.
+	 *
+	 * @param first the path, or the first part of it
+	 * @param more  the other parts, or null
+	 * @return the path inside the sandbox root
+	 * @throws SecurityException if the path leads out of the sandbox root
 	 */
 	public static Path pathOf(String first, String[] more) {
 		return pathsGet(first, more);
@@ -534,6 +704,7 @@ public final class SandboxedJavaExecution {
 	 * {@code System.loadLibrary} - always throws.
 	 *
 	 * @param method the method that was called
+	 * @throws SecurityException always
 	 */
 	public static void blockCall(String method) {
 		throw new SecurityException(method + " is not permitted in project reactors");
@@ -595,7 +766,8 @@ public final class SandboxedJavaExecution {
 	 *
 	 * @param url the URL the project holds
 	 * @return the same URL when it names a file inside the user's folder or no
-	 *         folder is set, otherwise the URL of that path inside the user's folder
+	 *         folder is set, otherwise the URL of that path inside the user's
+	 *         folder
 	 * @throws SecurityException if the URL names anything but a local file
 	 */
 	public static URL sandboxedUrlValue(URL url) {
@@ -624,8 +796,8 @@ public final class SandboxedJavaExecution {
 	 * @return the same address when the file is inside the user's folder or no
 	 *         folder is set, otherwise the address of that path inside the user's
 	 *         folder
-	 * @throws SecurityException if the address names anything but a zip or jar
-	 *                           file on the local disk
+	 * @throws SecurityException if the address names anything but a zip or jar file
+	 *                           on the local disk
 	 */
 	public static URI sandboxedFileSystemUri(URI uri) {
 		if (uri == null) {
@@ -660,6 +832,88 @@ public final class SandboxedJavaExecution {
 	 */
 	public static String sandboxedPath(String path) {
 		return path == null ? null : sanitize(path);
+	}
+
+	/**
+	 * The paths a project's code handed to a platform helper as one list, such as
+	 * the files to attach to an email, each under the same path rule as
+	 * {@link #file(String)}.
+	 *
+	 * @param paths the paths the project passed, or null
+	 * @return a new list with the path of each inside the user's folder when one is
+	 *         set, otherwise with the same paths
+	 */
+	public static String[] sandboxedPaths(String[] paths) {
+		if (paths == null) {
+			return null;
+		}
+		String[] sandboxed = new String[paths.length];
+		for (int i = 0; i < paths.length; i++) {
+			sandboxed[i] = sandboxedPath(paths[i]);
+		}
+		return sandboxed;
+	}
+
+	/**
+	 * A path a project's code handed to an engine or a query structure, under the
+	 * same path rule as {@link #file(String)}. The platform may name the file to
+	 * the user's Python or R process, which sees the user's folder as the root, and
+	 * a folder the user works in has the same path there as on the server. Such a
+	 * path is given back as the server has it, so both sides reach the same file.
+	 *
+	 * @param path the path the project passed
+	 * @return the path on the server when it leads to the same file as the path
+	 *         inside the user's folder, otherwise the path inside the user's folder
+	 */
+	public static String sandboxedSharedPath(String path) {
+		if (path == null) {
+			return null;
+		}
+		String sandboxed = sanitize(path);
+		String shared = stripChrootPrefix(sandboxed);
+		if (shared.equals(sandboxed)) {
+			return sandboxed;
+		}
+		// The file may be one the call creates, so the nearest folder that exists
+		// decides whether both paths lead to the same place
+		Path insideFolder = Path.of(sandboxed);
+		Path onServer = Path.of(shared);
+		while (insideFolder != null && onServer != null && !Files.exists(insideFolder)) {
+			insideFolder = insideFolder.getParent();
+			onServer = onServer.getParent();
+		}
+		try {
+			if (insideFolder != null && onServer != null && Files.isSameFile(insideFolder, onServer)) {
+				return shared;
+			}
+		} catch (IOException e) {
+			classLogger.debug("No file {} on the server beside the one in the user's folder", shared, e);
+		}
+		return sandboxed;
+	}
+
+	/**
+	 * The paths a project's code handed to an engine as one list, such as the
+	 * documents to add to a vector database, each under the same rule as
+	 * {@link #sandboxedSharedPath(String)}.
+	 *
+	 * @param paths the paths or files the project passed, or null
+	 * @return a new list with the path of each, and any other entry as it is
+	 */
+	public static List<?> sandboxedSharedPaths(List<?> paths) {
+		if (paths == null) {
+			return null;
+		}
+		List<Object> sandboxed = new ArrayList<>(paths.size());
+		for (Object path : paths) {
+			sandboxed.add(switch (path) {
+			case String text -> sandboxedSharedPath(text);
+			case File file -> new File(sandboxedSharedPath(file.getPath()));
+			case Path value -> Path.of(sandboxedSharedPath(value.toString()));
+			case null, default -> path;
+			});
+		}
+		return sandboxed;
 	}
 
 	/**

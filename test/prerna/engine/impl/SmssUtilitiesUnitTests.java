@@ -716,7 +716,30 @@ public class SmssUtilitiesUnitTests extends SemossUnitTest {
 	void testConcealSmssSensitiveInfoLeavesComments() {
 		String smss = "# PASSWORD hunter2\n! API_KEY abc\n\n";
 
-		assertEquals("# PASSWORD hunter2\n! API_KEY abc\n", SmssUtilities.concealSmssSensitiveInfo(smss));
+		assertEquals(smss, SmssUtilities.concealSmssSensitiveInfo(smss));
+	}
+
+	@Test
+	void testConcealSmssSensitiveInfoHidesASecretWithABrokenEscape() {
+		assertEquals("ENGINE x\nPASSWORD\t" + Constants.SENSITIVE_INFO_MASK + "\n",
+				SmssUtilities.concealSmssSensitiveInfo("ENGINE x\nPASSWORD = hunter\\u2\n"));
+	}
+
+	@Test
+	void testUnconcealSmssSensitiveInfoRefusesATextNoEngineCouldLoad() {
+		assertThrows(IllegalArgumentException.class,
+				() -> SmssUtilities.unconcealSmssSensitiveInfo("FOLDER C:\\users\n", new Properties()));
+	}
+
+	@Test
+	void testUnconcealSmssSensitiveInfoReadsAMaskWithSpacesAfterIt() {
+		Properties current = new Properties();
+		current.setProperty("PASSWORD", "=hunter2");
+
+		String restored = SmssUtilities
+				.unconcealSmssSensitiveInfo("PASSWORD\t" + Constants.SENSITIVE_INFO_MASK + "  \nENGINE x\n", current);
+
+		assertEquals("=hunter2", Utility.loadPropertiesString(restored).getProperty("PASSWORD"));
 	}
 
 	@Test

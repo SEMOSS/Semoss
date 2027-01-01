@@ -27,9 +27,6 @@
  *******************************************************************************/
 package prerna.reactor.playwright;
 
-import java.nio.file.FileSystems;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -42,9 +39,13 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
+/**
+ * Moves a Playwright session past the next step of a recording without running
+ * it, and returns the actions that are left on the page. The user must be able
+ * to view the project of the recording.
+ */
 public class SkipStepReactor extends AbstractReactor {
 
-	private Path recordingsDir = null;
 	private StepsEnvelope stepsEnvelope;
 	private Map<String, Object> response = new HashMap<>();
 
@@ -74,6 +75,10 @@ public class SkipStepReactor extends AbstractReactor {
 		String sessionId = this.keyValue.get(this.keysToGet[1]);
 		String fileName = this.keyValue.get(this.keysToGet[2]);
 		String tabId = this.keyValue.get(this.keysToGet[3]);
+		if (tabId == null || tabId.isEmpty()) {
+			// the tab that ReplayStep replays when it is given none
+			tabId = "tab-1";
+		}
 		if (projectId == null || (projectId = projectId.trim()).isEmpty()) {
 			throw new IllegalArgumentException("Must input a project id");
 		}
@@ -93,10 +98,9 @@ public class SkipStepReactor extends AbstractReactor {
 			throw new IllegalStateException("Session not found: " + sessionId);
 		}
 
-		recordingsDir = PlaywrightUtility.initRecordingsDir(projectId);
 		// Load steps from file
-		stepsEnvelope = loadStepsFromFile(fileName);
-		List<List<PlaywrightStep>> allStepsList = stepsEnvelope.steps().entrySet().iterator().next().getValue();
+		stepsEnvelope = PlaywrightUtility.loadStepsFromFile(projectId, fileName);
+		List<List<PlaywrightStep>> allStepsList = stepsEnvelope.steps().get(tabId);
 
 		// Skip the current step
 		skipStep(playwrightSession, allStepsList, tabId);
@@ -147,24 +151,6 @@ public class SkipStepReactor extends AbstractReactor {
 		if (session.getCurrentPageIndex(tabId) < allStepsList.size()) {
 			response.put("actions", getPageActions(allStepsList.get(session.getCurrentPageIndex(tabId)),
 					session.getCurrentStepIndex(tabId)));
-		}
-	}
-
-	/**
-	 * Loads a {@link StepsEnvelope} from a JSON file.
-	 *
-	 * @param nameOrPath The name or full path of the recording file.
-	 * @return The loaded {@link StepsEnvelope}.
-	 * @throws RuntimeException If the file cannot be read or parsed.
-	 */
-	private StepsEnvelope loadStepsFromFile(String nameOrPath) {
-		Path file = nameOrPath.contains(FileSystems.getDefault().getSeparator()) ? Paths.get(nameOrPath)
-				: recordingsDir.resolve(nameOrPath.endsWith(".json") ? nameOrPath : nameOrPath + ".json");
-
-		try {
-			return PlaywrightUtility.readStepsEnvelope(file.toFile());
-		} catch (Exception e) {
-			throw new RuntimeException("Failed to read: " + file, e);
 		}
 	}
 
@@ -229,7 +215,7 @@ public class SkipStepReactor extends AbstractReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
 				.description("Skips the current step in the Playwright session, advancing the step and page indices.")
-				.key("tabId", "The id of the browser tab whose current step is skipped.")
+				.key("tabId", "The id of the browser tab whose current step is skipped (default tab-1).")
 				.key("sessionId",
 						"Playwright session ID that stores information about the history of actions done during that session")
 				.key("fileName", "File name containing the steps to be replayed");

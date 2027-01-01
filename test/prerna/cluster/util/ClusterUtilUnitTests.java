@@ -49,6 +49,7 @@ import static org.mockito.Mockito.when;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -61,7 +62,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 
-import prerna.auth.utils.SecurityEngineAccessUtils;
+import prerna.auth.utils.SecurityCachedAccessUtils;
 import prerna.cluster.sync.IClusterSynchronizer;
 import prerna.cluster.sync.impl.ClusterSynchronizerFactory;
 import prerna.cluster.util.clients.CentralCloudStorage;
@@ -601,6 +602,8 @@ class ClusterUtilUnitTests {
 	}
 
 	private static void setStaticFinalBoolean(Class<?> clazz, String fieldName, boolean value) throws Exception {
+		// Initializing the class sets the field, so it has to be done before the change
+		MethodHandles.lookup().ensureInitialized(clazz);
 		Unsafe unsafe = getUnsafe();
 		Field target = clazz.getDeclaredField(fieldName);
 		Object base = unsafe.staticFieldBase(target);
@@ -2830,9 +2833,9 @@ class ClusterUtilUnitTests {
 		void getCentralStorageClient_runsEachCallAsAPlatformOperation() throws Exception {
 			ThreadStore.remove();
 			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class);
-					MockedStatic<SecurityEngineAccessUtils> access = mockStatic(SecurityEngineAccessUtils.class)) {
-				access.when(SecurityEngineAccessUtils::isSecurityDatabaseLoaded).thenReturn(true);
-				access.when(() -> SecurityEngineAccessUtils.isListed(anyString(), anyBoolean())).thenReturn(true);
+					MockedStatic<SecurityCachedAccessUtils> access = mockStatic(SecurityCachedAccessUtils.class)) {
+				access.when(SecurityCachedAccessUtils::isSecurityDatabaseLoaded).thenReturn(true);
+				access.when(() -> SecurityCachedAccessUtils.idExists(anyString(), anyBoolean())).thenReturn(true);
 				IRDBMSEngine engine = StubEngines.database("engine-1");
 				CentralCloudStorage mock = mock(CentralCloudStorage.class);
 				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);

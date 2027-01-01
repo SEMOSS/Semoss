@@ -68,6 +68,10 @@ import prerna.util.EngineUtility;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 
+/**
+ * Tests that {@link MakePlaywrightMCPReactor} writes the tool definitions of a
+ * project from its recordings, for a user who may edit that project.
+ */
 class MakePlaywrightMCPReactorTest extends SemossUnitTest {
 
 	private MakePlaywrightMCPReactor reactor;
@@ -194,6 +198,8 @@ class MakePlaywrightMCPReactorTest extends SemossUnitTest {
 
 			securityUtils.when(() -> SecurityProjectUtils.userCanEditProject(user, projectId)).thenReturn(true);
 			utilityMock.when(() -> Utility.getProject(projectId)).thenReturn(project);
+			utilityMock.when(() -> Utility.fileInFolder(assetsDir.toString(), MCPUtility.PIXEL_MCP_RELATIVE_PATH))
+					.thenReturn(mcpDir.resolve("pixel_mcp.json").toFile());
 			playwrightUtility.when(() -> PlaywrightUtility.initRecordingsDir(projectId)).thenReturn(recordingsDir);
 			playwrightUtility.when(() -> PlaywrightUtility.readStepsEnvelope(any(File.class))).thenCallRealMethod();
 			assetUtility.when(() -> AssetUtility.getProjectAssetsFolder(projectId)).thenReturn(assetsDir.toString());

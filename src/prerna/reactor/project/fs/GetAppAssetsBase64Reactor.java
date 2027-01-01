@@ -41,6 +41,11 @@ import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
+/**
+ * Returns the contents of a file in a project's assets folder as base64 text,
+ * which suits images, PDFs and other files that are not text. A user who can
+ * only view the project can read from the public folder alone.
+ */
 public class GetAppAssetsBase64Reactor extends AbstractReactor {
 
 	public GetAppAssetsBase64Reactor() {
@@ -62,16 +67,14 @@ public class GetAppAssetsBase64Reactor extends AbstractReactor {
 					"Project " + projectId + " does not exist or user does not have access to view assets.");
 		}
 		IProject project = Utility.getProject(projectId);
+		if (project == null) {
+			throw new IllegalArgumentException("Could not find or load project = " + projectId);
+		}
 
 		String filePath = this.keyValue.get(this.keysToGet[1]);
 		if (filePath == null || (filePath = filePath.trim()).isEmpty()) {
 			throw new IllegalArgumentException("Must pass a filePath for the file to retrieve");
 		}
-		filePath = filePath.replace("\\", "/");
-		if (!filePath.startsWith("/")) {
-			filePath = "/" + filePath;
-		}
-		filePath = Utility.normalizePath(filePath);
 		// confine view-only users to the public folder (throws if outside it)
 		filePath = FileSystemUtil.resolveReadableAssetPath(canEdit, filePath);
 

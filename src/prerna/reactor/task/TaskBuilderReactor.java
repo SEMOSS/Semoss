@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.reactor.task;
 
+import java.io.IOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Vector;
@@ -45,7 +46,6 @@ import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.ConstantDataTask;
 import prerna.sablecc2.om.task.ITask;
-import prerna.util.Constants;
 import prerna.util.insight.InsightUtility;
 
 public abstract class TaskBuilderReactor extends AbstractReactor {
@@ -66,7 +66,7 @@ public abstract class TaskBuilderReactor extends AbstractReactor {
 		try {
 			buildTask();
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to build the task", e);
 			throw new SemossPixelException(e.getMessage());
 		}
 		// append onto the task
@@ -87,6 +87,21 @@ public abstract class TaskBuilderReactor extends AbstractReactor {
 			outputs.add(output);
 		}
 		return outputs;
+	}
+
+	/**
+	 * Close the task once its rows are read. A failure to close is logged and not
+	 * thrown, since the rows are already read by then.
+	 */
+	protected void closeTask() {
+		if (this.task == null) {
+			return;
+		}
+		try {
+			this.task.close();
+		} catch (IOException e) {
+			classLogger.error("Failed to close task {}", this.task.getId(), e);
+		}
 	}
 
 	/**

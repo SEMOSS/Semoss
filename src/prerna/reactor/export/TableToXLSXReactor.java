@@ -30,6 +30,7 @@ package prerna.reactor.export;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.util.ArrayList;
@@ -79,6 +80,7 @@ import prerna.algorithm.api.SemossDataType;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityEngineUtils;
+import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.om.Insight;
@@ -96,6 +98,7 @@ import prerna.sablecc2.om.VarStore;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 public class TableToXLSXReactor extends AbstractReactor {
 
@@ -140,11 +143,12 @@ public class TableToXLSXReactor extends AbstractReactor {
 				ReactorKeysEnum.FILE_NAME.getKey(), ReactorKeysEnum.MERGE_CELLS.getKey(),
 				ReactorKeysEnum.EXPORT_TEMPLATE.getKey(), ReactorKeysEnum.HEADERS.getKey(),
 				ReactorKeysEnum.ROW_GUTTER.getKey(), ReactorKeysEnum.COLUMN_GUTTER.getKey(),
-				ReactorKeysEnum.TABLE_HEADER.getKey(), ReactorKeysEnum.TABLE_FOOTER.getKey()
+				ReactorKeysEnum.TABLE_HEADER.getKey(), ReactorKeysEnum.TABLE_FOOTER.getKey(),
+				ReactorKeysEnum.PROJECT.getKey()
 
 		};
-		this.keyMulti = new int[] { 0, 0, 0, 0, 0, 1, 0, 0, 0, 0 };
-		this.keyRequired = new int[] { 1, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
+		this.keyMulti = new int[] { 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0 };
+		this.keyRequired = new int[] { 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 	}
 
 	@Override
@@ -199,9 +203,17 @@ public class TableToXLSXReactor extends AbstractReactor {
 
 		// check if any template has been selected to Export
 		if (keyValue.containsKey(ReactorKeysEnum.EXPORT_TEMPLATE.getKey())) {
-			// fetch the template file with the provided template name and app id by calling
-			// getTemplateFile() method
-			exportTemplate = TemplateUtility.getTemplateFile(keyValue.get(ReactorKeysEnum.PROJECT.getKey()),
+			// the template is a file of a project, so the user has to be able to view that
+			// project
+			String projectId = ValueUtils.trimToNull(keyValue.get(ReactorKeysEnum.PROJECT.getKey()));
+			if (projectId == null) {
+				throw new IllegalArgumentException("Must input the id of the project the export template is in");
+			}
+			if (!SecurityProjectUtils.userCanViewProject(this.insight.getUser(), projectId)) {
+				throw new IllegalArgumentException(
+						"Project does not exist or user does not have access to view the project");
+			}
+			exportTemplate = TemplateUtility.getTemplateFile(projectId,
 					keyValue.get(ReactorKeysEnum.EXPORT_TEMPLATE.getKey()));
 		}
 		exportMap.put("EXPORT_TEMPLATE", exportTemplate);
@@ -240,6 +252,21 @@ public class TableToXLSXReactor extends AbstractReactor {
 		}
 	}
 
+	/**
+	 * Open a workbook that starts with the content of a template. The template is
+	 * read through a stream, because closing a workbook that was opened by its path
+	 * saves the workbook to that path.
+	 *
+	 * @param template the path of the template
+	 * @return the workbook, for the caller to close
+	 * @throws IOException when the template cannot be read
+	 */
+	protected static XSSFWorkbook openTemplate(String template) throws IOException {
+		try (InputStream in = new FileInputStream(template)) {
+			return new XSSFWorkbook(in);
+		}
+	}
+
 	public XSSFWorkbook getWorkBook() {
 		XSSFWorkbook wb = null;
 		if (exportMap.containsKey("FILE_NAME")) {
@@ -252,12 +279,11 @@ public class TableToXLSXReactor extends AbstractReactor {
 					String fileLocation = (String) exportMap.get("FILE_LOCATION");
 					try {
 						if (fileLocation == null) {
-							// if file location null generate a random path and set location
-							String insightFolder = this.insight.getInsightFolder();
-							fileLocation = insightFolder + DIR_SEPARATOR + fileName + ".xlsx";
+							// without a file location, use a file named after the export
+							fileLocation = getExportFile(fileName + ".xlsx").getPath();
 						}
 						FileUtils.copyFile(new File(exportTemplate), new File(fileLocation));
-						wb = new XSSFWorkbook(new FileInputStream(fileLocation));
+						wb = openTemplate(fileLocation);
 						if (wb.getSheet(FOOTER) != null) {
 							Sheet aSheet = wb.getSheet(FOOTER);
 							if (aSheet.getRow(0) != null) {
@@ -281,7 +307,8 @@ public class TableToXLSXReactor extends AbstractReactor {
 							}
 						}
 					} catch (IOException e) {
-						classLogger.error("Error loading the export template workbook", e);
+						classLogger.error("Failed to load the export template {}", exportTemplate, e);
+						throw new IllegalStateException("Could not read the export template", e);
 					}
 				} else {
 					wb = new XSSFWorkbook();
@@ -352,7 +379,7 @@ public class TableToXLSXReactor extends AbstractReactor {
 				wb = (Workbook) exportMap.get(fileName);
 			} else {
 				if (exportTemplate != null) {
-					wb = new XSSFWorkbook(exportTemplate);
+					wb = openTemplate(exportTemplate);
 					if (wb.getSheet(FOOTER) != null) {
 						Sheet aSheet = wb.getSheet(FOOTER);
 						if (aSheet.getRow(0) != null) {
@@ -507,8 +534,7 @@ public class TableToXLSXReactor extends AbstractReactor {
 				Cell prevCell = rowspanMatrix.get(rowIndex + ":" + colIndex);
 				cell.setCellStyle(prevCell.getCellStyle());
 				cellIndex++;
-			} else
-			{
+			} else {
 				// I need to paint the same style for this cell also
 				Cell prevCell = colspanMatrix.get(rowIndex + ":" + colIndex);
 				cell.setCellStyle(prevCell.getCellStyle());
@@ -799,7 +825,7 @@ public class TableToXLSXReactor extends AbstractReactor {
 							cell.setCellValue(val);
 						}
 					} catch (Exception ex) {
-						// ignore and set value
+						// a value that cannot be read as a number is written as text
 						cell.setCellValue(value);
 					}
 				}
@@ -1181,10 +1207,9 @@ public class TableToXLSXReactor extends AbstractReactor {
 					"Database " + databaseId + " does not exist or user does not have access to database");
 		}
 		if (databaseId != null) {
-			IRawSelectWrapper wrapper = null;
-			try {
-				// triggering the query to get result set
-				wrapper = WrapperManager.getInstance().getRawWrapper(Utility.getDatabase(databaseId), queryToResolve);
+			// triggering the query to get result set
+			try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(Utility.getDatabase(databaseId),
+					queryToResolve)) {
 				while (wrapper.hasNext()) {
 					Object[] values = wrapper.next().getValues();
 					if (values[0] != null) {
@@ -1193,14 +1218,6 @@ public class TableToXLSXReactor extends AbstractReactor {
 				}
 			} catch (Exception e) {
 				classLogger.error("Error executing the query to resolve placeholder {}", placeholderLabel, e);
-			} finally {
-				if (wrapper != null) {
-					try {
-						wrapper.close();
-					} catch (IOException e) {
-						classLogger.error("Error closing the query result wrapper", e);
-					}
-				}
 			}
 		}
 		return resolvedVal;

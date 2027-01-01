@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.reactor.room.fs;
 
-import java.io.File;
 import java.util.UUID;
 
 import prerna.om.InsightFile;
@@ -37,8 +36,12 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.FileSystemUtil;
-import prerna.util.Utility;
 
+/**
+ * Offers a file or folder of a room as a download of the current insight and
+ * returns the key it downloads by. A folder is zipped into the insight folder
+ * first, and without a path the whole folder of the room is.
+ */
 public class DownloadRoomAssetReactor extends AbstractRoomAssetsReactor {
 
 	public DownloadRoomAssetReactor() {
@@ -52,22 +55,8 @@ public class DownloadRoomAssetReactor extends AbstractRoomAssetsReactor {
 		String roomFolder = getRoomFolder(requireUser());
 
 		String relativeFilePath = this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
-		if (relativeFilePath != null) {
-			relativeFilePath = Utility.normalizePath(relativeFilePath.trim());
-			if (!relativeFilePath.isEmpty()) {
-				relativeFilePath = relativeFilePath.replace('\\', '/');
-				if (!relativeFilePath.startsWith("/")) {
-					relativeFilePath = "/" + relativeFilePath;
-				}
-			}
-		}
 
-		String filePath = roomFolder;
-		if (relativeFilePath != null && !relativeFilePath.isEmpty()) {
-			filePath += relativeFilePath;
-		}
-
-		String downloadFileLocation = FileSystemUtil.prepareAssetForDownload(new File(filePath), relativeFilePath,
+		String downloadFileLocation = FileSystemUtil.prepareAssetForDownload(roomFolder, relativeFilePath,
 				this.insight.getInsightFolder());
 
 		String downloadKey = UUID.randomUUID().toString();

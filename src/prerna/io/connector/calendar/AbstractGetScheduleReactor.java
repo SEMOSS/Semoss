@@ -34,6 +34,7 @@ import java.util.Map;
 
 import prerna.auth.User;
 import prerna.io.connector.ConnectorTimes;
+import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.mcp.MCPUtility.MCPExecution;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -115,6 +116,14 @@ public abstract class AbstractGetScheduleReactor extends AbstractCalendarReactor
 			return "Optional number of days the window covers when no end is given. Defaults to " + DEFAULT_DAYS + ".";
 		default:
 			return super.describeKey(key);
+		}
+	}
+
+	@Override
+	protected final void defineAcceptedValues(ReactorDefinition.Key key) {
+		if (SCHEDULES.equals(key.getName())) {
+			// there is no schedule to read unless somebody is named
+			key.minItems(1);
 		}
 	}
 }

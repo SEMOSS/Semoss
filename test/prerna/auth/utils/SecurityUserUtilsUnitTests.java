@@ -34,10 +34,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
@@ -49,15 +45,13 @@ import org.junit.jupiter.api.Test;
 
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
-import prerna.engine.impl.rdbms.RDBMSNativeEngine;
-import prerna.util.ConnectionUtils;
-import prerna.util.Constants;
-import prerna.util.QueryExecutionUtility;
-import prerna.util.SystemEngineRegistry;
 
-public class SecurityUserUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+/**
+ * The names, emails and metadata kept about people, and the keys their metadata
+ * uses.
+ */
+class SecurityUserUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	private static String userId = "test123";
 	private static String metaKey = "testKey123";
@@ -71,115 +65,38 @@ public class SecurityUserUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSe
 	private static String defaultValues = "testDefaultValue456";
 
 	@BeforeEach
-	void tearDownAndSetUpUserMetaTables() throws SQLException {
-		IRDBMSEngine securityDb = (IRDBMSEngine) SystemEngineRegistry.getSecurityDb();
-		// clear out tables
-		Connection conn = null;
-		Statement s = null;
-		List<String> tables = List.of("USERMETA", Constants.USER_METAKEYS);
-		try {
-			conn = securityDb.getConnection();
-			s = conn.createStatement();
-			for (String t : tables) {
-				s.addBatch("DELETE FROM " + t);
-			}
-			s.executeBatch();
-			if (!conn.getAutoCommit()) {
-				conn.commit();
-			}
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, conn, s, null);
-		}
-
-		String psString = "INSERT INTO USERMETA (USERID, TYPE, METAKEY, METAVALUE, METAORDER) " + "VALUES (?,?,?,?,?)";
-
-		PreparedStatement ps = null;
-		try {
-			conn = securityDb.getConnection();
-			ps = conn.prepareStatement(psString);
-
-			int index = 1;
-			ps.setString(index++, userId);
-			ps.setString(index++, type);
-			ps.setString(index++, metaKey);
-			ps.setString(index++, metaValue);
-			ps.setInt(index++, metaOrder);
-
-			int result = ps.executeUpdate();
-			if (result == PreparedStatement.EXECUTE_FAILED) {
-				throw new SQLException("Error inserting USERMETA data");
-			}
-
-			if (!conn.getAutoCommit()) {
-				conn.commit();
-			}
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, conn, ps, null);
-		}
-
-		psString = "INSERT INTO USERMETAKEYS (METAKEY, SINGLEMULTI, DISPLAYORDER, DISPLAYOPTIONS, DEFAULTVALUES) "
-				+ "VALUES (?,?,?,?,?)";
-
-		try {
-			conn = securityDb.getConnection();
-			ps = conn.prepareStatement(psString);
-
-			int index = 1;
-			ps.setString(index++, metaKey);
-			ps.setString(index++, singleMulti);
-			ps.setInt(index++, displayOrder);
-			ps.setString(index++, displayOptions);
-			ps.setString(index++, defaultValues);
-
-			int result = ps.executeUpdate();
-			if (result == PreparedStatement.EXECUTE_FAILED) {
-				throw new SQLException("Error inserting USERMETA data");
-			}
-
-			if (!conn.getAutoCommit()) {
-				conn.commit();
-			}
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, conn, ps, null);
-		}
+	void addOneMetadataValueAndItsKey() throws Exception {
+		execute("INSERT INTO USERMETA (USERID, TYPE, METAKEY, METAVALUE, METAORDER) VALUES (?,?,?,?,?)", userId, type,
+				metaKey, metaValue, metaOrder);
+		execute("INSERT INTO USERMETAKEYS (METAKEY, SINGLEMULTI, DISPLAYORDER, DISPLAYOPTIONS, DEFAULTVALUES) "
+				+ "VALUES (?,?,?,?,?)", metaKey, singleMulti, displayOrder, displayOptions, defaultValues);
 	}
 
 	@Test
-	void testGetNamesAndEmails_matchesEachLoginAndPeopleWithNoLoginType() throws Exception {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		try {
-			SecurityUpdateUtils.addOAuthUser(signIn("names-ada", "Ada Google", "ada@gmail.test", AuthProvider.GOOGLE));
-			SecurityUpdateUtils
-					.addOAuthUser(signIn("names-ada", "Ada Microsoft", "ada@outlook.test", AuthProvider.MICROSOFT));
-			SecurityUpdateUtils.registerInitialAdmin("names-first-admin");
-			QueryExecutionUtility.executeUpdate(securityDb, "UPDATE SMSS_USER SET NAME=?, EMAIL=? WHERE ID=?", ps -> {
-				ps.setString(1, "First Admin");
-				ps.setString(2, "first@admin.test");
-				ps.setString(3, "names-first-admin");
-			});
+	void getNamesAndEmails_matchesEachLoginAndPeopleWithNoLoginType() throws Exception {
+		SecurityUpdateUtils.addOAuthUser(signIn("names-ada", "Ada Google", "ada@gmail.test", AuthProvider.GOOGLE));
+		SecurityUpdateUtils
+				.addOAuthUser(signIn("names-ada", "Ada Microsoft", "ada@outlook.test", AuthProvider.MICROSOFT));
+		SecurityUpdateUtils.registerInitialAdmin("names-first-admin");
+		execute("UPDATE SMSS_USER SET NAME=?, EMAIL=? WHERE ID=?", "First Admin", "first@admin.test",
+				"names-first-admin");
 
-			Pair<String, String> adaGoogle = Pair.with("names-ada", AuthProvider.GOOGLE.getLabel());
-			Pair<String, String> adaMicrosoft = Pair.with("names-ada", AuthProvider.MICROSOFT.getLabel());
-			Pair<String, String> adaWithNoType = Pair.with("names-ada", null);
-			Pair<String, String> firstAdminAsSaml = Pair.with("names-first-admin", AuthProvider.SAML.getLabel());
-			Pair<String, String> nobody = Pair.with("names-nobody", AuthProvider.NATIVE.getLabel());
-			Map<Pair<String, String>, String[]> found = SecurityUserUtils
-					.getNamesAndEmails(List.of(adaGoogle, adaMicrosoft, adaWithNoType, firstAdminAsSaml, nobody));
+		Pair<String, String> adaGoogle = Pair.with("names-ada", AuthProvider.GOOGLE.getLabel());
+		Pair<String, String> adaMicrosoft = Pair.with("names-ada", AuthProvider.MICROSOFT.getLabel());
+		Pair<String, String> adaWithNoType = Pair.with("names-ada", null);
+		Pair<String, String> firstAdminAsSaml = Pair.with("names-first-admin", AuthProvider.SAML.getLabel());
+		Pair<String, String> nobody = Pair.with("names-nobody", AuthProvider.NATIVE.getLabel());
+		Map<Pair<String, String>, String[]> found = SecurityUserUtils
+				.getNamesAndEmails(List.of(adaGoogle, adaMicrosoft, adaWithNoType, firstAdminAsSaml, nobody));
 
-			assertArrayEquals(new String[] { "Ada Google", "ada@gmail.test" }, found.get(adaGoogle));
-			assertArrayEquals(new String[] { "Ada Microsoft", "ada@outlook.test" }, found.get(adaMicrosoft));
-			// with no login type, one of the id's accounts
-			assertTrue(List.of("Ada Google", "Ada Microsoft").contains(found.get(adaWithNoType)[0]));
-			// the first admin's account, kept with no login type, stands for its id under
-			// any type
-			assertArrayEquals(new String[] { "First Admin", "first@admin.test" }, found.get(firstAdminAsSaml));
-			assertFalse(found.containsKey(nobody));
-		} finally {
-			QueryExecutionUtility.executeUpdate(securityDb, "DELETE FROM SMSS_USER WHERE ID IN (?,?)", ps -> {
-				ps.setString(1, "names-ada");
-				ps.setString(2, "names-first-admin");
-			});
-		}
+		assertArrayEquals(new String[] { "Ada Google", "ada@gmail.test" }, found.get(adaGoogle));
+		assertArrayEquals(new String[] { "Ada Microsoft", "ada@outlook.test" }, found.get(adaMicrosoft));
+		// with no login type, one of the id's accounts
+		assertTrue(List.of("Ada Google", "Ada Microsoft").contains(found.get(adaWithNoType)[0]));
+		// the first admin's account, kept with no login type, stands for its id under
+		// any type
+		assertArrayEquals(new String[] { "First Admin", "first@admin.test" }, found.get(firstAdminAsSaml));
+		assertFalse(found.containsKey(nobody));
 	}
 
 	private static AccessToken signIn(String id, String name, String email, AuthProvider provider) {
@@ -192,7 +109,7 @@ public class SecurityUserUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSe
 	}
 
 	@Test
-	void testGetAggregateUserMetadata() throws Exception {
+	void getAggregateUserMetadata_returnsAPersonsValuesUnderTheirKey() throws Exception {
 		Map<String, Collection<String>> aggregateData = SecurityUserUtils.getAggregateUserMetadata(userId,
 				prerna.auth.AuthProvider.GOOGLE, null, true);
 		assertEquals(1, aggregateData.size());
@@ -204,7 +121,7 @@ public class SecurityUserUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSe
 	}
 
 	@Test
-	void testGetUserMetaDataWrapper() throws Exception {
+	void getUserMetadataWrapper_readsTheStoredRowWhenNoFilterIsGiven() throws Exception {
 		List<String> userMetaCols = List.of("USERID", "TYPE", "METAKEY", "METAVALUE", "METAORDER");
 		IRawSelectWrapper wrapper = null;
 		try {
@@ -228,7 +145,7 @@ public class SecurityUserUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSe
 	}
 
 	@Test
-	void testGetMetaKeyOptions() {
+	void getMetakeyOptions_returnsAKeyWithItsDisplaySettings() {
 		List<Map<String, Object>> options = SecurityUserUtils.getMetakeyOptions(null);
 		List<String> userMetaKeyCols = List.of("metakey", "single_multi", "display_order", "display_options",
 				"display_values");
@@ -244,14 +161,14 @@ public class SecurityUserUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSe
 	}
 
 	@Test
-	void testGetAllMetaKeys() {
+	void getAllMetakeys_returnsTheNameOfTheStoredKey() {
 		List<String> allMetaKeys = SecurityUserUtils.getAllMetakeys();
 		assertEquals(1, allMetaKeys.size());
 		assertEquals(metaKey, allMetaKeys.get(0));
 	}
 
 	@Test
-	void testUpdateUserMetadata() throws IOException, Exception {
+	void updateUserMetadata_replacesTheStoredValueOfAKey() throws IOException, Exception {
 		List<String> userMetaCols = List.of("USERID", "TYPE", "METAKEY", "METAVALUE", "METAORDER");
 		try (IRawSelectWrapper wrapper = SecurityUserUtils.getUserMetadataWrapper(null, null, null, true)) {
 			assertNotNull(wrapper);
@@ -297,7 +214,7 @@ public class SecurityUserUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSe
 	}
 
 	@Test
-	void testUpdateMetakeyOptions() {
+	void updateMetakeyOptions_replacesTheStoredKeyAndItsSettings() {
 		List<String> userMetaKeyCols = List.of("metakey", "single_multi", "display_order", "display_options",
 				"display_values");
 		// check initial meta key options
