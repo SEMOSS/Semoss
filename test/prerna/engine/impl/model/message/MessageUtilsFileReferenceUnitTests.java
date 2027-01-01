@@ -201,6 +201,19 @@ class MessageUtilsFileReferenceUnitTests {
 	}
 
 	@Test
+	void aSentMessageWithoutARoomFolderLosesToolOutputFilePaths() {
+		Room room = new Room();
+		room.setId("file-reference-test");
+		InputMessage message = InputMessage.builder(room)
+				.withToolResult("call-1", "ReadFile", envelope(block("image", "filePath", "/etc/passwd")), Map.of(),
+						"success", false)
+				.build();
+		String sent = MessageUtils.toJsonArrayWithImageData(List.of(message));
+		assertTrue(sent.contains(ENVELOPE_KEY));
+		assertFalse(sent.contains("filePath"));
+	}
+
+	@Test
 	void aReferenceOutsideTheRoomFolderIsNotResolved() {
 		JsonObject reference = new JsonObject();
 		reference.addProperty("type", "image");

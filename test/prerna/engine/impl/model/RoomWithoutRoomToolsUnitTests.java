@@ -48,6 +48,7 @@ import org.junit.jupiter.api.Test;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.impl.model.message.InputMessage;
 import prerna.engine.impl.model.responses.AskStringModelEngineResponse;
+import prerna.reactor.agent.mcp.ToolActivityDescription;
 
 class RoomWithoutRoomToolsUnitTests {
 
@@ -99,6 +100,6 @@ class RoomWithoutRoomToolsUnitTests {
 	@Test
 	void anOrdinaryOneOffAskStillGetsTheRoomsTools() {
 		Map<String, Object> sent = sentFor(Map.of("use_history", false));
-		assertEquals(List.of(ROOM_TOOL), sent.get("tools"));
+		assertEquals(ToolActivityDescription.addToTools(List.of(ROOM_TOOL)), sent.get("tools"));
 	}
 }
