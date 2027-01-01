@@ -30,6 +30,7 @@ package prerna.usertracking.geoip2;
 import java.io.File;
 import java.io.IOException;
 import java.net.InetAddress;
+import java.nio.file.Files;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -59,8 +60,12 @@ public final class Geoip2UserTrackingUtils extends AbstractUserTrackingUtils {
 	private static final String GEOIP_FOLDER = "GeoIp2Artifacts";
 	private static final String GEOIP_FILE_NAME = "GeoLite2-City.mmdb";
 
+	// whether the warning about a missing database was logged, read and written
+	// only under the lock of getDatabaseReader
+	private static boolean missingDatabaseLogged;
+
 	public Geoip2UserTrackingUtils() {
-		loadDatabaseReader();
+		getDatabaseReader();
 	}
 
 	/**
@@ -73,13 +78,49 @@ public final class Geoip2UserTrackingUtils extends AbstractUserTrackingUtils {
 		return Utility.getBaseFolder() + File.separator + GEOIP_FOLDER + File.separator + GEOIP_FILE_NAME;
 	}
 
-	private void loadDatabaseReader() {
-		File database = new File(getDatabasePath());
-		try {
-			reader = new DatabaseReader.Builder(database).build();
-		} catch (IOException e) {
-			classLogger.error("Failed to load GeoIP2 database reader from " + database.getAbsolutePath()
-					+ ". IP details will not be stored for user tracking sessions.", e);
+	/**
+	 * Returns the reader of the GeoIP2 city database, which all logins share. A
+	 * server can run without the file or get it after its start, so each call looks
+	 * for the file until it is open. A missing file is logged once, as a warning. A
+	 * file that cannot be opened is logged as an error with its cause.
+	 *
+	 * @return the reader, or null when the file is missing or cannot be opened
+	 */
+	static DatabaseReader getDatabaseReader() {
+		// once the file is open, logins read it without waiting for each other
+		DatabaseReader openReader = reader;
+		if (openReader != null) {
+			return openReader;
+		}
+
+		synchronized (Geoip2UserTrackingUtils.class) {
+			// another login can open the file while this one waits for the lock
+			if (reader != null) {
+				return reader;
+			}
+
+			File database = new File(getDatabasePath());
+			// true only when the file is known to be missing. When that cannot be
+			// told, such as in a folder the server may not read, opening the file
+			// below gives the cause
+			if (Files.notExists(database.toPath())) {
+				if (!missingDatabaseLogged) {
+					missingDatabaseLogged = true;
+					classLogger.warn("No GeoIP2 database at {}. Logins are stored without a location.",
+							database.getAbsolutePath());
+				}
+				return null;
+			}
+
+			try {
+				reader = new DatabaseReader.Builder(database).build();
+			} catch (IOException | RuntimeException e) {
+				// a damaged file gives an IOException, and a kind of database the
+				// library does not know an IllegalArgumentException
+				classLogger.error("Failed to open the GeoIP2 database at {}. Logins are stored without a location.",
+						database.getAbsolutePath(), e);
+			}
+			return reader;
 		}
 	}
 
@@ -105,23 +146,23 @@ public final class Geoip2UserTrackingUtils extends AbstractUserTrackingUtils {
 
 	@Override
 	public void registerLogin(String sessionId, String ip, User user, AuthProvider ap) {
-		// try to load the reader
-		if (reader == null) {
-			loadDatabaseReader();
-		}
+		DatabaseReader databaseReader = getDatabaseReader();
 
 		UserTrackingDetails utd;
 
-		// if still no reader, return null tracking details
-		if (reader == null) {
+		// without a reader, the login is stored without a location
+		if (databaseReader == null) {
 			utd = new UserTrackingDetails(ip, null, null, null, null, null);
 		} else {
 			try {
 				InetAddress inet = InetAddress.getByName(ip);
-				CityResponse cr = reader.tryCity(inet).orElse(NULL_CR);
+				CityResponse cr = databaseReader.tryCity(inet).orElse(NULL_CR);
 				utd = this.cityResponseToUserTrackingDetails(cr, ip);
-			} catch (IOException | GeoIp2Exception e) {
-				classLogger.error("Error occurred while trying to find ip data.", e);
+			} catch (IOException | GeoIp2Exception | RuntimeException e) {
+				// the login is stored whatever goes wrong with its location. A
+				// database without cities, such as one of countries, opens and then
+				// gives an UnsupportedOperationException here
+				classLogger.error("Failed to find the location of a login, which is stored without it", e);
 				utd = new UserTrackingDetails(ip, null, null, null, null, null);
 			}
 		}

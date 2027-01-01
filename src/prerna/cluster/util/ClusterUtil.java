@@ -1409,6 +1409,28 @@ public class ClusterUtil {
 	}
 
 	/**
+	 * Uploads one folder inside a chat room's folder to cloud storage on a virtual
+	 * thread, without waiting for it. The rest of the room's files in storage are
+	 * left as they are. A failure is only logged. Does nothing outside a cluster.
+	 *
+	 * @param roomId         the room
+	 * @param relativeFolder the folder's path inside the room's folder
+	 */
+	public static void pushRoomSubfolderAsync(String roomId, String relativeFolder) {
+		if (ClusterUtil.IS_CLUSTER) {
+			Thread.ofVirtual().start(() -> {
+				classLogger.info("ClusterUtil.pushRoomSubfolderAsync - pushing '{}' of room '{}' to cloud storage",
+						relativeFolder, roomId);
+				try {
+					CentralCloudStorage.getInstance().pushRoomSubfolderToCloud(roomId, relativeFolder);
+				} catch (Exception e) {
+					classLogger.error("Failed to push '{}' of room '{}' to cloud storage", relativeFolder, roomId, e);
+				}
+			});
+		}
+	}
+
+	/**
 	 * Downloads a chat room's folder from cloud storage. Does nothing outside a
 	 * cluster.
 	 *

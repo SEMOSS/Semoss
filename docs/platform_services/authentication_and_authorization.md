@@ -2,6 +2,8 @@
 
 SEMOSS authenticates requests through the configured Monolith web layer and enforces access to engines, projects, insights, rooms, and runs in the corresponding services. The two concerns are related but separate: a signed-in user still needs permission to use a resource.
 
+New to this? [Access and permissions](../concepts/access_and_permissions.md) explains the model from the start: levels, grants, teams, the delegated permission an app, agent or engine can be given, and how a change takes effect.
+
 ## Identity and resource access
 
 | Component | Role |
@@ -29,8 +31,6 @@ While an account awaits its first sign in, the login it was made for can claim i
 
 A claim that changes the account's id or login type is recorded as a `USER_UPDATE` audit event with the old and the new id and login type.
 
-At startup, `SecurityUpdateUtils.fillAwaitingFirstLogin` gives every account with no value one. An account awaits its first sign in when it was never signed in to, when its last sign in is the time it was made, or when it carries the `ADMIN_ADDED_USER` placeholder as its name or username and is not a native login; every other account was signed in to. The placeholder is then cleared, so the account shows no name or username until its first sign in fills them.
-
 ## Request handling
 
 Monolith establishes the configured session or integration identity. REST resources resolve the user's execution context. Reactors and service methods then validate the specific operation, such as viewing an engine, editing a target project, or changing ownership settings.
@@ -57,7 +57,7 @@ The write methods of the security utilities check the acting user themselves, so
 | --- | --- |
 | Creating an engine or a project: `addEngine`, `addProject` | The creation rules: the publisher rule, the admin only rule for the type, for a public one the admin only rule for making it public, and an id that no project has (for an engine) or no engine has (for a project), for admins too |
 | Making its creator the owner: `addEngineOwner`, `addProjectOwner`, `addUserInsightCreator` | The user created the engine or project and no one has been given access to it yet; for an insight, edit access on its project and no one given access to the insight yet |
-| Changing an engine's or project's metadata, dependencies, portal and reactor records, and an insight: `updateEngineMetadata`, `setDefaultEngineMarkdown`, `updateProjectMetadata`, `updateProjectDependencies`, `setPortalPublish`, `setReactorCompilation`, `createInsightsDatabase`, `addInsight`, the `updateInsight` methods, `deleteInsight` | Edit access on the engine, project or insight; an owner of a project can edit its insights |
+| Changing an engine's or project's metadata, dependencies, portal and reactor records, and an insight: `updateEngineMetadata`, `setDefaultEngineMarkdown`, `updateProjectMetadata`, `setManualDependencies`, `setPortalPublish`, `setReactorCompilation`, `createInsightsDatabase`, `addInsight`, the `updateInsight` methods, `deleteInsight` | Edit access on the engine, project or insight; an owner of a project can edit its insights |
 | Deleting an engine or a project, and marking a Digital Twin: `deleteEngine`, `deleteProject`, `markDigitalTwin` | Ownership |
 | Syncing model metadata from the catalog: `syncModelMetadataFromCatalog` | An admin in an admin operation |
 | Replacing a person's engine permissions from an external permission service, and making a platform project public: `updateEngineUserPermissions`, `setProjectCompletelyGlobal` | The platform's own work |

@@ -42,6 +42,7 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.ValueUtils;
 
 public class GoogleDocsListReactor extends AbstractGoogleReactor {
 
@@ -59,8 +60,8 @@ public class GoogleDocsListReactor extends AbstractGoogleReactor {
 		try {
 			User user = this.insight.getUser();
 			String accessToken = GoogleLoginUtils.getGoogleAccessToken(user);
-			int limit = Integer.parseInt(limitStr);
-			if (limit <= 0) {
+			Integer limit = ValueUtils.parseWholeNumber(limitStr);
+			if (limit == null || limit <= 0) {
 				throw new SemossPixelException("The limit must be a positive integer.");
 			}
 			List<Map<String, Object>> result = GoogleDocsHelper.getDocsList(accessToken, limit);
@@ -81,6 +82,7 @@ public class GoogleDocsListReactor extends AbstractGoogleReactor {
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description("Retrieve Google Docs document IDs for the logged-in user.")
-				.key(ReactorKeysEnum.LIMIT, "Maximum number of Google Docs documents to return.");
+				.key(ReactorKeysEnum.LIMIT,
+						key -> key.minimum(1).description("Maximum number of Google Docs documents to return."));
 	}
 }

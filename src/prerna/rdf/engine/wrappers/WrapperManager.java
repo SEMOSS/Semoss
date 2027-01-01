@@ -28,72 +28,89 @@
 package prerna.rdf.engine.wrappers;
 
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.function.Supplier;
 
+import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
-import prerna.ds.RawGemlinSelectWrapper;
 import prerna.engine.api.IConstructWrapper;
 import prerna.engine.api.IDatabaseEngine;
+import prerna.engine.api.IEngineWrapper;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.engine.api.ISelectWrapper;
-import prerna.engine.impl.json.JsonWrapper;
-import prerna.engine.impl.json.JsonWrapper2;
-import prerna.engine.impl.web.WebWrapper;
 import prerna.om.ThreadStore;
-import prerna.query.interpreters.GremlinInterpreter;
 import prerna.query.interpreters.IQueryInterpreter;
 import prerna.query.interpreters.sql.ParameterizedSqlInterpreter;
 import prerna.query.querystruct.SelectQueryStruct;
-import prerna.query.querystruct.evaluator.QueryStructExpressionIterator;
 import prerna.usertracking.UserQueryTrackingThread;
 import prerna.util.Constants;
 import prerna.util.SystemDefaultEngines;
 
+/**
+ * Runs queries on database engines and hands back the wrapper that iterates
+ * over the results. The engine creates the wrapper, since it knows the types
+ * its queries return ({@link IDatabaseEngine#createRawSelectWrapper()}). This
+ * class sets the engine and the query on it, runs it, and records the query for
+ * user tracking.
+ * <p>
+ * The caller of every method closes the wrapper it gets. When a query fails,
+ * this class closes the wrapper and throws, so the caller has nothing to close.
+ */
 public final class WrapperManager {
 
-	// main job of this class is to take an engine
-	// find the type of the engine
-	// and the type of query
-	// and then give back a wrapper
-	// I need to make this completely through reflection
-	// I will do that later
-
 	private static final Logger classLogger = LogManager.getLogger(WrapperManager.class);
-	private static List<String> ignoreDatabases = new ArrayList<>();
-	{
-		ignoreDatabases.addAll(SystemDefaultEngines.getIgnoreDatabaseOwlList());
-		// add the OWLs as well
-		ignoreDatabases.add(Constants.LOCAL_MASTER_DB + "_" + Constants.OWL_ENGINE_SUFFIX);
-		ignoreDatabases.add(Constants.SECURITY_DB + "_" + Constants.OWL_ENGINE_SUFFIX);
-		ignoreDatabases.add(Constants.SCHEDULER_DB + "_" + Constants.OWL_ENGINE_SUFFIX);
-		ignoreDatabases.add(Constants.THEMING_DB + "_" + Constants.OWL_ENGINE_SUFFIX);
-		ignoreDatabases.add(Constants.USER_TRACKING_DB + "_" + Constants.OWL_ENGINE_SUFFIX);
-		ignoreDatabases.add(Constants.OWL_TEMPORAL_ENGINE_META);
-	}
+	private static final WrapperManager MANAGER = new WrapperManager();
 
-	private static volatile WrapperManager manager = null;
+	/** The platform's own databases, whose queries are not tracked. */
+	private static final Set<String> UNTRACKED_DATABASES = findUntrackedDatabases();
 
+	/**
+	 * Creates the one manager. Callers get it from {@link #getInstance()}.
+	 */
 	private WrapperManager() {
 
 	}
 
+	/**
+	 * Gets the manager, which every caller shares.
+	 *
+	 * @return the manager
+	 */
 	public static WrapperManager getInstance() {
-		if (manager != null) {
-			return manager;
-		}
+		return MANAGER;
+	}
 
-		synchronized (WrapperManager.class) {
-			if (manager == null) {
-				manager = new WrapperManager();
-			}
-		}
+	/**
+	 * Collects the ids of the platform's own databases, and the id of the database
+	 * that holds the metadata of a frame.
+	 *
+	 * @return the ids
+	 */
+	private static Set<String> findUntrackedDatabases() {
+		Set<String> databases = new HashSet<>(SystemDefaultEngines.getIgnoreDatabaseOwlList());
+		databases.add(Constants.OWL_TEMPORAL_ENGINE_META);
+		return Set.copyOf(databases);
+	}
 
-		return manager;
+	/**
+	 * Checks whether the queries on an engine are recorded for user tracking. The
+	 * platform's own databases, the metadata of an engine and the insights of a
+	 * project are not.
+	 *
+	 * @param engineId the id of the engine, or null when it has none
+	 * @return true if the queries are recorded
+	 */
+	private static boolean isTracked(String engineId) {
+		return engineId != null && !UNTRACKED_DATABASES.contains(engineId)
+		// the ids of these two kinds of database are made from the id of an engine or
+		// project and one of these endings
+				&& !engineId.endsWith(Constants.OWL_ENGINE_SUFFIX)
+				&& !engineId.endsWith(Constants.RDBMS_INSIGHTS_ENGINE_SUFFIX);
 	}
 
 	/**
@@ -128,6 +145,7 @@ public final class WrapperManager {
 			boolean delayExecution, int timeoutSeconds) throws Exception {
 		var compiled = new ParameterizedSqlInterpreter(engine).compile(qs);
 		var wrapper = RawPreparedRDBMSSelectWrapper.prepareParameterized(engine, compiled, timeoutSeconds);
+		// a delayed wrapper is compiled already, and the caller runs it
 		if (!delayExecution) {
 			wrapper.execute();
 		}
@@ -135,16 +153,18 @@ public final class WrapperManager {
 	}
 
 	/**
-	 * Track templates at actual execution time, including reset and deferred reads.
+	 * Creates the tracker that records one run of a prepared query. The wrapper
+	 * asks for it when the query runs, so a reset and a delayed read are recorded
+	 * too, each with its own time.
+	 *
+	 * @param engine   the engine that the query runs on
+	 * @param template the SQL with a question mark for each value, so the values
+	 *                 are not recorded
+	 * @return the tracker, or null when the queries of the engine are not recorded
 	 */
 	static UserQueryTrackingThread preparedQueryTracker(IDatabaseEngine engine, String template) {
 		String engineId = engine.getEngineId();
-		if (engineId == null) {
-			return null;
-		}
-		getInstance();
-		if (ignoreDatabases.contains(engineId) || engineId.endsWith(Constants.OWL_ENGINE_SUFFIX)
-				|| engineId.endsWith(Constants.RDBMS_INSIGHTS_ENGINE_SUFFIX)) {
+		if (!isTracked(engineId)) {
 			return null;
 		}
 		var tracker = new UserQueryTrackingThread(ThreadStore.getUser(), engineId);
@@ -152,6 +172,13 @@ public final class WrapperManager {
 		return tracker;
 	}
 
+	/**
+	 * Saves the record of a prepared query that ended. The record is saved on its
+	 * own thread. A failure to start that is only logged, because the query itself
+	 * is done.
+	 *
+	 * @param tracker the tracker, or null when the query is not recorded
+	 */
 	static void finishPreparedQueryTracking(UserQueryTrackingThread tracker) {
 		if (tracker != null) {
 			try {
@@ -163,467 +190,209 @@ public final class WrapperManager {
 		}
 	}
 
+	/**
+	 * Runs a structured query on an engine. The caller must close the wrapper.
+	 *
+	 * @param engine the engine to read
+	 * @param qs     the query
+	 * @return the wrapper that iterates over the rows
+	 * @throws Exception if the query cannot be composed or cannot run
+	 */
 	public IRawSelectWrapper getRawWrapper(IDatabaseEngine engine, SelectQueryStruct qs) throws Exception {
 		return getRawWrapper(engine, qs, false);
 	}
 
+	/**
+	 * Composes a structured query for an engine, and runs it unless the caller runs
+	 * it later. The caller must close the wrapper.
+	 *
+	 * @param engine              the engine to read
+	 * @param qs                  the query
+	 * @param delayExecIfPossible true to leave {@link IRawSelectWrapper#execute()}
+	 *                            to the caller
+	 * @return the wrapper that iterates over the rows
+	 * @throws Exception if the query cannot be composed or cannot run
+	 */
 	public IRawSelectWrapper getRawWrapper(IDatabaseEngine engine, SelectQueryStruct qs, boolean delayExecIfPossible)
 			throws Exception {
+		// the query is composed inside prepareWrapper, which closes the wrapper when
+		// that fails
+		return prepareWrapper(engine, engine.createRawSelectWrapper(qs), () -> {
+			IQueryInterpreter interpreter = engine.getQueryInterpreter();
+			interpreter.setQueryStruct(qs);
+			return interpreter.composeQuery();
+		}, delayExecIfPossible);
+	}
+
+	/**
+	 * Runs a query on an engine. The caller must close the wrapper.
+	 *
+	 * @param engine the engine to read
+	 * @param query  the query, in the language of the engine
+	 * @return the wrapper that iterates over the rows
+	 * @throws Exception if the query cannot run
+	 */
+	public IRawSelectWrapper getRawWrapper(IDatabaseEngine engine, String query) throws Exception {
+		return prepareWrapper(engine, engine.createRawSelectWrapper(), () -> query, false);
+	}
+
+	/**
+	 * Gives a wrapper its engine and query and runs it, and records the query for
+	 * user tracking. The wrapper is closed when any of this fails.
+	 *
+	 * @param engine         the engine to read
+	 * @param wrapper        the wrapper that the engine created
+	 * @param composeQuery   composes the text of the query
+	 * @param delayExecution true to leave the wrapper for the caller to run
+	 * @return the wrapper
+	 * @throws Exception if the query cannot be composed or cannot run
+	 */
+	private static IRawSelectWrapper prepareWrapper(IDatabaseEngine engine, IRawSelectWrapper wrapper,
+			Supplier<String> composeQuery, boolean delayExecution) throws Exception {
 		String engineId = engine.getEngineId();
-		boolean ignoreQueryLogging = ignoreDatabases.contains(engineId)
-				|| engineId.endsWith(Constants.OWL_ENGINE_SUFFIX)
-				|| engineId.endsWith(Constants.RDBMS_INSIGHTS_ENGINE_SUFFIX);
-
 		User user = ThreadStore.getUser();
-		UserQueryTrackingThread queryT = null;
-		if (!ignoreQueryLogging) {
-			queryT = new UserQueryTrackingThread(user, engineId);
-		}
+		String userName = User.getSingleLogginName(user);
+		boolean tracked = isTracked(engineId);
+		// reads of the platform's own databases are only in the debug log
+		Level logLevel = tracked ? Level.INFO : Level.DEBUG;
+		// a delayed query has no run to record yet
+		UserQueryTrackingThread tracker = tracked && !delayExecution ? new UserQueryTrackingThread(user, engineId)
+				: null;
+
+		String query = null;
 		try {
-			IRawSelectWrapper returnWrapper = null;
-			boolean genQueryString = true;
-			switch (engine.getDatabaseType()) {
-			case RDBMS: {
-				returnWrapper = new RawRDBMSSelectWrapper();
-				break;
-			}
-			case SESAME: {
-				returnWrapper = new RawSesameSelectWrapper();
-				break;
-			}
-			case JENA: {
-				returnWrapper = new RawJenaSelectWrapper();
-				break;
-			}
-			case RDF4J: {
-				returnWrapper = new RawRDF4JSelectWrapper();
-				break;
-			}
-			case JENA_TDB: {
-				returnWrapper = new RawJenaTDBSelectWrapper();
-				break;
-			}
-			case IMPALA: {
-				returnWrapper = new RawImpalaSelectWrapper(qs);
-				break;
-			}
-			case R: {
-				long start = System.currentTimeMillis();
-				genQueryString = false;
-				returnWrapper = new RawRSelectWrapper();
-				IQueryInterpreter interpreter = engine.getQueryInterpreter();
-				interpreter.setQueryStruct(qs);
-				String query = interpreter.composeQuery();
-				classLogger.debug("Executing query on engine {}", engine.getEngineId());
-				returnWrapper.setEngine(engine);
-				returnWrapper.setQuery(query);
-				// we need to pass the qs to properly set the limit/offset
-				// since R will still run even if the limit+offset is > numRows and return null
-				// entries
-				((RawRSelectWrapper) returnWrapper).execute(qs);
-				long end = System.currentTimeMillis();
-				classLogger.debug("Engine execution time = {}ms", end - start);
-				break;
-			}
-			case JSON: {
-				returnWrapper = new JsonWrapper();
-				break;
-			}
-			case JSON2: {
-				returnWrapper = new JsonWrapper2();
-				break;
-			}
-			// case JMES_API : {
-			// returnWrapper = new JmesWrapper();
-			// break;
-			// }
-			case WEB: {
-				returnWrapper = new WebWrapper();
-				break;
-			}
-			case TINKER: {
-				long start = System.currentTimeMillis();
-				genQueryString = false;
-				// since we dont do math on gremlin
-				// right now, we will just construct and return a QSExpressionIterator
-				GremlinInterpreter interpreter = (GremlinInterpreter) engine.getQueryInterpreter();
-				interpreter.setQueryStruct(qs);
-				RawGemlinSelectWrapper gdi = new RawGemlinSelectWrapper(interpreter, qs);
-				queryT.setStartTimeNow();
-				gdi.execute();
-				queryT.setQuery(interpreter.getQueryString());
-				returnWrapper = new QueryStructExpressionIterator(gdi, qs);
-				returnWrapper.execute();
-				queryT.setEndTimeNow();
-				long end = System.currentTimeMillis();
-				classLogger.debug("Engine execution time = {}ms", end - start);
-				break;
-			}
-			default: {
-				classLogger.warn("No iterator found for type {}", engine.getDatabaseType());
-				break;
-			}
+			query = composeQuery.get();
+			wrapper.setEngine(engine);
+			wrapper.setQuery(query);
+			if (delayExecution) {
+				classLogger.log(logLevel, "{} Delayed query execution on {}", userName, engineId);
+				return wrapper;
 			}
 
-			if (returnWrapper == null) {
-				throw new NullPointerException(
-						"No wrapper has been identifier for engine of type " + engine.getDatabaseType());
+			classLogger.log(logLevel, "{} Running query on {}", userName, engineId);
+			long start = System.currentTimeMillis();
+			if (tracker != null) {
+				tracker.setQuery(query);
+				tracker.setStartTimeNow();
 			}
-
-			if (genQueryString) {
-				boolean error = false;
-				String query = null;
-				try {
-					long start = System.currentTimeMillis();
-
-					IQueryInterpreter interpreter = engine.getQueryInterpreter();
-					interpreter.setQueryStruct(qs);
-					query = interpreter.composeQuery();
-					returnWrapper.setEngine(engine);
-					returnWrapper.setQuery(query);
-					if (ignoreQueryLogging) {
-						if (!delayExecIfPossible) {
-							classLogger.debug("{} Running query on {}", User.getSingleLogginName(user),
-									engine.getEngineId());
-							returnWrapper.execute();
-
-							long end = System.currentTimeMillis();
-							long execTime = end - start;
-							classLogger.debug("{} Running query on {} finished execution time = {}ms",
-									User.getSingleLogginName(user), engine.getEngineId(), execTime);
-						} else {
-							classLogger.debug("Delaying query execution");
-						}
-					} else {
-						// set the query for tracking
-						queryT.setQuery(query);
-						if (!delayExecIfPossible) {
-							classLogger.info("{} Running query on {}", User.getSingleLogginName(user),
-									engine.getEngineId());
-							// set the start time
-							queryT.setStartTimeNow();
-							// run
-							returnWrapper.execute();
-							// set the end time
-							queryT.setEndTimeNow();
-
-							long end = System.currentTimeMillis();
-							long execTime = end - start;
-							classLogger.info("{} Running query on {} finished execution time = {}ms",
-									User.getSingleLogginName(user), engine.getEngineId(), execTime);
-						} else {
-							classLogger.info("{} Delayed query execution on {}", User.getSingleLogginName(user),
-									engine.getEngineId());
-						}
-					}
-				} catch (Exception e) {
-					if (queryT != null) {
-						queryT.setFailed();
-					}
-					classLogger.error(
-							"Failed to compose or execute SelectQueryStruct query for engine {} (database type {}). Generated query = {}",
-							engine.getEngineId(), engine.getDatabaseType(), query, e);
-					error = true;
-					throw e;
-				} finally {
-					// clean up errors
-					// if the wrapper is created
-					// but not returned
-					if (error && returnWrapper != null) {
-						if (classLogger.isDebugEnabled()) {
-							classLogger.error("Error occurred executing query on engine {} with query = {}",
-									engine.getEngineId(), query);
-						}
-						try {
-							returnWrapper.close();
-						} catch (IOException e) {
-							classLogger.error("Failed to close raw wrapper {} after query execution error on engine {}",
-									returnWrapper.getClass().getSimpleName(), engine.getEngineId(), e);
-						}
-					}
+			wrapper.execute();
+			if (tracker != null) {
+				tracker.setEndTimeNow();
+				if (query == null) {
+					// a graph traversal has its text only after it runs
+					tracker.setQuery(wrapper.getQuery());
 				}
 			}
-
-			return returnWrapper;
+			classLogger.log(logLevel, "{} Running query on {} finished execution time = {}ms", userName, engineId,
+					System.currentTimeMillis() - start);
+			return wrapper;
+		} catch (Exception e) {
+			// the caller gets the failure and no wrapper, so the wrapper is closed here
+			if (tracker != null) {
+				tracker.setFailed();
+			}
+			handleFailedQuery(engine, wrapper, query, e);
+			throw e;
 		} finally {
-			if (queryT != null && !ignoreQueryLogging && !delayExecIfPossible) {
-				Thread.ofVirtual().start(queryT);
+			if (tracker != null) {
+				// the record is saved whether the query worked or not, on its own thread
+				Thread.ofVirtual().start(tracker);
 			}
 		}
 	}
 
 	/**
-	 * 
-	 * @param engine
-	 * @param query
-	 * @return
-	 * @throws Exception
+	 * Logs a query that failed and closes its wrapper, which no caller receives. A
+	 * failure to close is only logged, so the caller sees why the query failed.
+	 *
+	 * @param engine  the engine that the query ran on
+	 * @param wrapper the wrapper to close
+	 * @param query   the text of the query, or null when it could not be composed
+	 * @param failure the reason that the query failed
 	 */
-	public IRawSelectWrapper getRawWrapper(IDatabaseEngine engine, String query) throws Exception {
-		String engineId = engine.getEngineId();
-		boolean ignoreQueryLogging = ignoreDatabases.contains(engineId)
-				|| engineId.endsWith(Constants.OWL_ENGINE_SUFFIX)
-				|| engineId.endsWith(Constants.RDBMS_INSIGHTS_ENGINE_SUFFIX);
-
-		User user = ThreadStore.getUser();
-		UserQueryTrackingThread queryT = null;
-		if (!ignoreQueryLogging) {
-			queryT = new UserQueryTrackingThread(user, engineId);
-		}
+	private static void handleFailedQuery(IDatabaseEngine engine, IEngineWrapper wrapper, String query,
+			Exception failure) {
+		classLogger.error("Failed to run a query on engine {} (database type {}). Query = {}", engine.getEngineId(),
+				engine.getDatabaseType(), query, failure);
 		try {
-			IRawSelectWrapper returnWrapper = null;
-			switch (engine.getDatabaseType()) {
-			case RDBMS: {
-				returnWrapper = new RawRDBMSSelectWrapper();
-				break;
-			}
-			case SESAME: {
-				returnWrapper = new RawSesameSelectWrapper();
-				break;
-			}
-			case JENA: {
-				returnWrapper = new RawJenaSelectWrapper();
-				break;
-			}
-			case RDF4J: {
-				returnWrapper = new RawRDF4JSelectWrapper();
-				break;
-			}
-			case JENA_TDB: {
-				returnWrapper = new RawJenaTDBSelectWrapper();
-				break;
-			}
-			case IMPALA: {
-				returnWrapper = new RawImpalaSelectWrapper();
-				break;
-			}
-			case R: {
-				returnWrapper = new RawRSelectWrapper();
-				break;
-			}
-			case JSON: {
-				returnWrapper = new JsonWrapper();
-				break;
-			}
-			case JSON2: {
-				returnWrapper = new JsonWrapper2();
-				break;
-			}
-			// case JMES_API : {
-			// returnWrapper = new JmesWrapper();
-			// break;
-			// }
-			case WEB: {
-				returnWrapper = new WebWrapper();
-				break;
-			}
-			default: {
-				classLogger.warn("No iterator found for type {}", engine.getDatabaseType());
-				break;
-			}
-			}
-
-			if (returnWrapper == null) {
-				throw new NullPointerException(
-						"No wrapper has been identifier for engine of type " + engine.getDatabaseType());
-			}
-
-			boolean error = false;
-			try {
-				returnWrapper.setEngine(engine);
-				returnWrapper.setQuery(query);
-				if (ignoreQueryLogging) {
-					classLogger.debug("{} Running query on {}", User.getSingleLogginName(user), engine.getEngineId());
-				} else {
-					classLogger.info("{} Running query on {}", User.getSingleLogginName(user), engine.getEngineId());
-				}
-				long start = System.currentTimeMillis();
-				if (ignoreQueryLogging) {
-					returnWrapper.execute();
-				} else {
-					// set the query for tracking
-					queryT.setQuery(query);
-					// set the start time
-					queryT.setStartTimeNow();
-					// run
-					returnWrapper.execute();
-					// set the end time
-					queryT.setEndTimeNow();
-				}
-
-				long end = System.currentTimeMillis();
-				long execTime = end - start;
-
-				if (ignoreQueryLogging) {
-					classLogger.debug("{} Running query on {} finished execution time = {}ms",
-							User.getSingleLogginName(user), engine.getEngineId(), execTime);
-				} else {
-					classLogger.info("{} Running query on {} finished execution time = {}ms",
-							User.getSingleLogginName(user), engine.getEngineId(), execTime);
-				}
-
-			} catch (Exception e) {
-				if (queryT != null) {
-					queryT.setFailed();
-				}
-				;
-				classLogger.error("Failed to execute raw query for engine {} (database type {}). Query = {}",
-						engine.getEngineId(), engine.getDatabaseType(), query, e);
-				error = true;
-				throw e;
-			} finally {
-				// clean up errors
-				// if the wrapper is created
-				// but not returned
-				if (error && returnWrapper != null) {
-					if (classLogger.isDebugEnabled()) {
-						classLogger.error("Error occurred executing query on engine {} with query = {}",
-								engine.getEngineId(), query);
-					}
-					try {
-						returnWrapper.close();
-					} catch (IOException e) {
-						classLogger.error("Failed to close raw wrapper {} after raw query execution error on engine {}",
-								returnWrapper.getClass().getSimpleName(), engine.getEngineId(), e);
-					}
-				}
-			}
-
-			return returnWrapper;
-		} finally {
-			if (!ignoreQueryLogging && queryT != null) {
-				Thread.ofVirtual().start(queryT);
-			}
+			wrapper.close();
+		} catch (IOException | RuntimeException e) {
+			classLogger.error("Failed to close {} after its query failed on engine {}",
+					wrapper.getClass().getSimpleName(), engine.getEngineId(), e);
 		}
 	}
 
-	/////////////////////////////////////////////////////////////////////
-	/////////////////////////////////////////////////////////////////////
-	/////////////////////////////////////////////////////////////////////
-	/////////////////////////////////////////////////////////////////////
-
-	/*
-	 * Deprecated methods
+	/**
+	 * Runs a select query and reads its rows as statements. The caller must close
+	 * the wrapper.
+	 *
+	 * @param engine the engine to read
+	 * @param query  the query, in the language of the engine
+	 * @return the wrapper that iterates over the statements
+	 * @throws UnsupportedOperationException if the engine cannot be read this way
+	 * @deprecated use {@link #getRawWrapper(IDatabaseEngine, String)}
 	 */
-
 	@Deprecated
 	public ISelectWrapper getSWrapper(IDatabaseEngine engine, String query) {
-		ISelectWrapper returnWrapper = null;
-		switch (engine.getDatabaseType()) {
-		case SESAME: {
-			returnWrapper = new SesameSelectWrapper();
-			break;
-		}
-		case JENA: {
-			returnWrapper = new JenaSelectWrapper();
-			break;
-		}
-		case RDBMS: {
-			returnWrapper = new RDBMSSelectWrapper();
-			break;
-		}
-		default: {
-
-		}
-		}
-
-		if (returnWrapper == null) {
-			throw new NullPointerException(
-					"No wrapper has been identifier for engine of type " + engine.getDatabaseType());
-		}
-
-		classLogger.debug("{} executing query: {}", returnWrapper.getClass(), query);
-		returnWrapper.setEngine(engine);
-		returnWrapper.setQuery(query);
-		try {
-			returnWrapper.execute();
-		} catch (Exception e) {
-			classLogger.error(
-					"Failed to execute deprecated getSWrapper query on engine {} (database type {}). Query = {}",
-					engine.getEngineId(), engine.getDatabaseType(), query, e);
-		}
-		returnWrapper.getDisplayVariables();
-		returnWrapper.getPhysicalVariables();
-		return returnWrapper;
+		return runWrapper(engine, engine.createSelectWrapper(), query);
 	}
 
+	/**
+	 * Runs a construct query and reads its subjects, predicates and objects. The
+	 * caller must close the wrapper.
+	 *
+	 * @param engine the engine to read
+	 * @param query  the query, in the language of the engine
+	 * @return the wrapper that iterates over the statements
+	 * @throws UnsupportedOperationException if the engine cannot be read this way
+	 * @deprecated the platform does not use construct queries, and nothing replaces
+	 *             this method
+	 */
 	@Deprecated
 	public IConstructWrapper getCWrapper(IDatabaseEngine engine, String query) {
-		IConstructWrapper returnWrapper = null;
-		switch (engine.getDatabaseType()) {
-		case SESAME: {
-			returnWrapper = new SesameConstructWrapper();
-			break;
-		}
-		case JENA: {
-			returnWrapper = new JenaConstructWrapper();
-			break;
-		}
-		case RDBMS: {
-			// TBD
-		}
-
-		default: {
-
-		}
-		}
-
-		if (returnWrapper == null) {
-			throw new NullPointerException("returnWrapper cannot be null here.");
-		}
-
-		returnWrapper.setEngine(engine);
-		returnWrapper.setQuery(query);
-		try {
-			returnWrapper.execute();
-		} catch (Exception e) {
-			classLogger.error(
-					"Failed to execute deprecated getCWrapper query on engine {} (database type {}). Query = {}",
-					engine.getEngineId(), engine.getDatabaseType(), query, e);
-		}
-		return returnWrapper;
+		return runWrapper(engine, engine.createConstructWrapper(), query);
 	}
 
+	/**
+	 * Runs a select query and reads its rows as subjects, predicates and objects.
+	 * The caller must close the wrapper.
+	 *
+	 * @param engine the engine to read
+	 * @param query  the query, in the language of the engine
+	 * @return the wrapper that iterates over the statements
+	 * @throws UnsupportedOperationException if the engine cannot be read this way
+	 * @deprecated use {@link #getRawWrapper(IDatabaseEngine, String)}
+	 */
 	@Deprecated
 	public IConstructWrapper getChWrapper(IDatabaseEngine engine, String query) {
-		IConstructWrapper returnWrapper = null;
-		switch (engine.getDatabaseType()) {
-		case SESAME: {
-			returnWrapper = new SesameSelectCheater();
-			break;
-		}
-		case JENA: {
-			returnWrapper = new JenaSelectCheater();
-			break;
-		}
-//			case SEMOSS_SESAME_REMOTE : {
-//				returnWrapper = new RemoteSesameSelectCheater();
-//				break;
-//			}
-		case RDBMS: {
-			returnWrapper = new RDBMSSelectCheater();
-			break;
-		}
-		default: {
+		return runWrapper(engine, engine.createSelectAsConstructWrapper(), query);
+	}
 
-		}
-		}
-
-		if (returnWrapper == null) {
-			throw new NullPointerException(
-					"No wrapper has been identifier for engine of type " + engine.getDatabaseType());
-		}
-
-		returnWrapper.setEngine(engine);
-		returnWrapper.setQuery(query);
+	/**
+	 * Gives a wrapper its engine and query and runs it. The wrapper is closed when
+	 * the query fails.
+	 *
+	 * @param <T>     the type of the wrapper
+	 * @param engine  the engine to read
+	 * @param wrapper the wrapper that the engine created
+	 * @param query   the query, in the language of the engine
+	 * @return the wrapper
+	 * @throws RuntimeException if the query cannot run
+	 */
+	private static <T extends IEngineWrapper> T runWrapper(IDatabaseEngine engine, T wrapper, String query) {
+		wrapper.setEngine(engine);
+		wrapper.setQuery(query);
 		try {
-			returnWrapper.execute();
+			wrapper.execute();
+			return wrapper;
+		} catch (RuntimeException e) {
+			handleFailedQuery(engine, wrapper, query, e);
+			throw e;
 		} catch (Exception e) {
-			classLogger.error(
-					"Failed to execute deprecated getChWrapper query on engine {} (database type {}). Query = {}",
-					engine.getEngineId(), engine.getDatabaseType(), query, e);
+			handleFailedQuery(engine, wrapper, query, e);
+			// the methods that call this declare no exception, so a checked one is wrapped
+			throw new IllegalArgumentException("Unable to run the query. Detailed message = " + e.getMessage(), e);
 		}
-		return returnWrapper;
 	}
 
 }

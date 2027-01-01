@@ -235,7 +235,7 @@ class ProjectExternalAgentUnitTests {
 		Files.writeString(file, content);
 		Path zip = folder.resolve("export.zip");
 		try (OutputStream out = Files.newOutputStream(zip); ZipOutputStream zos = new ZipOutputStream(out)) {
-			ProjectExternalAgent.addSmssToZip(file.toFile(), zos);
+			ProjectRemoteMCP.addSmssToZip(file.toFile(), zos);
 		}
 
 		try (ZipFile exported = new ZipFile(zip.toFile())) {

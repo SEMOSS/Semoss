@@ -28,15 +28,8 @@
 package prerna.reactor.playwright;
 
 import java.io.File;
-import java.io.FileReader;
-import java.io.IOException;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-
-import org.json.JSONArray;
-import org.json.JSONObject;
-import org.json.JSONTokener;
 
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.reactor.AbstractReactor;
@@ -44,7 +37,13 @@ import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.ValueUtils;
 
+/**
+ * Returns the variables of a recording of a project: its title and description,
+ * and the label and text of every step that types a value. The user must be
+ * able to view the project.
+ */
 public class GetPlaywrightScriptVariablesReactor extends AbstractReactor {
 
 	private final static String SCRIPT_KEY = "Script";
@@ -76,10 +75,7 @@ public class GetPlaywrightScriptVariablesReactor extends AbstractReactor {
 			fileName += ".json";
 		}
 
-		Path recordingsDir = PlaywrightUtility.initRecordingsDir(projectId);
-		Path scriptPath = recordingsDir.resolve(fileName);
-
-		File scriptFile = scriptPath.toFile();
+		File scriptFile = PlaywrightUtility.resolveRecordingPath(projectId, fileName).toFile();
 
 		if (!scriptFile.exists()) {
 			throw new IllegalArgumentException("Script file not found: " + fileName + " in recordings folder");
@@ -87,55 +83,33 @@ public class GetPlaywrightScriptVariablesReactor extends AbstractReactor {
 
 		List<VariableRecord> variables = new ArrayList<>();
 
-		try (FileReader reader = new FileReader(scriptFile)) {
-			JSONTokener tokener = new JSONTokener(reader);
-			JSONObject jsonObject = new JSONObject(tokener);
+		StepsEnvelope recording = PlaywrightUtility.loadStepsFromFile(projectId, fileName);
+		if (recording == null) {
+			throw new IllegalArgumentException("Script file is empty: " + fileName);
+		}
 
-			if (jsonObject.has("meta")) {
-				JSONObject meta = jsonObject.getJSONObject("meta");
-
-				if (meta.has("title")) {
-					String title = meta.optString("title", "");
-					if (!title.isEmpty()) {
-						variables.add(new VariableRecord("title", title));
-					}
-				}
-
-				if (meta.has("description")) {
-					String desc = meta.optString("description", "");
-					if (!desc.isEmpty()) {
-						variables.add(new VariableRecord("description", desc));
-					}
-				}
+		RecordingMeta meta = recording.meta();
+		if (meta != null) {
+			if (meta.title() != null && !meta.title().isEmpty()) {
+				variables.add(new VariableRecord("title", meta.title()));
 			}
+			if (meta.description() != null && !meta.description().isEmpty()) {
+				variables.add(new VariableRecord("description", meta.description()));
+			}
+		}
 
-			if (jsonObject.has("steps")) {
-				JSONArray steps = jsonObject.getJSONArray("steps");
-
-				for (int i = 0; i < steps.length(); i++) {
-					JSONObject step = steps.getJSONObject(i);
-
-					if (step.has("type")) {
-						String type = step.getString("type");
-						boolean isPassword = step.getBoolean("isPassword");
-
-						// process TYPE or VARIABLE steps
-						if ("TYPE".equals(type) || "VARIABLE".equals(type)) {
-							// Extract label and text
-							String label = step.optString("label", null);
-							String text = step.optString("text", null);
-
-							if (label != null && !label.trim().isEmpty() && text != null) {
-								variables.add(new VariableRecord(label, text, isPassword));
-							}
+		// the steps are kept by tab, and in a tab by page
+		if (recording.steps() != null) {
+			for (List<List<PlaywrightStep>> pages : recording.steps().values()) {
+				for (List<PlaywrightStep> page : pages) {
+					for (PlaywrightStep step : page) {
+						if (step.type() == PlaywrightStepType.TYPE && !ValueUtils.isBlank(step.label())
+								&& step.text() != null) {
+							variables.add(new VariableRecord(step.label(), step.text(), step.isPassword()));
 						}
 					}
 				}
 			}
-		} catch (IOException e) {
-			throw new IllegalArgumentException("Error reading script file: " + fileName, e);
-		} catch (Exception e) {
-			throw new IllegalArgumentException("Error parsing JSON from script file: " + fileName, e);
 		}
 
 		return new NounMetadata(variables, PixelDataType.MAP);
@@ -144,7 +118,7 @@ public class GetPlaywrightScriptVariablesReactor extends AbstractReactor {
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Extracts variables (TYPE or VARIABLE steps) from a Playwright script JSON file, returning them as a list of VariableRecord objects.")
+				"Extracts variables (TYPE steps) from a Playwright script JSON file, returning them as a list of VariableRecord objects.")
 				.key(SCRIPT_KEY, "The name of the JSON file (e.g., 'script-1.json') located in the recordings folder.");
 	}
 }

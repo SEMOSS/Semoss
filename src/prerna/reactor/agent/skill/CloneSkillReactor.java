@@ -28,13 +28,12 @@
 package prerna.reactor.agent.skill;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.stream.Stream;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -55,6 +54,7 @@ import prerna.usertracking.AuditTargetType;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
+import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
 /**
@@ -84,8 +84,9 @@ import prerna.util.Utility;
  * Inputs:
  * <ul>
  * <li>{@code skillId} - source skill identifier (required)</li>
- * <li>{@code name} - name for the new skill. Defaults to the source's name
- * followed by {@code "Copy"} ({@link Utility#defaultCloneName(String)}).</li>
+ * <li>{@code catalogName} - name for the new skill. Defaults to the source's
+ * name followed by {@code "Copy"} ({@link Utility#defaultCloneName(String)}).
+ * {@code name} is accepted for it too.</li>
  * </ul>
  *
  * <p>
@@ -154,11 +155,10 @@ public class CloneSkillReactor extends AbstractReactor {
 			String newAssetsFolder = AssetUtility.getProjectAssetsFolder(newSkillId);
 			File newSkillDir = new File(newAssetsFolder, Skill.SKILL_ASSET_SUBFOLDER);
 			if (!newSkillDir.exists() && !newSkillDir.mkdirs()) {
-				throw new IllegalStateException(
-						"Failed to create skill content folder: " + newSkillDir.getAbsolutePath());
+				throw new IOException("Failed to create skill content folder: " + newSkillDir.getAbsolutePath());
 			}
 
-			copyTree(sourceSkillDir, newSkillDir.toPath());
+			FileSystemUtil.copyDirectory(sourceSkillDir.toFile(), newSkillDir, sourceSkillDir.toString(), false);
 
 			// Re-synthesize the frontmatter so the file on disk matches the clone's
 			// name (which may differ from the source).
@@ -169,6 +169,11 @@ public class CloneSkillReactor extends AbstractReactor {
 			String finalContent = Skill.buildFrontmatter(newName, sourceDescription) + bodyOnly;
 			Files.write(newSkillFile, finalContent.getBytes(StandardCharsets.UTF_8));
 			SkillProjects.pushContent(newSkillId);
+		} catch (IOException e) {
+			// the text of a file error holds a path of the server, so it is only logged
+			classLogger.error("Failed to clone skill into '{}' (id {})", newName, newSkillId, e);
+			throw new IllegalArgumentException("Failed to copy the files of skill " + sourceName + " into " + newName,
+					e);
 		} catch (Exception e) {
 			classLogger.error("Failed to clone skill into '{}' (id {})", newName, newSkillId, e);
 			throw new IllegalArgumentException("Failed to clone skill: " + e.getMessage(), e);
@@ -183,24 +188,6 @@ public class CloneSkillReactor extends AbstractReactor {
 		UserAuditTrailUtils.recordResourceEvent(user, AuditEventType.SKILL_CREATE, AuditTargetType.SKILL, newSkillId,
 				newName, newSkillId, null, null, Map.of("clonedFrom", sourceSkillId));
 		return new NounMetadata(response, PixelDataType.MAP, PixelOperationType.OPERATION);
-	}
-
-	private static void copyTree(Path source, Path target) throws java.io.IOException {
-		try (Stream<Path> walk = Files.walk(source)) {
-			walk.forEach(src -> {
-				try {
-					Path dest = target.resolve(source.relativize(src).toString());
-					if (Files.isDirectory(src)) {
-						Files.createDirectories(dest);
-					} else {
-						Files.createDirectories(dest.getParent());
-						Files.copy(src, dest, StandardCopyOption.REPLACE_EXISTING);
-					}
-				} catch (java.io.IOException e) {
-					throw new RuntimeException(e);
-				}
-			});
-		}
 	}
 
 	@Override

@@ -49,7 +49,7 @@ import org.mockito.MockedStatic;
 import prerna.ds.py.PyTranslator;
 import prerna.engine.api.ModelTypeEnum;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
-import prerna.engine.impl.model.usage.ModelUsageTicket;
+import prerna.engine.impl.model.usage.AdmittedModelCall;
 import prerna.om.Insight;
 
 /**
@@ -83,16 +83,16 @@ class AbstractPythonModelEngineParameterNameUnitTests {
 	@Test
 	void aRefusedMultiModalParameterGivesBackTheUsageReservation() {
 		TestEngine engine = new TestEngine();
-		ModelUsageTicket ticket = mock(ModelUsageTicket.class);
+		AdmittedModelCall admittedCall = mock(AdmittedModelCall.class);
 		try (MockedStatic<ModelUsageRestrictionUtility> usage = mockStatic(ModelUsageRestrictionUtility.class)) {
-			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any())).thenReturn(ticket);
+			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any())).thenReturn(admittedCall);
 			usage.when(() -> ModelUsageRestrictionUtility.withUsageCeiling(any(), any(), any()))
 					.thenAnswer(invocation -> invocation.getArgument(0));
 
 			assertThrows(IllegalArgumentException.class, () -> engine.multiModalEmbeddings(List.of("a"), null, null,
 					this.insight, Map.of("x=1) or print(", "y")));
 		}
-		verify(ticket).release();
+		verify(admittedCall).release();
 		verifyNoInteractions(engine.pyTranslator);
 	}
 

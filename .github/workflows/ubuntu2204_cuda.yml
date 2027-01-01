@@ -22,14 +22,14 @@ jobs:
 
     runs-on: codebuild-semoss-github-runner-${{ github.run_id }}-${{ github.run_attempt }}
     container:
-      image: quay.io/semoss/test-quay:ubuntu-dind
+      image: quay.io/semoss/dind-builder:latest
 
     steps:
       # - name: Set owner of working dir recurively (Linux)
       #   run: sudo chown -R $(whoami) .
         
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Set up BuildKit Docker container builder to be able to build
       # multi-platform images and export cache
@@ -40,7 +40,7 @@ jobs:
       #   #   buildkitd-flags: "--oci-worker-gc-keepstorage=100000,250000,500000 --allow-insecure-entitlement security.insecure --allow-insecure-entitlement network.host"
           
       - name: Log in to Quay
-        uses: docker/login-action@v2
+        uses: docker/login-action@v4
         with:
           registry: quay.io
           username: ${{ secrets.QUAY_ROBOT_USERNAME }}
@@ -64,7 +64,7 @@ jobs:
           
       - name: Build and push Ubuntu Docker image - Release Build
         if: ${{ vars.RELEASE == 'TRUE' }}
-        uses: docker/build-push-action@v2
+        uses: docker/build-push-action@v7
         with:
           context: ./docker
           file: ./docker/Dockerfile.nvidia.cuda.12.5.1.ubuntu22.04
@@ -80,7 +80,7 @@ jobs:
 
       - name: Build and push Ubuntu Docker image - Non-Release Build
         if: ${{ vars.RELEASE == 'FALSE' }}
-        uses: docker/build-push-action@v2
+        uses: docker/build-push-action@v7
         with:
           context: ./docker
           file: ./docker/Dockerfile.nvidia.cuda.12.5.1.ubuntu22.04

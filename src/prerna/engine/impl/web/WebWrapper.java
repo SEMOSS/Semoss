@@ -27,41 +27,34 @@
  *******************************************************************************/
 package prerna.engine.impl.web;
 
-import java.util.Hashtable;
 import java.util.List;
+import java.util.Map;
 
-import prerna.algorithm.api.SemossDataType;
-import prerna.engine.api.IHeadersDataRow;
 import prerna.engine.impl.json.JsonWrapper;
-import prerna.om.HeadersDataRow;
 
+/**
+ * Reads the rows of a table that the web engine finds on a page.
+ */
 public class WebWrapper extends JsonWrapper {
 
-	private List<String[]> rows = null;
-	
-	@Override
-	public void execute() throws Exception {
-		// sorry for the bad way to transport data
-		Hashtable output = (Hashtable)engine.execQuery(query);
-		rows = (List)output.get("ROWS");
-		headers = (String [])output.get("HEADERS");
-		this.numColumns = this.headers.length;
-		numRows = rows.size();
-		String[] strTypes = (String[]) output.get("TYPES");
-		this.types = new SemossDataType[this.numColumns];
-		for(int i = 0; i < this.numColumns; i++) {
-			this.types[i] = SemossDataType.convertStringToDataType(strTypes[i]);
-		}
-	}
-	
-	@Override
-	public IHeadersDataRow next() {
-		IHeadersDataRow retRow = new HeadersDataRow(headers, rows.get(curRow));
-		curRow++;
-		return retRow;
-	}
-	
+	/** The rows, each an array of texts with one for each column. */
+	private List<?> rows = null;
 
-	
-	
+	/**
+	 * Keeps the rows of the result and counts them.
+	 */
+	@Override
+	protected void readData(Map<?, ?> result) {
+		this.rows = (List<?>) result.get("ROWS");
+		this.numRows = this.rows.size();
+	}
+
+	/**
+	 * Returns the texts of a row as the engine read them.
+	 */
+	@Override
+	protected Object[] readRow(int row) {
+		return (Object[]) this.rows.get(row);
+	}
+
 }

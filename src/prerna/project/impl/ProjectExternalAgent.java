@@ -27,11 +27,9 @@
  *******************************************************************************/
 package prerna.project.impl;
 
-import java.io.File;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,10 +38,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
-import java.util.zip.ZipOutputStream;
 
-import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -51,16 +48,15 @@ import prerna.auth.User;
 import prerna.auth.utils.CatalogAdminSettings;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.cluster.util.ClusterUtil;
+import prerna.engine.impl.SmssFile;
 import prerna.project.api.IProject;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.security.SecretRedactor;
 import prerna.security.UrlAccessRules;
 import prerna.util.Constants;
-import prerna.util.InternalUtility;
-import prerna.util.Utility;
+import prerna.util.ProjectSyncUtility;
 import prerna.util.ValueUtils;
-import prerna.util.ZipUtils;
 
 /**
  * The address and sign in of an external agent: a WORKSPACE project that stands
@@ -359,48 +355,28 @@ public final class ProjectExternalAgent {
 		values.put(IProject.A2A_AUTH_TOKEN, Objects.requireNonNullElse(connection.authToken(), ""));
 
 		String projectId = project.getProjectId();
+		// Every save of this smss holds this lock, so two at once keep both changes
+		ReentrantLock lock = ProjectSyncUtility.getProjectLock(projectId);
+		lock.lock();
 		try {
-			InternalUtility.changePropertiesFileValue(project.getSmssFilePath(), values, false);
-		} catch (IOException e) {
-			classLogger.error("Could not write the external agent to the smss file of project {}: {}", projectId,
-					e.getMessage(), e);
-			throw new IllegalArgumentException("The agent's connection could not be saved: " + e.getMessage());
-		}
-		Properties smssProp = project.getSmssProp();
-		if (smssProp != null) {
-			values.forEach(smssProp::setProperty);
-		}
-		// A2A_AUTH_TOKEN is a sensitive key, so error text that holds it is redacted
-		Properties saved = new Properties();
-		saved.putAll(values);
-		SecretRedactor.recordSecrets(projectId, saved);
-		ClusterUtil.pushProjectSmss(projectId);
-	}
-
-	/**
-	 * Adds a project's smss to an export's zip, at its top level, without the token
-	 * of an external agent: an export can go to anyone, and the token is for this
-	 * agent's owner. Whoever imports it enters their own.
-	 *
-	 * @param smss the smss file
-	 * @param zos  the open zip
-	 * @throws IOException when the file cannot be read or added
-	 */
-	public static void addSmssToZip(File smss, ZipOutputStream zos) throws IOException {
-		if (ValueUtils.isBlank(Utility.loadProperties(smss.getAbsolutePath()).getProperty(IProject.A2A_AUTH_TOKEN))) {
-			ZipUtils.addToZipFile(smss, zos);
-			return;
-		}
-		// A copy under the same name, so the entry keeps it. It is made in a folder
-		// only this server's user can read
-		Path folder = Files.createTempDirectory("agent-export");
-		try {
-			File copy = folder.resolve(smss.getName()).toFile();
-			FileUtils.copyFile(smss, copy);
-			InternalUtility.changePropertiesFileValue(copy.getAbsolutePath(), IProject.A2A_AUTH_TOKEN, "");
-			ZipUtils.addToZipFile(copy, zos);
+			try {
+				SmssFile.update(Path.of(project.getSmssFilePath()), smss -> values.forEach(smss::set));
+			} catch (IOException e) {
+				classLogger.error("Could not write the external agent to the smss file of project {}: {}", projectId,
+						e.getMessage(), e);
+				throw new IllegalArgumentException("The agent's connection could not be saved: " + e.getMessage());
+			}
+			Properties smssProp = project.getSmssProp();
+			if (smssProp != null) {
+				values.forEach(smssProp::setProperty);
+			}
+			// A2A_AUTH_TOKEN is a sensitive key, so error text that holds it is redacted
+			Properties saved = new Properties();
+			saved.putAll(values);
+			SecretRedactor.recordSecrets(projectId, saved);
+			ClusterUtil.pushProjectSmss(projectId);
 		} finally {
-			FileUtils.deleteDirectory(folder.toFile());
+			lock.unlock();
 		}
 	}
 }

@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.reactor.utils;
 
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
 import org.apache.logging.log4j.LogManager;
@@ -48,12 +50,16 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
 import prerna.util.Utility;
 
+/**
+ * Takes an image of each saved insight of a project, by opening it in a browser
+ * without a window, and stores it in the folder of the insight. The user has to
+ * be able to edit the project.
+ */
 public class ImageCaptureReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(ImageCaptureReactor.class);
 
 	private static final String CLASS_NAME = ImageCaptureReactor.class.getName();
-	// get the directory separator
 	protected static final String DIR_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
 
 	public ImageCaptureReactor() {
@@ -72,6 +78,7 @@ public class ImageCaptureReactor extends AbstractReactor {
 		String feUrl = this.keyValue.get(this.keysToGet[1]);
 		String param = this.keyValue.get(this.keysToGet[2]);
 		String sessionId = ThreadStore.getSessionId();
+		requireScreenshotAddress(feUrl);
 		if (projectId == null || projectId.trim().isEmpty()) {
 			throw new IllegalArgumentException("Project is required.");
 		}
@@ -82,12 +89,12 @@ public class ImageCaptureReactor extends AbstractReactor {
 
 		Integer waitTime = null;
 		String waitTimeStr = this.keyValue.get(this.keysToGet[3]);
-		if (waitTimeStr != null && (waitTimeStr = waitTimeStr.trim()).isEmpty()) {
+		if (waitTimeStr != null && !(waitTimeStr = waitTimeStr.trim()).isEmpty()) {
 			try {
 				waitTime = Integer.parseInt(waitTimeStr);
 			} catch (NumberFormatException e) {
 				throw new IllegalArgumentException(
-						"Invalid wait time option = '" + waitTimeStr + "'. Error is: " + e.getMessage());
+						"Invalid wait time option = '" + waitTimeStr + "'. Error is: " + e.getMessage(), e);
 			}
 		}
 
@@ -97,21 +104,49 @@ public class ImageCaptureReactor extends AbstractReactor {
 					+ " project, which does not hold insights");
 		}
 		// loop through the insights
+		List<String> failedInsights = new ArrayList<>();
 		IDatabaseEngine insightsEng = coreProject.getInsightDatabase();
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(insightsEng,
 				"select distinct id from question_id")) {
 			while (wrapper.hasNext()) {
 				String id = wrapper.next().getValues()[0] + "";
-				runImageCapture(feUrl, projectId, id, param, sessionId, waitTime);
+				try {
+					runImageCapture(feUrl, projectId, id, param, sessionId, waitTime);
+				} catch (Exception e) {
+					// one insight without an image does not stop the others
+					classLogger.error("Failed to capture the image of insight {} of project {}", id, projectId, e);
+					failedInsights.add(id);
+				}
 			}
 		} catch (Exception e) {
-			classLogger.error("Failed to capture the insight images of project {}", projectId, e);
+			classLogger.error("Failed to read the insights of project {}", projectId, e);
+			throw new IllegalArgumentException("Could not read the insights of project " + projectId, e);
 		}
 
 		ClusterUtil.pushProject(projectId);
-		return new NounMetadata(true, PixelDataType.BOOLEAN);
+		NounMetadata noun = new NounMetadata(true, PixelDataType.BOOLEAN);
+		if (!failedInsights.isEmpty()) {
+			noun.addAdditionalReturn(getWarning(
+					"The image could not be captured of these insights: " + String.join(", ", failedInsights)));
+		}
+		return noun;
 	}
 
+	/**
+	 * Takes the image of a saved insight and stores it in the folder of the
+	 * insight.
+	 *
+	 * @param feUrl     the address of the front end, which has to be one of the web
+	 * @param projectId the project of the insight
+	 * @param insightId the insight
+	 * @param params    the parameters to open the insight with, already encoded, or
+	 *                  null for none
+	 * @param sessionId the session the browser opens the insight in
+	 * @param waitTime  how long the page gets to render, in milliseconds, or null
+	 *                  for the default
+	 * @throws IllegalArgumentException when there is no such project, or the
+	 *                                  address is not one of the web
+	 */
 	public static void runImageCapture(String feUrl, String projectId, String insightId, String params,
 			String sessionId, Integer waitTime) {
 		IProject coreProject = Utility.getProject(projectId);
@@ -121,8 +156,26 @@ public class ImageCaptureReactor extends AbstractReactor {
 		runImageCapture(feUrl, coreProject, projectId, insightId, params, sessionId, waitTime);
 	}
 
+	/**
+	 * Takes the image of a saved insight and stores it in the folder of the
+	 * insight. No image is taken when the insight cannot be loaded, or when its
+	 * recipe is one that is not cached and there are no parameters.
+	 *
+	 * @param feUrl       the address of the front end, which has to be one of the
+	 *                    web
+	 * @param coreProject the project of the insight
+	 * @param appId       the id of the project
+	 * @param insightId   the insight
+	 * @param params      the parameters to open the insight with, already encoded,
+	 *                    or null for none
+	 * @param sessionId   the session the browser opens the insight in
+	 * @param waitTime    how long the page gets to render, in milliseconds, or null
+	 *                    for the default
+	 * @throws IllegalArgumentException when the address is not one of the web
+	 */
 	public static void runImageCapture(String feUrl, IProject coreProject, String appId, String insightId,
 			String params, String sessionId, Integer waitTime) {
+		requireScreenshotAddress(feUrl);
 		Insight insight = null;
 		try {
 			insight = coreProject.getInsight(insightId).get(0);
@@ -136,43 +189,19 @@ public class ImageCaptureReactor extends AbstractReactor {
 		if (params != null || !PixelUtility.isNotCacheable(recipe)) {
 			runHeadlessChrome(feUrl, insight, params, sessionId, waitTime);
 		}
-
-//		if(params != null || !PixelUtility.hasParam(recipe)) {
-//			String[] cmd = getCmdArray(feUrl, insight, params);
-//			Process p = null;
-//			try {
-//				p = new ProcessBuilder(cmd).start();
-//				while(p.isAlive()) {
-//					try {
-//						p.waitFor();
-//					} catch (InterruptedException e) {
-//						classLogger.error(Constants.STACKTRACE, e);
-//					}
-//				}
-//			} catch (IOException e) {
-//				classLogger.error(Constants.STACKTRACE, e);
-//			} finally {
-//				// destroy it
-//				if(p != null) {
-//					p.destroy();
-//				} else {
-//					System.out.println("ERROR RUNNING IMAGE CAPTURE!!!");
-//					System.out.println("ERROR RUNNING IMAGE CAPTURE!!!");
-//					System.out.println("ERROR RUNNING IMAGE CAPTURE!!!");
-//					System.out.println("ERROR RUNNING IMAGE CAPTURE!!!");
-//					System.out.println("ERROR RUNNING IMAGE CAPTURE!!!");
-//				}
-//			}
-//		}
 	}
 
 	/**
-	 * Run headless chrome via selenium
-	 * 
-	 * @param feUrl
-	 * @param insight
-	 * @param params
-	 * @param sessionId
+	 * Opens the insight in a browser without a window and saves the image of it. An
+	 * insight that is opened with parameters has an image for each set of them, in
+	 * a folder below the one of the insight.
+	 *
+	 * @param feUrl     the address of the front end
+	 * @param insight   the insight
+	 * @param params    the parameters, already encoded, or null for none
+	 * @param sessionId the session the browser opens the insight in
+	 * @param waitTime  how long the page gets to render, in milliseconds, or null
+	 *                  for the default
 	 */
 	private static void runHeadlessChrome(String feUrl, Insight insight, String params, String sessionId,
 			Integer waitTime) {
@@ -180,19 +209,13 @@ public class ImageCaptureReactor extends AbstractReactor {
 		String id = insight.getRdbmsId();
 		String projectId = insight.getProjectId();
 		String projectName = insight.getProjectName();
-//		String baseFolder = DIHelper.getInstance().getProperty(Constants.BASE_FOLDER);
 		String imageDirStr = "";
 		if (params == null) {
-//			imageDirStr = baseFolder + 
-//				DIR_SEPARATOR + "db" + 
-//				DIR_SEPARATOR + SmssUtilities.getUniqueName(engineName, engineId) + 
-//				DIR_SEPARATOR + "version" +
-//				DIR_SEPARATOR + id;
 			imageDirStr = AssetUtility.getProjectVersionFolder(projectName, projectId) + DIR_SEPARATOR + id;
 		} else {
-			// params is already encodeed
-			imageDirStr = AssetUtility.getProjectVersionFolder(projectName, projectId) + DIR_SEPARATOR + id
-					+ DIR_SEPARATOR + "params" + DIR_SEPARATOR + params;
+			// params is already encoded, and names a folder below the one of the insight
+			Path paramsFolder = Path.of(AssetUtility.getProjectVersionFolder(projectName, projectId), id, "params");
+			imageDirStr = Utility.resolveWithin(paramsFolder, params).toString();
 		}
 
 		String url = null;
@@ -206,57 +229,5 @@ public class ImageCaptureReactor extends AbstractReactor {
 		insight.getChromeDriver().captureImage(feUrl, url, imageDirStr + DIR_SEPARATOR + "image.png", sessionId,
 				waitTime);
 	}
-
-//	private static String[] getCmdArray(String feUrl, Insight in, String params) {
-//		String id = in.getRdbmsId();
-//		String engineId = in.getEngineId();
-//		String engineName = in.getEngineName();
-//		
-//		String imageDirStr = DIHelper.getInstance().getProperty(Constants.BASE_FOLDER) + 
-//				DIR_SEPARATOR + "db" + 
-//				DIR_SEPARATOR + SmssUtilities.getUniqueName(engineName, engineId) + 
-//				DIR_SEPARATOR + "version" +
-//				DIR_SEPARATOR + id;
-//		
-//		if(params != null) {
-//			imageDirStr += params;
-//		}
-//		
-//		File imageDir = new File(imageDirStr);
-//		if(!imageDir.exists()) {
-//			imageDir.mkdirs();
-//		}
-//
-//		String googleHome = DIHelper.getInstance().getProperty(Constants.GOOGLE_CHROME_HOME);
-//		if(googleHome == null) {
-//			googleHome = "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe";
-//		}
-//		
-//		String insecure = "";
-//		if(feUrl.contains("localhost") && feUrl.contains("https")) {
-//			insecure = "--allow-insecure-localhost ";
-//		}
-//		String[] cmd = null;
-//		if(insecure.equals("")){
-//			if(params != null) {
-//				cmd = new String[]{googleHome,"--headless","--disable-gpu","--window-size=1440,1440","--virtual-time-budget=10000",
-//						"--screenshot="+imageDirStr + DIR_SEPARATOR + "image.png",feUrl+ "#!/insight?type=single&engine=" + engineId + "&id=" + id + "&parameters=" + params +  "&hideMenu=true&panel=0&drop=1000"};	
-//
-//			} else {
-//				cmd = new String[]{googleHome,"--headless","--disable-gpu","--window-size=1440,1440","--virtual-time-budget=10000",
-//						"--screenshot="+imageDirStr + DIR_SEPARATOR + "image.png",feUrl+ "#!/insight?type=single&engine=" + engineId + "&id=" + id + "&hideMenu=true&panel=0&drop=1000"};	
-//			}
-//		}
-//		else {
-//			if(params != null) {
-//				cmd = new String[]{googleHome,"--headless","--disable-gpu","--window-size=1440,1440","--virtual-time-budget=10000",insecure,
-//						"--screenshot="+imageDirStr + DIR_SEPARATOR + "image.png",feUrl+ "#!/insight?type=single&engine=" + engineId + "&id=" + id + "&parameters=" + params + "&hideMenu=true&panel=0&drop=1000"};				
-//			} else {
-//				cmd = new String[]{googleHome,"--headless","--disable-gpu","--window-size=1440,1440","--virtual-time-budget=10000",insecure,
-//						"--screenshot="+imageDirStr + DIR_SEPARATOR + "image.png",feUrl+ "#!/insight?type=single&engine=" + engineId + "&id=" + id + "&hideMenu=true&panel=0&drop=1000"};	
-//			}
-//		}
-//		return cmd;
-//	}
 
 }

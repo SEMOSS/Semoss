@@ -29,12 +29,9 @@ package prerna.auth.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.util.ArrayList;
 import java.util.List;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -42,44 +39,31 @@ import prerna.auth.User;
 import prerna.auth.utils.CatalogDependencyReader.DependencyLink;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.engine.api.IEngine;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.util.QueryExecutionUtility;
-import prerna.util.SystemEngineRegistry;
 
 /**
  * The links kept between reads, against a disposable security database: an app
  * uses a model and a database, and the model uses the database.
  */
-public class CatalogDependencyLinksUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+class CatalogDependencyLinksUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	private static final String APP = "app1";
 	private static final String MODEL = "model1";
 	private static final String DATABASE = "database1";
 
-	private IRDBMSEngine securityDb;
-	private List<String> tables = new ArrayList<>();
 	private User admin;
 
 	@BeforeEach
 	void setup() {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine(MODEL, "Model", IEngine.CATALOG_TYPE.MODEL, admin);
 		UnitTestSecurityAuthUtils.createEngine(DATABASE, "Database", IEngine.CATALOG_TYPE.DATABASE, admin);
 		UnitTestSecurityAuthUtils.createProjectOfType(APP, "App", "CODE", admin);
 		SecurityCatalogDependencyUtils.addAutomaticDependencies(admin, APP, "CODE",
 				List.of(new Dependency(MODEL, "MODEL", true, CatalogDependencyRole.CODE_REFERENCE, null, null),
-						new Dependency(DATABASE, "DATABASE", true, CatalogDependencyRole.CODE_REFERENCE, null,
-								null)));
+						new Dependency(DATABASE, "DATABASE", true, CatalogDependencyRole.CODE_REFERENCE, null, null)));
 		SecurityCatalogDependencyUtils.setManualDependencies(admin, MODEL, "MODEL",
 				List.of(Dependency.manual(DATABASE, "DATABASE", "Lookups", null)));
-	}
-
-	@AfterEach
-	void cleanup() throws Exception {
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	@Test
@@ -87,10 +71,11 @@ public class CatalogDependencyLinksUnitTests extends AbstractSecurityUtilsUnitTe
 		CatalogDependencyLinks kept = CatalogDependencyLinks.current();
 		assertEquals(3, kept.all().size());
 
-		QueryExecutionUtility.executeUpdate(securityDb,
-				"INSERT INTO CATALOGDEPENDENCIES (CATALOGID, CATALOGTYPE, DEPENDENCYID, DEPENDENCYTYPE) "
-						+ "VALUES ('database1', 'DATABASE', 'model1', 'MODEL')",
-				QueryExecutionUtility.NO_PARAMETERS);
+		QueryExecutionUtility
+				.executeUpdate(securityDb,
+						"INSERT INTO CATALOGDEPENDENCIES (CATALOGID, CATALOGTYPE, DEPENDENCYID, DEPENDENCYTYPE) "
+								+ "VALUES ('database1', 'DATABASE', 'model1', 'MODEL')",
+						QueryExecutionUtility.NO_PARAMETERS);
 		assertSame(kept, CatalogDependencyLinks.current());
 
 		CatalogDependencyLinks.markChanged();
@@ -103,8 +88,8 @@ public class CatalogDependencyLinksUnitTests extends AbstractSecurityUtilsUnitTe
 
 		SecurityCatalogDependencyUtils.removeAutomaticDependency(admin, APP, "CODE", DATABASE,
 				CatalogDependencyRole.CODE_REFERENCE);
-		assertEquals(List.of("app1|model1|CODE_REFERENCE", "model1|database1|MANUAL"), edgeIds(
-				CatalogDependencyLinks.current().all()));
+		assertEquals(List.of("app1|model1|CODE_REFERENCE", "model1|database1|MANUAL"),
+				edgeIds(CatalogDependencyLinks.current().all()));
 
 		SecurityCatalogDependencyUtils.setManualDependencies(admin, MODEL, "MODEL", List.of());
 		assertEquals(List.of("app1|model1|CODE_REFERENCE"), edgeIds(CatalogDependencyLinks.current().all()));
@@ -117,8 +102,7 @@ public class CatalogDependencyLinksUnitTests extends AbstractSecurityUtilsUnitTe
 	void theLinksOfSeveralItemsComeInTheOrderTheSecurityDatabaseSortsThem() {
 		CatalogDependencyLinks links = CatalogDependencyLinks.current();
 
-		assertEquals(
-				List.of("app1|database1|CODE_REFERENCE", "app1|model1|CODE_REFERENCE", "model1|database1|MANUAL"),
+		assertEquals(List.of("app1|database1|CODE_REFERENCE", "app1|model1|CODE_REFERENCE", "model1|database1|MANUAL"),
 				edgeIds(links.dependenciesOf(List.of(MODEL, APP, MODEL))));
 		assertEquals(List.of("app1|database1|CODE_REFERENCE", "model1|database1|MANUAL"),
 				edgeIds(links.dependentsOf(List.of(DATABASE))));

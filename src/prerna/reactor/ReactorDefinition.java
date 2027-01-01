@@ -30,6 +30,7 @@ package prerna.reactor;
 import java.lang.reflect.RecordComponent;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -142,7 +143,7 @@ public final class ReactorDefinition {
 				}
 			}
 			Boolean required = keyRequired == null ? null : i < keyRequired.length && keyRequired[i] == 1;
-			this.keys.put(name, new Key(name, List.copyOf(aliases), required));
+			this.keys.put(name, new Key(name, List.copyOf(aliases), required, this.problems));
 		}
 	}
 
@@ -249,9 +250,10 @@ public final class ReactorDefinition {
 
 	/**
 	 * What is wrong with the definition: an empty key or a key listed twice in
-	 * {@code keysToGet}, a key described that is not in {@code keysToGet}, or
-	 * {@code noKeys()} on a reactor with keys. Each starts with the class whose
-	 * code made it, which may be a parent of the reactor.
+	 * {@code keysToGet}, a key described that is not in {@code keysToGet}, a limit
+	 * JSON Schema does not allow, or {@code noKeys()} on a reactor with keys. Each
+	 * starts with the class whose code made it, which may be a parent of the
+	 * reactor.
 	 *
 	 * @return the problems, empty when there are none
 	 */
@@ -262,28 +264,56 @@ public final class ReactorDefinition {
 	}
 
 	/**
-	 * The first class on the stack outside this one: the reactor code that called
-	 * into the definition.
+	 * The first class on the stack outside this one and the classes nested in it:
+	 * the reactor code that called into the definition.
 	 */
 	private static Class<?> caller() {
 		return STACK.walk(frames -> frames.map(frame -> frame.getDeclaringClass())
-				.filter(type -> type != ReactorDefinition.class).findFirst().orElse(null));
+				.filter(type -> type.getNestHost() != ReactorDefinition.class).findFirst().orElse(null));
 	}
 
-	/** One of the reactor's keys. */
+	/**
+	 * One of the reactor's keys.
+	 *
+	 * <p>
+	 * Beyond its type and description, a key can say what values it takes, with the
+	 * keywords of JSON Schema 2020-12, the schema language of MCP tools and OpenAPI
+	 * 3.1:
+	 * </p>
+	 * <ul>
+	 * <li>any key: {@link #allowedValues}, {@link #defaultValue}, {@link #examples}
+	 * and {@link #deprecated};</li>
+	 * <li>a number: {@link #minimum}, {@link #maximum}, {@link #exclusiveMinimum},
+	 * {@link #exclusiveMaximum} and {@link #multipleOf};</li>
+	 * <li>text: {@link #minLength}, {@link #maxLength}, {@link #pattern} and
+	 * {@link #format};</li>
+	 * <li>a list: {@link #minItems}, {@link #maxItems} and
+	 * {@link #uniqueItems};</li>
+	 * <li>a map: {@link #minProperties} and {@link #maxProperties}.</li>
+	 * </ul>
+	 * <p>
+	 * They tell the caller which values the reactor takes. The reactor checks the
+	 * values it is given itself, so a limit belongs here when the reactor refuses
+	 * the values outside it.
+	 * </p>
+	 */
 	public static final class Key {
 
 		private final String name;
 		private final List<String> aliases;
+		private final List<Problem> problems;
+		/** What the key says about its values, by JSON Schema keyword. */
+		private final Map<String, Object> schemaKeywords = new LinkedHashMap<>();
 		private Boolean required;
 		private Class<?> type;
 		private Class<?> items = Void.class;
 		private String description;
 
-		private Key(String name, List<String> aliases, Boolean required) {
+		private Key(String name, List<String> aliases, Boolean required, List<Problem> problems) {
 			this.name = name;
 			this.aliases = aliases;
 			this.required = required;
+			this.problems = problems;
 		}
 
 		/**
@@ -314,6 +344,118 @@ public final class ReactorDefinition {
 		public Key required(boolean required) {
 			this.required = required;
 			return this;
+		}
+
+		/**
+		 * Lists the only values it takes, for a key whose type is not an enum; an enum
+		 * type lists its own. An enum constant is written as its name.
+		 */
+		public Key allowedValues(Collection<?> values) {
+			if (values != null && values.isEmpty()) {
+				return problem("no allowed values, so nothing could be passed for it");
+			}
+			return keyword("enum", values);
+		}
+
+		/**
+		 * Sets the value a tool call runs with when it leaves the key out. The call
+		 * passes it to the reactor like any other value. Null for none.
+		 */
+		public Key defaultValue(Object value) {
+			return keyword("default", value);
+		}
+
+		/** Gives sample values, to show what one looks like. */
+		public Key examples(Collection<?> examples) {
+			return keyword("examples", examples);
+		}
+
+		/** Sets whether callers should stop using it. */
+		public Key deprecated(boolean deprecated) {
+			return keyword("deprecated", deprecated ? Boolean.TRUE : null);
+		}
+
+		/** Sets the lowest number it takes, or null for no lower limit. */
+		public Key minimum(Number minimum) {
+			return keyword("minimum", minimum);
+		}
+
+		/** Sets the highest number it takes, or null for no upper limit. */
+		public Key maximum(Number maximum) {
+			return keyword("maximum", maximum);
+		}
+
+		/** Sets the number its value has to be above, or null for none. */
+		public Key exclusiveMinimum(Number exclusiveMinimum) {
+			return keyword("exclusiveMinimum", exclusiveMinimum);
+		}
+
+		/** Sets the number its value has to be below, or null for none. */
+		public Key exclusiveMaximum(Number exclusiveMaximum) {
+			return keyword("exclusiveMaximum", exclusiveMaximum);
+		}
+
+		/**
+		 * Sets the number its value has to be a multiple of, which is above 0, or null
+		 * for none.
+		 */
+		public Key multipleOf(Number multipleOf) {
+			if (multipleOf != null && multipleOf.doubleValue() <= 0) {
+				return problem("a multipleOf of " + multipleOf + ", which has to be above 0");
+			}
+			return keyword("multipleOf", multipleOf);
+		}
+
+		/** Sets the fewest characters its text can have. */
+		public Key minLength(int minLength) {
+			return size("minLength", minLength);
+		}
+
+		/** Sets the most characters its text can have. */
+		public Key maxLength(int maxLength) {
+			return size("maxLength", maxLength);
+		}
+
+		/**
+		 * Sets the regular expression its text has to match, in JavaScript's syntax, or
+		 * null for none. It can match any part of the text, so one for the whole text
+		 * starts with {@code ^} and ends with {@code $}.
+		 */
+		public Key pattern(String pattern) {
+			return keyword("pattern", pattern);
+		}
+
+		/**
+		 * Names the format of its text, such as {@code date}, {@code date-time},
+		 * {@code email}, {@code uri} or {@code uuid}, or null for none.
+		 */
+		public Key format(String format) {
+			return keyword("format", format);
+		}
+
+		/** Sets the fewest items its list can have. */
+		public Key minItems(int minItems) {
+			return size("minItems", minItems);
+		}
+
+		/** Sets the most items its list can have. */
+		public Key maxItems(int maxItems) {
+			return size("maxItems", maxItems);
+		}
+
+		/** Sets whether every item of its list has to be different. */
+		public Key uniqueItems(boolean uniqueItems) {
+			return keyword("uniqueItems", uniqueItems ? Boolean.TRUE : null);
+		}
+
+		/** Sets the fewest entries its map can have. */
+		public Key minProperties(int minProperties) {
+			return size("minProperties", minProperties);
+		}
+
+		/** Sets the most entries its map can have. */
+		public Key maxProperties(int maxProperties) {
+			return size("maxProperties", maxProperties);
 		}
 
 		/** Its canonical name in {@code keysToGet}. */
@@ -351,11 +493,60 @@ public final class ReactorDefinition {
 		}
 
 		/**
+		 * What it says about its values, by JSON Schema keyword, such as
+		 * {@code minimum}, in the order it was set. Every schema built from the
+		 * definition copies these as they are.
+		 *
+		 * @return the keywords and their values, empty when it sets none
+		 */
+		public Map<String, Object> getSchemaKeywords() {
+			return Collections.unmodifiableMap(new LinkedHashMap<>(this.schemaKeywords));
+		}
+
+		/**
 		 * Whether it must be passed, or null when neither {@code keyRequired} nor the
 		 * definition says.
 		 */
 		public Boolean getRequired() {
 			return this.required;
+		}
+
+		/** Sets a keyword that counts something, which cannot be negative. */
+		private Key size(String keyword, int size) {
+			if (size < 0) {
+				return problem("a " + keyword + " of " + size + ", which cannot be negative");
+			}
+			return keyword(keyword, size);
+		}
+
+		/** Sets a JSON Schema keyword, or removes it when the value is null. */
+		private Key keyword(String keyword, Object value) {
+			if (value == null) {
+				this.schemaKeywords.remove(keyword);
+			} else {
+				this.schemaKeywords.put(keyword, jsonValue(value));
+			}
+			return this;
+		}
+
+		/**
+		 * Records a value JSON Schema does not allow, which is left out of the schema:
+		 * a model can refuse every tool of a request over one schema that is not valid.
+		 */
+		private Key problem(String given) {
+			this.problems.add(new Problem(caller(), "gives the key \"" + this.name + "\" " + given));
+			return this;
+		}
+
+		/** Writes an enum constant, alone or in a collection, as its name. */
+		private static Object jsonValue(Object value) {
+			if (value instanceof Enum<?> constant) {
+				return constant.name();
+			}
+			if (value instanceof Collection<?> values) {
+				return values.stream().map(Key::jsonValue).toList();
+			}
+			return value;
 		}
 	}
 

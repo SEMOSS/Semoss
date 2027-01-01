@@ -43,7 +43,9 @@ import prerna.auth.utils.SecurityExternalConnectorsUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.util.AssetUtility;
+import prerna.util.FileSystemUtil;
 import prerna.util.ProjectSyncUtility;
+import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 
 /**
@@ -106,6 +108,21 @@ public class GitHubProjectSync {
 		}
 	}
 
+	/**
+	 * Syncs a project from its GitHub repository for
+	 * {@link #syncProjectFromGitHub(String, String)}, which holds the lock of the
+	 * project. A project linked to a whole repository is reset to the remote
+	 * branch. A project linked to one folder of a repository gets a copy of that
+	 * folder as its assets.
+	 *
+	 * @param projectId    the project to sync
+	 * @param pushedBranch the branch that was pushed, or null to sync whatever
+	 *                     branch the project tracks
+	 * @return the commit the project is at after the sync, or null when the push
+	 *         was to another branch
+	 * @throws Exception when the project has no usable link to GitHub, or the sync
+	 *                   fails
+	 */
 	private static String doSyncProjectFromGitHub(String projectId, String pushedBranch) throws Exception {
 		Map<String, Object> link = SecurityExternalConnectorsUtils.getGitHubProjectLink(projectId);
 		if (link == null) {
@@ -122,8 +139,8 @@ public class GitHubProjectSync {
 		String projectName = SecurityProjectUtils.getProjectAliasForId(projectId);
 		String localFolder = AssetUtility.getProjectVersionFolder(projectName, projectId);
 
-		// the branch the project is configured to track (set at link time); fall back
-		// to the local checked-out branch for legacy links saved without a branch
+		// the branch the project is configured to track (set at link time). A link
+		// saved without a branch uses the branch that is checked out locally
 		String trackedBranch = (String) link.get("branch");
 		if (trackedBranch == null || trackedBranch.trim().isEmpty()) {
 			trackedBranch = GitRepoUtils.getCurrentBranch(localFolder);
@@ -147,7 +164,8 @@ public class GitHubProjectSync {
 
 		String newHead;
 		if (!isSubdirSync) {
-			// full-repo sync: existing path unchanged
+			// the project is linked to the whole repository, so its version/ repo is reset
+			// to the remote branch
 			newHead = GitRepoUtils.resetToRemote(localFolder, GIT_REMOTE_NAME, remoteUrl, targetBranch, cp);
 			classLogger.info("Synced project {} to {} from repo {} branch {}", projectId, newHead, repoFullName,
 					targetBranch);
@@ -162,7 +180,7 @@ public class GitHubProjectSync {
 			try {
 				newHead = GitRepoUtils.cloneToDir(stagingDir, remoteUrl, targetBranch, cp);
 
-				File subdirSource = new File(stagingDir, subdir.trim());
+				File subdirSource = Utility.fileInFolder(stagingDir.getPath(), subdir);
 				if (!subdirSource.exists() || !subdirSource.isDirectory()) {
 					throw new IllegalArgumentException(
 							"Subdirectory '" + subdir.trim() + "' not found in repo " + repoFullName);
@@ -178,7 +196,9 @@ public class GitHubProjectSync {
 				// folder. Clean any leftovers from a previously interrupted sync first.
 				FileUtils.deleteDirectory(stagedAssets);
 				FileUtils.deleteDirectory(backupAssets);
-				FileUtils.copyDirectory(subdirSource, stagedAssets);
+				// a link in the repository can lead to any file of the server, so only what is
+				// in the clone itself is copied
+				FileSystemUtil.copyDirectory(subdirSource, stagedAssets, stagingDir.getPath());
 
 				boolean hadExisting = assetsFolder.exists();
 				if (hadExisting) {

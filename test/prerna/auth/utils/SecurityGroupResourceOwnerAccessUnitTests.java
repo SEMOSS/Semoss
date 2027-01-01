@@ -33,20 +33,16 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.engine.api.IRDBMSEngine;
-import prerna.util.SystemEngineRegistry;
 
 /**
  * Checks that only a project's or engine's owners change which groups have
@@ -54,7 +50,7 @@ import prerna.util.SystemEngineRegistry;
  * {@link SecurityGroupEngineUtils}; admins do it in admin mode. Each test runs
  * once for a project and once for an engine.
  */
-class SecurityGroupResourceOwnerAccessUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+class SecurityGroupResourceOwnerAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	private static final String PROJECT = "project";
 	private static final String ENGINE = "engine";
@@ -70,11 +66,7 @@ class SecurityGroupResourceOwnerAccessUnitTests extends AbstractSecurityUtilsUni
 	private static final String ENGINE_DENIED = "Only this engine's owners can change which teams have access to it.";
 
 	private static final int OWNER = 1;
-	private static final int EDITOR = 2;
 	private static final int READER = 3;
-
-	private IRDBMSEngine securityDb;
-	private List<String> tables = new ArrayList<>();
 
 	private User admin;
 	private User owner;
@@ -85,8 +77,6 @@ class SecurityGroupResourceOwnerAccessUnitTests extends AbstractSecurityUtilsUni
 
 	@BeforeEach
 	void setup() throws Exception {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		owner = UnitTestSecurityAuthUtils.createUser("owner", false);
 		editor = UnitTestSecurityAuthUtils.createUser("editor", false);
@@ -96,19 +86,13 @@ class SecurityGroupResourceOwnerAccessUnitTests extends AbstractSecurityUtilsUni
 		groups.addGroup(admin, GROUP_ID, CUSTOM, "the team");
 	}
 
-	@AfterEach
-	void cleanup() throws Exception {
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
-	}
-
 	///
 	/// userCanManageGroupAccess
 	///
 
 	@ParameterizedTest
 	@ValueSource(strings = { PROJECT, ENGINE })
-	void userCanManageGroupAccess_anAdminWithoutOwnershipIsAnOrdinaryUser(String kind) throws Exception {
+	void anAdminWhoIsNotAnOwnerCannotGiveATeamAccess(String kind) throws Exception {
 		createResource(kind);
 		User otherAdmin = UnitTestSecurityAuthUtils.createUser("otheradmin", true);
 
@@ -121,7 +105,7 @@ class SecurityGroupResourceOwnerAccessUnitTests extends AbstractSecurityUtilsUni
 
 	@ParameterizedTest
 	@ValueSource(strings = { PROJECT, ENGINE })
-	void userCanManageGroupAccess_onlyOwnersAmongTheUsersWithAccess(String kind) throws Exception {
+	void onlyOwnersCanManageTeamAccess(String kind) throws Exception {
 		createResource(kind);
 		grantUser(kind, "ownerid", "OWNER");
 		grantUser(kind, "editorid", "EDIT");
@@ -135,7 +119,7 @@ class SecurityGroupResourceOwnerAccessUnitTests extends AbstractSecurityUtilsUni
 
 	@ParameterizedTest
 	@ValueSource(strings = { PROJECT, ENGINE })
-	void userCanManageGroupAccess_ownersThroughAGroupCan(String kind) throws Exception {
+	void anOwnerThroughATeamCanManageTeamAccess(String kind) throws Exception {
 		createResource(kind);
 		groups.addGroup(admin, "owners", CUSTOM, "owns the resource");
 		groups.addUserToGroup(admin, "owners", "strangerid", NATIVE, null);
@@ -150,7 +134,7 @@ class SecurityGroupResourceOwnerAccessUnitTests extends AbstractSecurityUtilsUni
 
 	@ParameterizedTest
 	@ValueSource(strings = { PROJECT, ENGINE })
-	void addGroupAccess_deniesAnEditorWhoIsNotAnOwner(String kind) throws Exception {
+	void anEditorCannotGiveATeamAccess(String kind) throws Exception {
 		createResource(kind);
 		grantUser(kind, "editorid", "EDIT");
 
@@ -163,7 +147,7 @@ class SecurityGroupResourceOwnerAccessUnitTests extends AbstractSecurityUtilsUni
 
 	@ParameterizedTest
 	@ValueSource(strings = { PROJECT, ENGINE })
-	void editGroupAccess_deniesAnEditorWhoIsNotAnOwner(String kind) throws Exception {
+	void anEditorCannotChangeATeamsLevel(String kind) throws Exception {
 		createResource(kind);
 		grantUser(kind, "editorid", "EDIT");
 		attachAsAdmin(kind, GROUP_ID, CUSTOM, READER);
@@ -177,7 +161,7 @@ class SecurityGroupResourceOwnerAccessUnitTests extends AbstractSecurityUtilsUni
 
 	@ParameterizedTest
 	@ValueSource(strings = { PROJECT, ENGINE })
-	void removeGroupAccess_deniesAnEditorWhoIsNotAnOwner(String kind) throws Exception {
+	void anEditorCannotRemoveATeamsAccess(String kind) throws Exception {
 		createResource(kind);
 		grantUser(kind, "editorid", "EDIT");
 		attachAsAdmin(kind, GROUP_ID, CUSTOM, READER);
@@ -191,7 +175,7 @@ class SecurityGroupResourceOwnerAccessUnitTests extends AbstractSecurityUtilsUni
 
 	@ParameterizedTest
 	@ValueSource(strings = { PROJECT, ENGINE })
-	void groupAccess_deniesUsersWithoutOwnership(String kind) throws Exception {
+	void aReaderOrSomeoneWithNoAccessCannotChangeTeamAccess(String kind) throws Exception {
 		createResource(kind);
 		grantUser(kind, "readerid", "READ_ONLY");
 		attachAsAdmin(kind, GROUP_ID, CUSTOM, READER);
@@ -204,7 +188,7 @@ class SecurityGroupResourceOwnerAccessUnitTests extends AbstractSecurityUtilsUni
 
 	@ParameterizedTest
 	@ValueSource(strings = { PROJECT, ENGINE })
-	void groupAccess_ownerAddsEditsAndRemoves(String kind) throws Exception {
+	void anOwnerGivesChangesAndRemovesATeamsAccess(String kind) throws Exception {
 		createResource(kind);
 		grantUser(kind, "ownerid", "OWNER");
 
@@ -224,7 +208,7 @@ class SecurityGroupResourceOwnerAccessUnitTests extends AbstractSecurityUtilsUni
 
 	@ParameterizedTest
 	@ValueSource(strings = { PROJECT, ENGINE })
-	void availableGroups_leaveOutOnlyTheGroupsAlreadyAttached(String kind) throws Exception {
+	void theAvailableTeamsLeaveOutOnlyTheTeamsThatHaveAccess(String kind) throws Exception {
 		createResource(kind);
 		grantUser(kind, "ownerid", "OWNER");
 		groups.addGroup(admin, "alpha", CUSTOM, "alpha custom");
@@ -244,7 +228,7 @@ class SecurityGroupResourceOwnerAccessUnitTests extends AbstractSecurityUtilsUni
 
 	@ParameterizedTest
 	@ValueSource(strings = { PROJECT, ENGINE })
-	void availableGroups_denyUsersWhoAreNotOwners(String kind) throws Exception {
+	void theAvailableTeamsAreRefusedToAnEditor(String kind) throws Exception {
 		createResource(kind);
 		grantUser(kind, "editorid", "EDIT");
 

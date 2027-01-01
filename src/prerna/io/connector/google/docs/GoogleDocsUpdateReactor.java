@@ -36,6 +36,7 @@ import prerna.auth.User;
 import prerna.io.connector.google.AbstractGoogleReactor;
 import prerna.io.connector.google.GoogleLoginUtils;
 import prerna.reactor.ReactorDefinition;
+import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -74,6 +75,14 @@ public class GoogleDocsUpdateReactor extends AbstractGoogleReactor {
 			classLogger.error("Failed to update a Google Docs document", e);
 			throw new SemossPixelException("An error occurred updating the document. Error message: " + e.getMessage());
 		}
+	}
+
+	@Override
+	public Map<String, String> getMcpToolMetadata() {
+		// writes to the user's Google Drive, so an agent asks before running it
+		Map<String, String> meta = super.getMcpToolMetadata();
+		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
+		return meta;
 	}
 
 	@Override

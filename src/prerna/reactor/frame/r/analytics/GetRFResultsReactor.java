@@ -42,40 +42,36 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.ITask;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
+/**
+ * Shows the results of the random forest model in the R variable
+ * {@code RF_VARIABLE_999988888877777}: the importance of each variable as a
+ * scatter plot, or the confusion matrix as a grid.
+ *
+ * <pre>
+ * GetRFResults(requestItem = [VarImp], panel = [99])
+ * GetRFResults(requestItem = [CONFMATRIX], panel = [99])
+ * </pre>
+ *
+ * <p>
+ * Input keys:
+ * </p>
+ * <ul>
+ * <li>sortBy (optional) - for classification results, sort variable importance
+ * by MeanDecreaseAccuracy (1) or MeanDecreaseGini (2). For regression results,
+ * sort by %IncMSE (1) or IncNodePurity (2). Default is 1</li>
+ * <li>requestItem (required) - must be either varimp (variable importance) or
+ * confmatrix (confusion matrix, which only a classification model has)</li>
+ * <li>panel (required) - the panel to show the result in</li>
+ * </ul>
+ */
 public class GetRFResultsReactor extends AbstractRFrameReactor {
 
 	private static final String CLASS_NAME = GetRFResultsReactor.class.getName();
 	private static final String SORTBY = "sortBy";
 	private static final String REQUESTITEM = "requestItem"; // either 'VarImp' or 'ConfMatrix'
 
-	/**
-	 * <p>
-	 * GetRFResults(requestItem = [VarImp], panel = [99])
-	 * </p>
-	 *
-	 * <p>
-	 * GetRFResults(requestItem = [CONFMATRIX], panel = [99])
-	 * </p>
-	 *
-	 * <p>
-	 * This reactor only runs if the RRandomForestAlgorithmReactor created variable
-	 * RF_VARIABLE_999988888877777, since this routine extracts and processes that
-	 * variable.
-	 * </p>
-	 *
-	 * <p>
-	 * Input keys:
-	 * </p>
-	 * <ul>
-	 * <li>sortBy (optional) - for classification results, sort variable importance
-	 * by MeanDecreaseAccuracy (1) or MeanDecreaseGini (2). For regression results,
-	 * sort by %IncMSE (1) or IncNodePurity (2). Default is 1</li>
-	 * <li>requestItem (required) - must be either varimp (variable importance) or
-	 * confmatrix (confusion matrix)</li>
-	 * <li>panelID (required)</li>
-	 * </ul>
-	 */
 	public GetRFResultsReactor() {
 		this.keysToGet = new String[] { SORTBY, REQUESTITEM, ReactorKeysEnum.PANEL.getKey() };
 	}
@@ -90,12 +86,13 @@ public class GetRFResultsReactor extends AbstractRFrameReactor {
 		StringBuilder sb = new StringBuilder();
 
 		// retrieve inputs
-		String sortBy = getStringInput(SORTBY);
+		Integer sortBy = ValueUtils.parseNonNegativeWholeNumber(getStringInput(SORTBY), SORTBY);
 		if (sortBy == null) {
-			sortBy = "1";
+			sortBy = 1;
 		}
 		String requestItem = getStringInput(REQUESTITEM);
-		if (!new ArrayList<String>(Arrays.asList("varimp", "confmatrix")).contains(requestItem.toLowerCase())) {
+		if (requestItem == null
+				|| !new ArrayList<String>(Arrays.asList("varimp", "confmatrix")).contains(requestItem.toLowerCase())) {
 			throw new IllegalArgumentException(
 					"Invalid requestItem - requestItem must be either 'varimp' or 'confmatrix'.");
 		}
@@ -124,7 +121,7 @@ public class GetRFResultsReactor extends AbstractRFrameReactor {
 			break;
 		case "confmatrix":
 			String rfType = this.rJavaTranslator.getString("RF_VARIABLE_999988888877777$type");
-			if (rfType == "regression") {
+			if ("regression".equals(rfType)) {
 				throw new IllegalArgumentException(
 						"Confusion matrix is unavailable for regression-type random forest model.");
 			}
@@ -158,6 +155,14 @@ public class GetRFResultsReactor extends AbstractRFrameReactor {
 	//////////////////////////////////////////////////////////////
 	//////////////////////////////////////////////////////////////
 
+	/**
+	 * Reads the first value of a key as text.
+	 *
+	 * @param keyName the name of the key
+	 * @return the value, or null when the key is missing or empty
+	 * @throws IllegalArgumentException when the item to return is missing, which is
+	 *                                  the one key that is required
+	 */
 	private String getStringInput(String keyName) {
 		// see if defined as individual key
 		GenRowStruct columnGrs = this.store.getGenRowStruct(keyName);
@@ -166,13 +171,18 @@ public class GetRFResultsReactor extends AbstractRFrameReactor {
 				return columnGrs.get(0).toString();
 			}
 		} else {
-			if (keyName == REQUESTITEM) {
+			if (REQUESTITEM.equals(keyName)) {
 				throw new IllegalArgumentException("RequestItem of either 'varimp' or 'confmatrix' must be specified.");
 			}
 		}
 		return null;
 	}
 
+	/**
+	 * Reads the panel to show the result in.
+	 *
+	 * @return the panel's id, or null when the key is missing or empty
+	 */
 	private String getPanelId() {
 		// see if defined as individual key
 		GenRowStruct columnGrs = this.store.getGenRowStruct(this.keysToGet[2]);

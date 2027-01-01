@@ -72,6 +72,7 @@ import prerna.reactor.agent.IToolHook;
 import prerna.reactor.agent.hooks.AgentHookRegistry;
 import prerna.reactor.agent.runtime.AgentsMdLoader;
 import prerna.reactor.agent.skill.SkillProjects;
+import prerna.reactor.agent.skill.SkillStager;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.SystemDefaultEngines;
@@ -477,6 +478,33 @@ public final class AgentConfigLoader {
 	}
 
 	/**
+	 * The skills a run of an agent in this room would load now, for a caller that
+	 * needs nothing else of the run's config.
+	 *
+	 * @param room        the room, holding its latest options
+	 * @param workspaceId the agent the run would use, or null for none
+	 * @param user        the person the run would be for, or null
+	 * @return the skill refs, the agent's own first, as
+	 *         {@link AgentConfig#getSkills} returns them
+	 */
+	public static List<Map<String, String>> loadSkills(Room room, String workspaceId, User user) {
+		boolean digitalTwin = workspaceId != null && user != null && SecurityProjectUtils.isDigitalTwin(workspaceId);
+		return resolveSkills(workspaceId, room, loadWorkspaceConfigJson(workspaceId), user, digitalTwin);
+	}
+
+	/**
+	 * The ids of the skills attached to a room, without its agent's own.
+	 *
+	 * @param room the room
+	 * @return the ids, in the order they were attached
+	 */
+	public static Set<String> attachedSkillIds(Room room) {
+		Set<String> skillIds = new LinkedHashSet<>();
+		extractRoomSkills(room).forEach(ref -> skillIds.add(ref.get("skill_id")));
+		return skillIds;
+	}
+
+	/**
 	 * Builds the skill-ref list from workspace resources, CONFIG_JSON, room
 	 * options, and collaboration defaults, deduped by {@code skill_id}. Explicit
 	 * references retain their pinned version when also present in the defaults.
@@ -580,7 +608,10 @@ public final class AgentConfigLoader {
 		return out;
 	}
 
-	/** Parse {@code room.options.skills[]} into a list of skill refs. */
+	/**
+	 * Parse {@code room.options.skills[]} into a list of skill refs, each marked as
+	 * attached by the room so its staged copy can go when the room detaches it.
+	 */
 	private static List<Map<String, String>> extractRoomSkills(Room room) {
 		List<Map<String, String>> result = new ArrayList<>();
 		String opts = room.getOptions();
@@ -612,7 +643,9 @@ public final class AgentConfigLoader {
 				if (pinEl != null && pinEl.isJsonPrimitive()) {
 					pinned = StringUtils.trimToNull(pinEl.getAsString());
 				}
-				result.add(skillRef(skillId, pinned));
+				Map<String, String> ref = skillRef(skillId, pinned);
+				ref.put(SkillStager.ATTACHED_BY, SkillStager.ATTACHED_BY_ROOM);
+				result.add(ref);
 			}
 		} catch (Exception ignore) {
 			// best-effort parse; bad options blob -> no room skills

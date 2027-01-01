@@ -28,7 +28,6 @@
 package prerna.reactor.utils;
 
 import java.io.File;
-import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -44,7 +43,6 @@ import prerna.engine.api.IEngine;
 import prerna.engine.impl.SmssUtilities;
 import prerna.om.InsightFile;
 import prerna.project.api.IProject;
-import prerna.project.impl.ProjectExternalAgent;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
@@ -59,6 +57,11 @@ import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.ZipUtils;
 
+/**
+ * Exports the app of a project as a zip file to download, with the files of its
+ * assets folder, its smss file, its metadata and its dependencies. The user has
+ * to be an owner of the project.
+ */
 public class ExportProjectAppReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(ExportProjectAppReactor.class);
@@ -80,7 +83,7 @@ public class ExportProjectAppReactor extends AbstractReactor {
 		boolean isOwner = SecurityProjectUtils.userIsOwner(user, projectId);
 		if (!isOwner) {
 			throw new IllegalArgumentException(
-					"Project " + projectId + "does not exist or user does not have access to export.");
+					"Project " + projectId + " does not exist or user does not have access to export.");
 		}
 
 		logger.info("Exporting project now...");
@@ -94,38 +97,16 @@ public class ExportProjectAppReactor extends AbstractReactor {
 		String baseProjectDir = baseFolder + Constants.PROJECT_FOLDER;
 		String projectAssetFolder = AssetUtility.getProjectAssetsFolder(projectName, projectId);
 
-		String outputDir = this.insight.getInsightFolder();
-		String zipFilePath = outputDir + "/" + getFileName(projectNameAndId);
+		String zipFilePath = getExportFile(getFileName(projectNameAndId)).getPath();
 
-		// since we do not include the insights database and it is auto generated
-		// we dont need to lock anymore
-
-		// ReentrantLock lock = null;
-		// if(project.holdsFileLocks()) {
-		// lock = ProjectSyncUtility.getProjectLock(projectId);
-		// lock.lock();
-		// }
-		// boolean closed = false;
+		// the project stays open during the export, since none of the zipped files is
+		// held by it
 		try {
-			// zip project
-			ZipOutputStream zos = null;
-			try {
-				// if(lock != null) {
-				// logger.info("Stopping the engine... ");
-				// DIHelper.getInstance().removeProjectProperty(projectId);
-				// try {
-				// project.close();
-				// closed = true;
-				// } catch (IOException e) {
-				// classLogger.error("Failed to close project {} before export", projectId, e);
-				// }
-				// } else {
-				logger.info("Can export this project w/o closing... ");
-				// }
+			logger.info("Can export this project w/o closing... ");
 
-				// zip project folder
-				logger.info("Zipping project app files...");
-				zos = ZipUtils.zipFolder(projectAssetFolder, zipFilePath, null, null);
+			// zip project folder
+			logger.info("Zipping project app files...");
+			try (ZipOutputStream zos = ZipUtils.zipFolder(projectAssetFolder, zipFilePath, null, null)) {
 				logger.info("Done zipping project app files...");
 
 				// zip up the project metadata
@@ -133,8 +114,8 @@ public class ExportProjectAppReactor extends AbstractReactor {
 					logger.info("Grabbing project metadata to write to temporary file to zip...");
 					Map<String, Object> projectMeta = SecurityProjectUtils.getAggregateProjectMetadata(projectId, null,
 							false);
-					ZipUtils.zipObjectToFile(zos, null, outputDir + "/" + projectName + IEngine.METADATA_FILE_SUFFIX,
-							projectMeta);
+					ZipUtils.zipObjectToFile(zos, null,
+							getExportFile(projectName + IEngine.METADATA_FILE_SUFFIX).getPath(), projectMeta);
 					logger.info("Done zipping project metadata...");
 				}
 
@@ -144,7 +125,8 @@ public class ExportProjectAppReactor extends AbstractReactor {
 					List<Map<String, Object>> projectDependencies = SecurityCatalogDependencyUtils
 							.getDependencyDetails(projectId, false);
 					ZipUtils.zipObjectToFile(zos, null,
-							outputDir + "/" + projectName + IEngine.DEPENDENCIES_FILE_SUFFIX, projectDependencies);
+							getExportFile(projectName + IEngine.DEPENDENCIES_FILE_SUFFIX).getPath(),
+							projectDependencies);
 					logger.info("Done zipping project dependencies...");
 				}
 
@@ -153,42 +135,16 @@ public class ExportProjectAppReactor extends AbstractReactor {
 				// add smss file
 				logger.info("Zipping project smss...");
 				File smss = new File(baseProjectDir + "/" + projectNameAndId + ".smss");
-				ProjectExternalAgent.addSmssToZip(smss, zos);
+				ZipUtils.addToZipFile(smss, zos);
 				logger.info("Done zipping project smss files...");
 				logger.info("Zipping Complete");
-			} catch (Exception e) {
-				classLogger.error("Failed to export project {} to archive {}", projectId, zipFilePath, e);
-				throw new SemossPixelException(
-						"Error occurred generating zip file. Detailed message = " + e.getMessage());
-			} finally {
-				try {
-					if (zos != null) {
-						zos.flush();
-						zos.close();
-					}
-				} catch (IOException e) {
-					classLogger.error("Failed to finish writing the export archive {} for project {}", zipFilePath,
-							projectId, e);
-				}
 			}
-		} finally {
-			// since we do not include the insights database and it is auto generated
-			// we dont need to lock anymore
-
-			// lock.unlock();
-			// // open it back up
-			// try {
-			// if(closed) {
-			// logger.info("Opening the project again ... ");
-			// Utility.getProject(projectId);
-			// logger.info("Opened the project");
-			// }
-			// } finally {
-			// if(lock != null) {
-			// // in case opening up causing an issue - we always want to unlock
-			// lock.unlock();
-			// }
-			// }
+		} catch (SemossPixelException | IllegalArgumentException e) {
+			// the message is already written for the user
+			throw e;
+		} catch (Exception e) {
+			classLogger.error("Failed to export project {} to archive {}", projectId, zipFilePath, e);
+			throw new SemossPixelException("Error occurred generating zip file for project " + projectId, e);
 		}
 
 		// recorded once the archive is built, so an export that fails records only its
@@ -208,9 +164,11 @@ public class ExportProjectAppReactor extends AbstractReactor {
 	}
 
 	/**
-	 * 
-	 * @param projectNameAndId
-	 * @return
+	 * Gives the name of the zip file.
+	 *
+	 * @param projectNameAndId the name and id of the project, as its folder is
+	 *                         named
+	 * @return the file name, ending in .zip
 	 */
 	protected String getFileName(String projectNameAndId) {
 		return projectNameAndId + "_app.zip";

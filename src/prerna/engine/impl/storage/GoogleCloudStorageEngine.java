@@ -73,6 +73,12 @@ import prerna.engine.api.StorageTypeEnum;
 import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.util.Utility;
 
+/**
+ * Storage engine for one bucket of Google Cloud Storage. It signs in with a
+ * service account key, given as JSON text or as a file, or else with the
+ * Application Default Credentials of the server. Storage paths are relative to
+ * the bucket.
+ */
 public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(GoogleCloudStorageEngine.class);
@@ -155,10 +161,8 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 	 * the storage catalogs are GCS_ - so either is accepted for every key. The GCS_
 	 * one wins whenever it is set.
 	 *
-	 * An implementation of this storage type that did not need a project id came
-	 * first, so smss files already out there do not set one. The service account
-	 * json holds the project it belongs to, so it can be recovered rather than
-	 * making every catalog be edited by hand.
+	 * An smss may leave the project id out. The service account json holds the
+	 * project it belongs to, so the id is read from there.
 	 *
 	 * @param smssProp the properties being opened, updated in place
 	 */
@@ -234,6 +238,15 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		return null;
 	}
 
+	/**
+	 * Builds the storage client for the project, from the service account key when
+	 * the smss has one and from the Application Default Credentials when it does
+	 * not.
+	 *
+	 * @throws FileNotFoundException when the service account file does not exist
+	 * @throws IOException           when the key or the default credentials cannot
+	 *                               be read
+	 */
 	public void createServiceClient() throws FileNotFoundException, IOException {
 		String json = readServiceAccountJson(this.GCP_SERVICE_ACCOUNT_JSON, this.GCP_SERVICE_ACCOUNT_FILE);
 		StorageOptions.Builder builder = StorageOptions.newBuilder().setProjectId(this.PROJECT_ID);
@@ -269,7 +282,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 
 	@Override
 	public byte[] readBlobToMemory(String storagePath) throws Exception {
-		Blob blob = this.bucket.get(storagePath);
+		Blob blob = this.bucket.get(normalizeStoragePrefixPath(storagePath));
 		if (blob == null) {
 			throw new IllegalArgumentException("Blob not found: " + storagePath);
 		}
@@ -413,7 +426,8 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 			throw new IllegalArgumentException("Invalid path: " + localPath);
 		}
 
-		Path localBasePath = Files.isDirectory(localFilePath) ? localFilePath : localFilePath.getParent();
+		boolean isFolder = Files.isDirectory(localFilePath);
+		Path localBasePath = isFolder ? localFilePath : localFilePath.getParent();
 
 		List<String> uploadedFiles = new ArrayList<>();
 		List<String> skippedFiles = new ArrayList<>();
@@ -421,16 +435,16 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		boolean found = false;
 
 		try {
-			// Delete extra blobs from the bucket
-			syncStorageDeletion(storage, storagePath, localBasePath);
+			// only a folder says which blobs are extra, one file says nothing about the
+			// other blobs in the directory
+			if (isFolder) {
+				syncStorageDeletion(storage, storagePath, localBasePath);
+			}
 
 			// one listing up front instead of fetching each blob's metadata
 			Map<String, StoredObjectStat> alreadyStored = listStoredBlobs(storagePath);
 
-			List<Path> localFiles;
-			try (Stream<Path> stream = Files.walk(localFilePath)) {
-				localFiles = stream.filter(Files::isRegularFile).toList();
-			}
+			List<Path> localFiles = listFilesToUpload(localFilePath);
 
 			List<Callable<TransferOutcome>> transfers = new ArrayList<>(localFiles.size());
 			for (Path file : localFiles) {
@@ -460,8 +474,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 			}
 			found = true;
 		} catch (Exception e) {
-			classLogger.error("Sync operation failed. Rolling back failed uploads.", e);
-			rollbackUploads(storage, failedFiles);
+			classLogger.error("Failed to sync {} to {}", localFilePath, Utility.cleanLogString(storagePath), e);
 			throw e;
 		}
 
@@ -515,6 +528,15 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		for (Blob blob : this.bucket.list(Storage.BlobListOption.prefix(requestedPath)).iterateAll()) {
 			String relativePath = resolveRelativeStoragePath(blob.getName(), requestedPath);
 			if (relativePath == null) {
+				continue;
+			}
+			try {
+				// a blob name can hold any characters, so check that its file is in the local
+				// folder before anything is created for it
+				Utility.resolveWithin(localDirectory, relativePath);
+			} catch (IllegalArgumentException e) {
+				classLogger.error("Failed to sync file: {}", Utility.cleanLogString(blob.getName()), e);
+				transfers.add(() -> new TransferOutcome(relativePath, e));
 				continue;
 			}
 			Path localFilePath = localDirectory.resolve(relativePath.replace("/", File.separator));
@@ -578,7 +600,8 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 			classLogger.debug("Successfully downloaded files: {}", downloadedFiles);
 		}
 		if (!failedFiles.isEmpty()) {
-			classLogger.error("Some files failed to sync. Rolling back...");
+			classLogger.error("Some files of {} failed to sync. Rolling back the downloads of {}",
+					Utility.cleanLogString(storagePath), failedFiles);
 			rollbackDownloads(failedFiles, localDirectory);
 		}
 		classLogger.debug(found ? "Sync completed successfully for: {}" : "No files found to sync for: {}",
@@ -589,32 +612,24 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 	@Override
 	public String copyToStorage(String localFilePath, String storageFolderPath, Map<String, Object> metadata)
 			throws Exception {
-		List<Path> paths = parseLocalPaths(localFilePath);
+		Path localPath = getLocalPath(localFilePath);
+		if (!Files.exists(localPath)) {
+			classLogger.error("File not found: {}", localPath);
+			throw new FileNotFoundException("File not found: " + localPath.getFileName());
+		}
 		List<String> uploadedFiles = new ArrayList<>();
 		List<String> failedFiles = new ArrayList<>();
+		Exception firstFailure = null;
 		AtomicReference<String> lastVersionId = new AtomicReference<>(null);
-		boolean found = false;
 
 		// gather everything first so it can all go out together
 		Map<Path, String> filesToUpload = new LinkedHashMap<>();
-		for (Path filePath : paths) {
-			if (!Files.exists(filePath)) {
-				classLogger.error("File not found: {}", filePath);
-				failedFiles.add(filePath.toString());
-				continue;
+		if (Files.isDirectory(localPath)) {
+			for (Path file : listFilesToUpload(localPath)) {
+				filesToUpload.put(file, buildBlobName(storageFolderPath, file, localPath));
 			}
-
-			if (Files.isDirectory(filePath)) {
-				try (Stream<Path> stream = Files.walk(filePath)) {
-					for (Path file : stream.filter(Files::isRegularFile).toList()) {
-						filesToUpload.put(file, buildBlobName(storageFolderPath, file, filePath));
-					}
-				}
-				found = true;
-			} else {
-				filesToUpload.put(filePath, buildBlobName(storageFolderPath, filePath, filePath.getParent()));
-				found = true;
-			}
+		} else {
+			filesToUpload.put(localPath, buildBlobName(storageFolderPath, localPath, localPath.getParent()));
 		}
 
 		List<Callable<TransferOutcome>> transfers = new ArrayList<>(filesToUpload.size());
@@ -627,7 +642,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 					if (generation != null) {
 						lastVersionId.set(generation);
 					}
-					// the blob name, not the local path - rollbackUploads deletes by name
+					// the blob name, so the error can name the file without a path of the server
 					return new TransferOutcome(blobName, null);
 				} catch (Exception e) {
 					classLogger.error("Failed to upload file: {}", file, e);
@@ -641,12 +656,16 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 				uploadedFiles.add(outcome.fileKey());
 			} else {
 				failedFiles.add(outcome.fileKey());
+				if (firstFailure == null) {
+					firstFailure = outcome.failure();
+				}
 			}
 		}
 		if (!failedFiles.isEmpty()) {
-			// once at the end, not inside the loop where it re-deleted the whole list
-			// on every failure
-			rollbackUploads(storage, failedFiles);
+			// an upload that fails stores nothing, so a blob that was there before keeps
+			// its content and there is nothing to clean up
+			throw new IOException("Could not upload " + failedFiles.size() + " of " + filesToUpload.size()
+					+ " files to " + storageFolderPath + ": " + String.join(", ", failedFiles), firstFailure);
 		}
 
 		// Delete empty blobs from GCS
@@ -657,8 +676,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		} else {
 			classLogger.debug("Successfully uploaded files: {}", uploadedFiles);
 		}
-		classLogger.debug(found ? "Copy completed successfully for: {}" : "No files found to copy for: {}",
-				storageFolderPath);
+		classLogger.debug("Copy completed successfully for: {}", storageFolderPath);
 		return lastVersionId.get();
 	}
 
@@ -698,7 +716,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 			// fetch rather than a walk of everything under the path
 			String key = normalizeStoragePrefixPath(storageFilePath);
 			String fileName = key.contains("/") ? key.substring(key.lastIndexOf("/") + 1) : key;
-			Path localFilePath = localDirectory.resolve(fileName);
+			Path localFilePath = Utility.resolveWithin(localDirectory, fileName);
 
 			BlobId blobId = BlobId.of(this.BUCKET, key, Long.parseLong(requestedVersionId));
 			Blob blob = storage.get(blobId);
@@ -726,6 +744,15 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 				String blobName = blob.getName();
 				String relativePath = resolveRelativeStoragePath(blobName, requestedPath);
 				if (relativePath == null) {
+					continue;
+				}
+				try {
+					// a blob name can hold any characters, so check that its file is in the local
+					// folder before anything is created for it
+					Utility.resolveWithin(localDirectory, relativePath);
+				} catch (IllegalArgumentException e) {
+					classLogger.error("Failed to download: {}", Utility.cleanLogString(blobName), e);
+					transfers.add(() -> new TransferOutcome(relativePath, e));
 					continue;
 				}
 				Path localFilePath = localDirectory.resolve(relativePath.replace("/", File.separator));
@@ -771,7 +798,8 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		}
 
 		if (!failedFiles.isEmpty()) {
-			classLogger.error("Some files failed to download. Retrying...");
+			classLogger.error("Some files of {} failed to download. Rolling back the downloads of {}",
+					Utility.cleanLogString(storageFilePath), failedFiles);
 			rollbackDownloads(failedFiles, localDirectory);
 		}
 
@@ -816,17 +844,29 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 			classLogger.debug("Successfully deleted files: {}", deletedFiles);
 		}
 
-		if (!failedFiles.isEmpty()) {
-			classLogger.error("Some files failed to delete. Retrying...");
-			retryDelete(failedFiles, bucket);
-		}
-
-		// Preserve folder structure if required
+		// Preserve folder structure if required. This comes before the retry, which
+		// throws when a file still cannot be deleted
 		if (leaveFolderStructure && !deletedFiles.isEmpty()) {
 			preserveFolderStructure(storage, bucket, deletedFiles);
 		}
+
+		if (!failedFiles.isEmpty()) {
+			classLogger.error("Some files of {} failed to delete. Retrying {}", Utility.cleanLogString(storagePath),
+					failedFiles);
+			retryDelete(failedFiles);
+		}
 	}
 
+	/**
+	 * Uploads an empty placeholder for the folder of each deleted file, so the
+	 * folders still show when the bucket is browsed. Files at the root of the
+	 * bucket have no folder and are left out.
+	 *
+	 * @param storage      the client to upload with
+	 * @param bucket       not used, the placeholders go to the bucket of this
+	 *                     engine
+	 * @param deletedFiles the names of the deleted blobs
+	 */
 	public void preserveFolderStructure(Storage storage, Bucket bucket, List<String> deletedFiles) {
 		Set<String> folderPaths = deletedFiles.stream()
 				.map(file -> file.contains("/") ? file.substring(0, file.lastIndexOf("/") + 1) : "")
@@ -850,7 +890,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		boolean folderExists = false;
 
 		classLogger.debug(storageFolderPath.isEmpty() ? "Folder path is empty. Deleting all files in bucket: {}"
-				: "Deleting folder: {}", storageFolderPath.isEmpty() ? this.bucket : storageFolderPath);
+				: "Deleting folder: {}", storageFolderPath.isEmpty() ? this.BUCKET : storageFolderPath);
 
 		// the trailing slash bounds the listing to this folder. A bare prefix of "dir"
 		// also returns "dirty/..." and this method deletes everything it lists. An
@@ -883,8 +923,9 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 			classLogger.debug("Successfully deleted files: {}", deletedFiles);
 		}
 		if (!failedFiles.isEmpty()) {
-			classLogger.error("Some files failed to delete. Retrying...");
-			retryDelete(failedFiles, this.bucket);
+			classLogger.error("Some files of {} failed to delete. Retrying {}",
+					Utility.cleanLogString(storageFolderPath), failedFiles);
+			retryDelete(failedFiles);
 		}
 
 		classLogger.debug(folderExists ? "Successfully deleted folder: {}" : "No files found in directory: {}",
@@ -896,10 +937,9 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 	 * Writes one local file to a blob, always. Whether it needed writing is decided
 	 * by the caller from a listing rather than by asking about this one blob.
 	 *
-	 * Small files go out in a single request. Anything larger is streamed in chunks
-	 * instead of being read into a byte array, so the heap cost stays flat no
-	 * matter how big the file is - the previous readAllBytes meant a 1GB file
-	 * needed 1GB of heap, which does not survive several uploads running at once.
+	 * Small files go out in a single request. Anything larger is streamed in
+	 * chunks, so the heap cost stays flat no matter how big the file is, also with
+	 * several uploads running at once.
 	 *
 	 * Metadata is set on the blob as part of the same write, rather than in a
 	 * separate update call afterwards.
@@ -988,22 +1028,13 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		return stored;
 	}
 
-	private void rollbackUploads(Storage storage, List<String> failedFiles) {
-		for (String blobName : failedFiles) {
-			try {
-				retryOperation(() -> {
-					BlobId blobId = BlobId.of(this.BUCKET, blobName);
-					boolean deleted = storage.delete(blobId);
-					if (deleted) {
-						classLogger.info("Rolled back failed upload: {}", blobName);
-					}
-				}, "Rolling back failed upload: " + blobName);
-			} catch (Exception e) {
-				classLogger.error("Rollback failed for: {}", blobName, e);
-			}
-		}
-	}
-
+	/**
+	 * Deletes one blob, with retries. A blob that does not exist counts as deleted,
+	 * and a failure is logged rather than thrown.
+	 *
+	 * @param blob the blob to delete
+	 * @return false when every attempt failed
+	 */
 	private boolean deleteBlob(Blob blob) {
 		try {
 			retryOperation(() -> {
@@ -1018,12 +1049,22 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		}
 	}
 
-	private void retryDelete(List<String> failedFiles, Bucket bucket) {
+	/**
+	 * Tries again to delete blobs that could not be deleted, and skips the ones
+	 * that are already gone.
+	 *
+	 * @param failedFiles the names of the blobs
+	 * @throws IOException when blobs are left that cannot be deleted. The message
+	 *                     names them
+	 */
+	private void retryDelete(List<String> failedFiles) throws IOException {
 		List<String> remainingFailedFiles = new ArrayList<>();
 
 		for (String blobName : failedFiles) {
 			Blob blob = this.bucket.get(blobName);
-			if (blob != null && deleteBlob(blob)) {
+			if (blob == null) {
+				classLogger.info("Blob already deleted: {}", blobName);
+			} else if (deleteBlob(blob)) {
 				classLogger.info("Successfully deleted on retry: {}", blobName);
 			} else {
 				remainingFailedFiles.add(blobName);
@@ -1031,10 +1072,10 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		}
 
 		if (!remainingFailedFiles.isEmpty()) {
-			classLogger.error("Some files still failed to delete after retries: {}", remainingFailedFiles);
-		} else {
-			classLogger.info("All files deleted successfully after retries.");
+			throw new IOException("Could not delete " + remainingFailedFiles.size() + " files from storage: "
+					+ String.join(", ", remainingFailedFiles));
 		}
+		classLogger.info("All files deleted successfully after retries.");
 	}
 
 	@Override
@@ -1042,6 +1083,16 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		return failure instanceof StorageException e && e.getCode() == HttpURLConnection.HTTP_NOT_FOUND;
 	}
 
+	/**
+	 * Runs an operation up to three times, and waits twice as long after each
+	 * failure.
+	 *
+	 * @param operation         the operation to run
+	 * @param actionDescription what the operation does, for the log and the error
+	 * @throws RuntimeException when the last attempt fails, with that failure as
+	 *                          its cause, or when the thread is interrupted while
+	 *                          it waits
+	 */
 	private void retryOperation(Runnable operation, String actionDescription) {
 		int maxRetries = 3;
 
@@ -1068,6 +1119,14 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		}
 	}
 
+	/**
+	 * Deletes the blobs under a folder that have no file at the same relative path
+	 * in the local folder. A blob that cannot be deleted is logged and skipped.
+	 *
+	 * @param storage       the client to list and delete with
+	 * @param blobDirectory the folder in the bucket, empty for the whole bucket
+	 * @param localBasePath the local folder the blobs are compared with
+	 */
 	private void syncStorageDeletion(Storage storage, String blobDirectory, Path localBasePath) {
 		// normalize the same way uploadBlob does, otherwise we list a prefix that does
 		// not match the blobs we write
@@ -1103,23 +1162,36 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		}
 	}
 
+	/**
+	 * Deletes the local files of downloads that failed. Anything that is not a
+	 * regular file is left alone, and a file that cannot be deleted, or is not
+	 * inside the local folder, is logged and skipped.
+	 *
+	 * @param failedFiles    the files, relative to the local folder
+	 * @param localDirectory the folder that was downloaded to
+	 */
 	private void rollbackDownloads(List<String> failedFiles, Path localDirectory) {
 		for (String file : failedFiles) {
-			Path localFile = localDirectory.resolve(file.replace("/", File.separator));
-
-			if (Files.exists(localFile) && Files.isRegularFile(localFile)) {
-				try {
+			try {
+				Path localFile = Utility.resolveWithin(localDirectory, file);
+				if (Files.isRegularFile(localFile)) {
 					Files.delete(localFile);
 					classLogger.info("Rolled back partially downloaded file: {}", localFile);
-				} catch (IOException e) {
-					classLogger.error("Failed to rollback file: {}", localFile, e);
+				} else {
+					classLogger.warn("Skipping rollback for non-existing or non-regular file: {}", localFile);
 				}
-			} else {
-				classLogger.warn("Skipping rollback for non-existing or non-regular file: {}", localFile);
+			} catch (IllegalArgumentException | IOException e) {
+				classLogger.error("Failed to rollback file: {}", Utility.cleanLogString(file), e);
 			}
 		}
 	}
 
+	/**
+	 * Cleans up the empty placeholders under a folder.
+	 *
+	 * @param storageFolderPath the folder to bound the cleanup to, empty for the
+	 *                          whole bucket
+	 */
 	private void deleteEmptyBlobs(String storageFolderPath) {
 		// normalize and bound to this folder. A bare prefix of "dir" would also match
 		// "dirty/..." and clean up placeholders outside the folder we just wrote to

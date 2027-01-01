@@ -251,33 +251,6 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Checks whether a login holds a grant on an engine: one with its id and its
-	 * login type that has not ended.
-	 *
-	 * @param engineId the engine
-	 * @param userId   the login's id
-	 * @param userType the login's type, such as {@code NATIVE}; null matches the id
-	 *                 under any type
-	 * @return whether the login holds a grant
-	 * @throws Exception when the query fails
-	 */
-	public static boolean checkUserHasAccessToEngine(String engineId, String userId, String userType) throws Exception {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__ENGINEID"));
-		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__USERID"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineId));
-		qs.addExplicitFilter(getLoginGrantsFilter("ENGINEPERMISSION", userId, userType));
-
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			return wrapper.hasNext();
-		} catch (Exception e) {
-			classLogger.error("Unable to verify whether the user has access to the engine.", e);
-			throw e;
-		}
-	}
-
-	/**
 	 * Reads the level each login holds on an engine, from the grant with its id and
 	 * its login type that has not ended.
 	 *

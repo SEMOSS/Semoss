@@ -37,6 +37,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Stream;
 
 import org.apache.logging.log4j.LogManager;
@@ -47,12 +48,14 @@ import prerna.auth.utils.CatalogAdminSettings;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.impl.RemoteMCP;
+import prerna.engine.impl.SmssFile;
 import prerna.project.api.IProject;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.security.SecretRedactor;
 import prerna.util.Constants;
 import prerna.util.InternalUtility;
+import prerna.util.ProjectSyncUtility;
 import prerna.util.ValueUtils;
 
 /**
@@ -338,7 +341,7 @@ public final class ProjectRemoteMCP {
 	 * again. The values are trimmed and written escaped. The loaded project follows
 	 * the smss, its cached MCP handler is dropped so the next MCP call uses the new
 	 * endpoint, the credential is recorded for redaction, and the smss is pushed to
-	 * the cluster.
+	 * the cluster. All of it runs under the project's lock.
 	 *
 	 * @param project    the project
 	 * @param endpoint   the http or https url of the external MCP server, or null
@@ -357,28 +360,35 @@ public final class ProjectRemoteMCP {
 				: new ExternalServer(endpoint, authScheme, authToken).smssValues();
 
 		String projectId = project.getProjectId();
+		// Every save of this smss holds this lock, so two at once keep both changes
+		ReentrantLock lock = ProjectSyncUtility.getProjectLock(projectId);
+		lock.lock();
 		try {
-			InternalUtility.changePropertiesFileValue(project.getSmssFilePath(), smssUpdates, false);
-		} catch (IOException e) {
-			classLogger.error("Could not write the remote MCP to the smss file of project {}: {}", projectId,
-					e.getMessage(), e);
-			throw new IllegalArgumentException(
-					"Error occurred updating the project smss file for the remote MCP. Detailed error = "
-							+ e.getMessage());
-		}
+			try {
+				SmssFile.update(Path.of(project.getSmssFilePath()), smss -> smssUpdates.forEach(smss::set));
+			} catch (IOException e) {
+				classLogger.error("Could not write the remote MCP to the smss file of project {}: {}", projectId,
+						e.getMessage(), e);
+				throw new IllegalArgumentException(
+						"Error occurred updating the project smss file for the remote MCP. Detailed error = "
+								+ e.getMessage());
+			}
 
-		// the loaded project reads the new values, and the next MCP call builds a
-		// new handler against them
-		Properties smssProp = project.getSmssProp();
-		if (smssProp != null) {
-			smssUpdates.forEach(smssProp::setProperty);
+			// the loaded project reads the new values, and the next MCP call builds a
+			// new handler against them
+			Properties smssProp = project.getSmssProp();
+			if (smssProp != null) {
+				smssUpdates.forEach(smssProp::setProperty);
+			}
+			// MCP_AUTH_TOKEN is a sensitive key, so error text that contains the new
+			// token is redacted
+			Properties updatedValues = new Properties();
+			updatedValues.putAll(smssUpdates);
+			SecretRedactor.recordSecrets(projectId, updatedValues);
+			project.resetMCP();
+			ClusterUtil.pushProjectSmss(projectId);
+		} finally {
+			lock.unlock();
 		}
-		// MCP_AUTH_TOKEN is a sensitive key, so error text that contains the new
-		// token is redacted
-		Properties updatedValues = new Properties();
-		updatedValues.putAll(smssUpdates);
-		SecretRedactor.recordSecrets(projectId, updatedValues);
-		project.resetMCP();
-		ClusterUtil.pushProjectSmss(projectId);
 	}
 }

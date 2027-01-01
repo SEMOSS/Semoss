@@ -68,7 +68,7 @@ import prerna.engine.api.ITypeSafeEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.model.responses.OpenAIDecisionsModelEngineResponse;
 import prerna.engine.impl.model.usage.ModelUsageLimitException;
-import prerna.engine.impl.model.usage.ModelUsageTicket;
+import prerna.engine.impl.model.usage.AdmittedModelCall;
 import prerna.engine.impl.model.workers.ModelEngineInferenceLogsWorker;
 import prerna.engine.impl.pipeline.EngineProxyFactory;
 import prerna.om.Insight;
@@ -89,14 +89,14 @@ class OpenAiEngineDecisionsUnitTests {
 		when(engine.pyTranslator.runDirectPyNoCancelTrace(eq(insight), anyString())).thenReturn(output);
 		try (MockedStatic<ModelUsageRestrictionUtility> usage = mockStatic(ModelUsageRestrictionUtility.class)) {
 			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), same(engine), any()))
-					.thenReturn(ModelUsageTicket.none());
+					.thenReturn(AdmittedModelCall.none());
 			OpenAIDecisionsModelEngineResponse response = engine.decisions(input, questions(), insight, parameters);
 			assertEquals(output, response.getResponse());
 			assertEquals(425, response.getNumberOfTokensInPrompt());
 			assertEquals(0, response.getNumberOfTokensInResponse());
 			assertTrue(engine.socketChecked);
-			usage.verify(
-					() -> ModelUsageRestrictionUtility.bill(any(ModelUsageTicket.class), same(response), any(), any()));
+			usage.verify(() -> ModelUsageRestrictionUtility.bill(any(AdmittedModelCall.class), same(response), any(),
+					any()));
 		}
 		Map<?, ?> request = pythonRequest(engine, insight);
 		assertEquals(input, request.get("input"));
@@ -106,7 +106,7 @@ class OpenAiEngineDecisionsUnitTests {
 		assertFalse(request.containsKey("parameters"));
 		assertFalse(request.containsKey("model"));
 		assertFalse(request.containsKey("messages"));
-		assertFalse(request.containsKey(ModelUsageTicket.USAGE_CEILING));
+		assertFalse(request.containsKey(AdmittedModelCall.USAGE_CEILING));
 	}
 
 	@Test
@@ -119,7 +119,7 @@ class OpenAiEngineDecisionsUnitTests {
 		when(engine.pyTranslator.runDirectPyNoCancelTrace(eq(insight), anyString())).thenReturn(output());
 		try (MockedStatic<ModelUsageRestrictionUtility> usage = mockStatic(ModelUsageRestrictionUtility.class)) {
 			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any()))
-					.thenReturn(ModelUsageTicket.none());
+					.thenReturn(AdmittedModelCall.none());
 			engine.decisions(input, questions(), insight, null);
 		}
 		assertEquals(input, pythonRequest(engine, insight).get("input"));
@@ -144,17 +144,17 @@ class OpenAiEngineDecisionsUnitTests {
 	void forwardsUsageCeilingBesideNativeSdkOptions() {
 		TestEngine engine = new TestEngine();
 		Insight insight = insight();
-		ModelUsageTicket ticket = mock(ModelUsageTicket.class);
+		AdmittedModelCall admittedCall = mock(AdmittedModelCall.class);
 		Map<String, Object> ceiling = new LinkedHashMap<>();
 		ceiling.put("tokens", 5000L);
 		ceiling.put("cost_micros", null);
 		ceiling.put("rates", null);
 		ceiling.put("min_output_tokens", 256L);
 		ceiling.put("margin", 0.05);
-		when(ticket.pythonCeiling()).thenReturn(ceiling);
+		when(admittedCall.pythonCeiling()).thenReturn(ceiling);
 		when(engine.pyTranslator.runDirectPyNoCancelTrace(eq(insight), anyString())).thenReturn(output());
 		try (MockedStatic<ModelUsageRestrictionUtility> usage = mockStatic(ModelUsageRestrictionUtility.class)) {
-			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any())).thenReturn(ticket);
+			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any())).thenReturn(admittedCall);
 			engine.decisions("ticket", questions(), insight, Map.of("timeout", 5, "max_retries", 2));
 		}
 		Map<?, ?> request = pythonRequest(engine, insight);
@@ -163,7 +163,7 @@ class OpenAiEngineDecisionsUnitTests {
 		assertEquals(5.0, request.get("timeout"));
 		assertEquals(2.0, request.get("max_retries"));
 		Gson gson = new GsonBuilder().serializeNulls().create();
-		assertEquals(gson.fromJson(gson.toJson(ceiling), Map.class), request.get(ModelUsageTicket.USAGE_CEILING));
+		assertEquals(gson.fromJson(gson.toJson(ceiling), Map.class), request.get(AdmittedModelCall.USAGE_CEILING));
 		assertFalse(request.containsKey("parameters"));
 	}
 
@@ -171,27 +171,27 @@ class OpenAiEngineDecisionsUnitTests {
 	void callThatDoesNotFitReleasesReservationAndKeepsNamedLimitError() {
 		TestEngine engine = new TestEngine();
 		Insight insight = insight();
-		ModelUsageTicket ticket = mock(ModelUsageTicket.class);
+		AdmittedModelCall admittedCall = mock(AdmittedModelCall.class);
 		ModelUsageLimitException rejected = new ModelUsageLimitException("There is not enough left of your limit.",
 				StepLimitType.DIRECT, true, "2026-10-20T00:00:00Z");
-		when(ticket.doesNotFit(any())).thenReturn(rejected);
+		when(admittedCall.doesNotFit(any())).thenReturn(rejected);
 		Map<String, Object> refusal = Map.of("messageType", "ERROR", "message", "Request does not fit usage limit",
 				"code", 429, "reason", "USAGE_LIMIT_DOES_NOT_FIT");
 		when(engine.pyTranslator.runDirectPyNoCancelTrace(eq(insight), anyString())).thenReturn(refusal);
 		try (MockedStatic<ModelUsageRestrictionUtility> usage = mockStatic(ModelUsageRestrictionUtility.class)) {
-			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any())).thenReturn(ticket);
+			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any())).thenReturn(admittedCall);
 			assertSame(rejected, assertThrows(ModelUsageLimitException.class,
 					() -> engine.decisions("ticket", questions(), insight, null)));
 			usage.verify(() -> ModelUsageRestrictionUtility.bill(any(), any(), any(), any()), never());
 		}
-		verify(ticket).release();
+		verify(admittedCall).release();
 	}
 
 	@Test
 	void aProviderErrorReachesTheUserAsItsMeaningAndAReference() {
 		TestEngine engine = new TestEngine();
 		Insight insight = insight();
-		ModelUsageTicket ticket = mock(ModelUsageTicket.class);
+		AdmittedModelCall admittedCall = mock(AdmittedModelCall.class);
 		Map<String, Object> failed = new LinkedHashMap<>();
 		failed.put("messageType", "ERROR");
 		failed.put("message", "Rate limit reached for organization org-example on requests per minute");
@@ -202,7 +202,7 @@ class OpenAiEngineDecisionsUnitTests {
 		failed.put("traceback", "");
 		when(engine.pyTranslator.runDirectPyNoCancelTrace(eq(insight), anyString())).thenReturn(failed);
 		try (MockedStatic<ModelUsageRestrictionUtility> usage = mockStatic(ModelUsageRestrictionUtility.class)) {
-			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any())).thenReturn(ticket);
+			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any())).thenReturn(admittedCall);
 			SemossModelEngineException e = assertThrows(SemossModelEngineException.class,
 					() -> engine.decisions("ticket", questions(), insight, null));
 			assertTrue(e.getMessage().startsWith(
@@ -211,38 +211,38 @@ class OpenAiEngineDecisionsUnitTests {
 			assertFalse(e.getMessage().contains("org-example"), e.getMessage());
 			usage.verify(() -> ModelUsageRestrictionUtility.bill(any(), any(), any(), any()), never());
 		}
-		verify(ticket).release();
+		verify(admittedCall).release();
 	}
 
 	@Test
 	void pythonFailureReleasesReservationWithoutBilling() {
 		TestEngine engine = new TestEngine();
 		Insight insight = insight();
-		ModelUsageTicket ticket = mock(ModelUsageTicket.class);
+		AdmittedModelCall admittedCall = mock(AdmittedModelCall.class);
 		IllegalStateException failed = new IllegalStateException("Provider failed");
 		when(engine.pyTranslator.runDirectPyNoCancelTrace(eq(insight), anyString())).thenThrow(failed);
 		try (MockedStatic<ModelUsageRestrictionUtility> usage = mockStatic(ModelUsageRestrictionUtility.class)) {
-			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any())).thenReturn(ticket);
+			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any())).thenReturn(admittedCall);
 			assertSame(failed, assertThrows(IllegalStateException.class,
 					() -> engine.decisions("ticket", questions(), insight, null)));
 			usage.verify(() -> ModelUsageRestrictionUtility.bill(any(), any(), any(), any()), never());
 		}
-		verify(ticket).release();
+		verify(admittedCall).release();
 	}
 
 	@Test
 	void malformedProviderResponseReleasesReservationWithoutBilling() {
 		TestEngine engine = new TestEngine();
 		Insight insight = insight();
-		ModelUsageTicket ticket = mock(ModelUsageTicket.class);
+		AdmittedModelCall admittedCall = mock(AdmittedModelCall.class);
 		when(engine.pyTranslator.runDirectPyNoCancelTrace(eq(insight), anyString()))
 				.thenReturn(Map.of("error", "invalid response"));
 		try (MockedStatic<ModelUsageRestrictionUtility> usage = mockStatic(ModelUsageRestrictionUtility.class)) {
-			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any())).thenReturn(ticket);
+			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any())).thenReturn(admittedCall);
 			assertThrows(IllegalArgumentException.class, () -> engine.decisions("ticket", questions(), insight, null));
 			usage.verify(() -> ModelUsageRestrictionUtility.bill(any(), any(), any(), any()), never());
 		}
-		verify(ticket).release();
+		verify(admittedCall).release();
 	}
 
 	@Test
@@ -266,7 +266,7 @@ class OpenAiEngineDecisionsUnitTests {
 							assertEquals(0, args.get(19));
 						})) {
 			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any()))
-					.thenReturn(ModelUsageTicket.none());
+					.thenReturn(AdmittedModelCall.none());
 			engine.decisions("ticket", questions(), insight, null);
 			assertEquals(1, records.constructed().size());
 		}
@@ -334,7 +334,7 @@ class OpenAiEngineDecisionsUnitTests {
 		TestEngine engine = new TestEngine();
 		Insight insight = insight();
 		try (MockedStatic<ModelUsageRestrictionUtility> usage = mockStatic(ModelUsageRestrictionUtility.class)) {
-			for (String key : List.of("model", "input", "questions", ModelUsageTicket.USAGE_CEILING)) {
+			for (String key : List.of("model", "input", "questions", AdmittedModelCall.USAGE_CEILING)) {
 				assertThrows(IllegalArgumentException.class,
 						() -> engine.decisions("ticket", questions(), insight, Map.of(key, "override")));
 				assertThrows(IllegalArgumentException.class, () -> engine.decisions("ticket", questions(), insight,
@@ -371,12 +371,12 @@ class OpenAiEngineDecisionsUnitTests {
 		when(engine.pyTranslator.runDirectPyNoCancelTrace(eq(insight), anyString())).thenReturn(output);
 		try (MockedStatic<ModelUsageRestrictionUtility> usage = mockStatic(ModelUsageRestrictionUtility.class)) {
 			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), same(engine), any()))
-					.thenReturn(ModelUsageTicket.none());
+					.thenReturn(AdmittedModelCall.none());
 			OpenAIDecisionsModelEngineResponse response = engine.decisions("ticket", questions(), insight, null);
 			assertEquals(output, response.getResponse());
 			assertTrue(engine.socketChecked);
-			usage.verify(
-					() -> ModelUsageRestrictionUtility.bill(any(ModelUsageTicket.class), same(response), any(), any()));
+			usage.verify(() -> ModelUsageRestrictionUtility.bill(any(AdmittedModelCall.class), same(response), any(),
+					any()));
 		}
 		Map<?, ?> request = pythonRequest(engine, insight);
 		assertEquals("ticket", request.get("input"));

@@ -27,11 +27,8 @@
  *******************************************************************************/
 package prerna.reactor.insights.fs;
 
-import java.io.File;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
-import java.util.regex.PatternSyntaxException;
 
 import prerna.auth.User;
 import prerna.reactor.AbstractReactor;
@@ -41,8 +38,12 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.FileSystemUtil;
-import prerna.util.Utility;
 
+/**
+ * Finds the files and folders below a folder of the insight whose name holds
+ * the search term. The options make the search match the case or whole words,
+ * or read the term as a regular expression.
+ */
 public class SearchInsightAssetsReactor extends AbstractReactor {
 
 	public SearchInsightAssetsReactor() {
@@ -60,43 +61,10 @@ public class SearchInsightAssetsReactor extends AbstractReactor {
 		String rawTerm = keyValue.get(ReactorKeysEnum.SEARCH.getKey());
 		List<String> optionsList = getNounAsStringList(ReactorKeysEnum.OPTIONS.getKey());
 
-		// Normalize relative path
-		if (relativeFilePath != null) {
-			relativeFilePath = Utility.normalizePath(relativeFilePath.trim());
-			if (!relativeFilePath.isEmpty() && !relativeFilePath.startsWith("/")) {
-				relativeFilePath = "/" + relativeFilePath;
-			}
-		}
+		String assetFolder = this.insight.getInsightFolder();
 
-		String filePath = this.insight.getInsightFolder();
-		int baseLen = filePath.length();
-		String searchRoot = filePath + (relativeFilePath != null ? relativeFilePath : "");
-
-		File rootDir = new File(searchRoot);
-		if (!rootDir.exists() || !rootDir.isDirectory()) {
-			throw new IllegalArgumentException("Invalid assets directory: " + searchRoot);
-		}
-
-		// Build the searching Pattern
-		String expr;
-		if (optionsList.stream().anyMatch(s -> "regex".equalsIgnoreCase(s))) {
-			expr = rawTerm;
-		} else {
-			expr = Pattern.quote(rawTerm);
-			if (optionsList.stream().anyMatch(s -> "word".equalsIgnoreCase(s))) {
-				expr = "\\b" + expr + "\\b";
-			}
-		}
-		int flags = optionsList.stream().anyMatch(s -> "case".equalsIgnoreCase(s)) ? 0 : Pattern.CASE_INSENSITIVE;
-		final Pattern pattern;
-		try {
-			pattern = Pattern.compile(expr, flags);
-		} catch (PatternSyntaxException e) {
-			throw new IllegalArgumentException("Invalid search pattern: " + e.getDescription());
-		}
-
-		// Recursive search
-		List<Map<String, Object>> results = FileSystemUtil.search(user, rootDir, pattern, baseLen);
+		List<Map<String, Object>> results = FileSystemUtil.search(user, assetFolder, relativeFilePath, rawTerm,
+				optionsList);
 
 		return new NounMetadata(results, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 	}
@@ -113,7 +81,7 @@ public class SearchInsightAssetsReactor extends AbstractReactor {
 						       Valid values are:
 						          "case"  - perform a case-sensitive match
 						          "word"  - match only whole words
-						          "regex" - treat the search term as a full Java regular expression
+						          "regex" - treat the search term as a regular expression (RE2 syntax)
 						       If omitted, defaults to a case-insensitive file search.
 						""");
 	}

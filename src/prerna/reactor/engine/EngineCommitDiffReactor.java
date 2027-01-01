@@ -62,6 +62,7 @@ import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
+import prerna.util.git.GitRepoGuard;
 
 /**
  * This reactor returns the list of changed files for a specific commit in an
@@ -123,7 +124,7 @@ public class EngineCommitDiffReactor extends AbstractReactor {
 
 		List<Map<String, Object>> result = new ArrayList<>();
 
-		try (Git thisGit = Git.open(new File(versionFolder))) {
+		try (Git thisGit = GitRepoGuard.open(new File(versionFolder))) {
 			Repository repo = thisGit.getRepository();
 
 			ObjectId commitObjectId = repo.resolve(commitId);

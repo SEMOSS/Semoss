@@ -30,6 +30,7 @@ package prerna.auth.utils.reactors.admin;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -39,7 +40,6 @@ import static org.mockito.Mockito.when;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
@@ -54,6 +54,7 @@ import org.apache.poi.xssf.streaming.SXSSFSheet;
 import org.apache.poi.xssf.streaming.SXSSFWorkbook;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -74,11 +75,14 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.Constants;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
-public class AdminExportUserDatabasePermissionsReactorUnitTests {
+/**
+ * An admin exports people's access to databases to an Excel file protected by a
+ * password.
+ */
+class AdminExportUserDatabasePermissionsReactorUnitTests {
 
 	private AdminExportUserDatabasePermissionsReactor reactor;
 	private Insight insight;
@@ -90,6 +94,9 @@ public class AdminExportUserDatabasePermissionsReactorUnitTests {
 	private GenRowStruct pwGrs;
 	private GenRowStruct dbGrs;
 	private GenRowStruct panelGrs;
+
+	@TempDir
+	Path tempDir;
 
 	@BeforeEach
 	void setup() throws IOException {
@@ -111,18 +118,17 @@ public class AdminExportUserDatabasePermissionsReactorUnitTests {
 	}
 
 	@Test
-	void testAdminUtilsNull() {
+	void aPersonWhoIsNotAnAdminIsRefused() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
 			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, reactor::execute);
 			assertEquals("User must be an admin to perform this function", e.getMessage());
 		}
-		// when(sau.apply(user)).thenReturn(null);
 	}
 
 	@Test
-	void testPasswordIsNull() {
+	void aMissingPasswordIsRefused() {
 		when(ns.getGenRowStruct(ReactorKeysEnum.FILE_NAME.getKey())).thenReturn(null);
 		when(ns.getGenRowStruct(ReactorKeysEnum.FILE_PATH.getKey())).thenReturn(null);
 		when(ns.getGenRowStruct(ReactorKeysEnum.PASSWORD.getKey())).thenReturn(null);
@@ -138,7 +144,7 @@ public class AdminExportUserDatabasePermissionsReactorUnitTests {
 	}
 
 	@Test
-	void testPasswordIsEmpty() {
+	void anEmptyPasswordIsRefused() {
 		when(ns.size()).thenReturn(2);
 
 		when(ns.getGenRowStruct(ReactorKeysEnum.PASSWORD.getKey())).thenReturn(pwGrs);
@@ -156,7 +162,7 @@ public class AdminExportUserDatabasePermissionsReactorUnitTests {
 	}
 
 	@Test
-	void testFileEmpty() throws Exception {
+	void anExportWithNoRowsIsStillEncryptedAndOfferedForDownload() throws Exception {
 		when(ns.size()).thenReturn(2);
 
 		when(ns.getGenRowStruct(ReactorKeysEnum.PASSWORD.getKey())).thenReturn(pwGrs);
@@ -183,8 +189,6 @@ public class AdminExportUserDatabasePermissionsReactorUnitTests {
 				MockedStatic<Utility> utility = Mockito.mockStatic(Utility.class);
 				MockedStatic<WrapperManager> wm = Mockito.mockStatic(WrapperManager.class);
 				MockedStatic<ExcelUtility> eu = Mockito.mockStatic(ExcelUtility.class);
-				MockedStatic<Paths> mockPaths = Mockito.mockStatic(Paths.class);
-				MockedStatic<Files> mockFiles = Mockito.mockStatic(Files.class);
 				MockedConstruction<SXSSFWorkbook> workbook = Mockito.mockConstruction(SXSSFWorkbook.class,
 						(mock, context) -> {
 							SXSSFSheet sheet = mock(SXSSFSheet.class);
@@ -216,17 +220,12 @@ public class AdminExportUserDatabasePermissionsReactorUnitTests {
 			ZonedDateTime zdt = ZonedDateTime.of(LocalDateTime.of(2025, 2, 14, 1, 1), ZoneId.of("UTC"));
 			utility.when(() -> Utility.getCurrentZonedDateTimeForUser(user)).thenReturn(zdt);
 
-			utility.when(() -> Utility.normalizePath("/work/insight1")).thenReturn("/work/insight1");
-			utility.when(() -> Utility.normalizePath("/work/insight1/null.xlsx"))
-					.thenReturn("/work/insight1/null.xlsx");
+			utility.when(() -> Utility.normalizePath(any())).thenAnswer(inv -> inv.getArgument(0));
+			utility.when(() -> Utility.resolveWithin(any(), any())).thenCallRealMethod();
 
-			String path = "/work/insight1";
-			when(insight.getInsightFolder()).thenReturn(path);
-
-			Path p = mock(Path.class);
-			mockPaths.when(() -> Paths.get("/work/insight1")).thenReturn(p);
-
-			mockFiles.when(() -> Files.exists(p)).thenReturn(false);
+			// a folder that does not exist yet
+			Path folder = tempDir.resolve("insight1");
+			when(insight.getInsightFolder()).thenReturn(folder.toString());
 
 			when(irswMock.hasNext()).thenReturn(false);
 
@@ -239,10 +238,9 @@ public class AdminExportUserDatabasePermissionsReactorUnitTests {
 			assertEquals(PixelDataType.CONST_STRING, additionalResult.getNounType());
 			assertEquals(PixelOperationType.SUCCESS, additionalResult.getOpType().get(0));
 
-			eu.verify(() -> ExcelUtility.encrypt(any(Workbook.class), eq("/work/insight1/null.xlsx"), eq("encrypt")),
-					times(1));
-
-			mockFiles.verify(() -> Files.createDirectories(p), times(1));
+			String file = folder.resolve("Database_Users_2025-02-14_01-01-00-+0000.xlsx").toString();
+			eu.verify(() -> ExcelUtility.encrypt(any(Workbook.class), eq(file), eq("encrypt")), times(1));
+			assertTrue(Files.isDirectory(folder));
 		}
 	}
 }

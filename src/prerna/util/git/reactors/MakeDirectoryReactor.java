@@ -28,6 +28,9 @@
 package prerna.util.git.reactors;
 
 import java.io.File;
+import java.io.IOException;
+
+import org.apache.commons.io.FileUtils;
 
 import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.PixelDataType;
@@ -36,13 +39,25 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
 import prerna.util.Utility;
 
+/**
+ * Creates a folder in a space, which is the current insight, the user's own
+ * assets or a project, with the folders above it that do not exist. The name
+ * cannot start with a dot, and a folder that already exists is an error.
+ *
+ * @deprecated kept for the BI client. Use {@code NewAppAssetsDirectory},
+ *             {@code NewInsightAssetsDirectory} or
+ *             {@code NewUserAssetsDirectory}.
+ */
+@Deprecated
 public class MakeDirectoryReactor extends AbstractReactor {
 
+	@Deprecated
 	public MakeDirectoryReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FILE_PATH.getKey(), ReactorKeysEnum.SPACE.getKey() };
 		this.keyRequired = new int[] { 1, 0 };
 	}
 
+	@Deprecated
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
@@ -54,20 +69,21 @@ public class MakeDirectoryReactor extends AbstractReactor {
 		}
 		String space = this.keyValue.get(this.keysToGet[1]);
 
-		if (space != null && !folderName.contains("/")) {
+		if ((AssetUtility.isProject(space) || AssetUtility.USER_SPACE_KEY.equalsIgnoreCase(space))
+				&& !folderName.contains("/")) {
 			return NounMetadata.getErrorNounMessage("You cannot create directory / files at this level");
 		}
 
-		// if security enables, you need proper permissions
-		// this takes in the insight and does a user check that the user has access to
-		// perform the operations
-		String baseFolder = AssetUtility.getRootFolderPath(this.insight, space, true);
-		String folderPath = (baseFolder + "/" + folderName).replace('\\', '/');
-		File folder = new File(folderPath);
+		// also checks that the user may edit the space
+		File folder = getSpaceFile(folderName, space, true);
 		if (folder.exists() && folder.isDirectory()) {
 			throw new IllegalArgumentException("Folder already exists");
 		}
-		folder.mkdirs();
+		try {
+			FileUtils.forceMkdir(folder);
+		} catch (IOException e) {
+			throw new IllegalArgumentException("Unable to create the folder " + folderName, e);
+		}
 
 		return new NounMetadata(true, PixelDataType.BOOLEAN);
 	}

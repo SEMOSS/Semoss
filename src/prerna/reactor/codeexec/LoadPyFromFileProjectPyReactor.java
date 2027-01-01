@@ -44,6 +44,11 @@ import prerna.util.Constants;
 import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
 
+/**
+ * Loads a python file as a module into the python process of a project and sets
+ * it as a variable there. The space must be a project the user can view, and
+ * the file finds its imports in the project's py folder.
+ */
 public class LoadPyFromFileProjectPyReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(LoadPyFromFileProjectPyReactor.class);
@@ -61,8 +66,7 @@ public class LoadPyFromFileProjectPyReactor extends AbstractReactor {
 		String appFolder = null;
 		String space = keyValue.get(keysToGet[2]);
 
-		if (space != null && !space.isEmpty() && !space.equals(AssetUtility.INSIGHT_SPACE_KEY)
-				&& !space.equals(AssetUtility.USER_SPACE_KEY)) {
+		if (AssetUtility.isProject(space)) {
 			if (!SecurityProjectUtils.userCanViewProject(this.insight.getUser(), space)) {
 				throw new IllegalArgumentException(
 						"Project does not exist or user does not have access to view the project");
@@ -82,12 +86,13 @@ public class LoadPyFromFileProjectPyReactor extends AbstractReactor {
 
 		IProject project = Utility.getProject(space);
 		try {
-			String script = alias + " = smssutil.load_module_from_file(module_name='" + alias + "', file_path='"
-					+ filePath + "', search='" + appFolder + "')";
+			String script = alias + " = smssutil.load_module_from_file(module_name='" + alias + "', file_path="
+					+ PyUtils.pyQuote(filePath) + ", search=" + PyUtils.pyQuote(appFolder) + ")";
 			project.getProjectPyTranslator().runScript(script);
 			return new NounMetadata("Variable set " + alias, PixelDataType.CONST_STRING);
 		} catch (Exception e) {
-			classLogger.error("Unable to load python file {} as module {} in project {}", filePath, alias, space, e);
+			classLogger.error("Unable to load python file {} as module {} in project {}",
+					Utility.cleanLogString(filePath), alias, space, e);
 			throw new SemossPixelException("Unable to load python file as module. Error: " + e.getMessage(), e);
 		}
 	}

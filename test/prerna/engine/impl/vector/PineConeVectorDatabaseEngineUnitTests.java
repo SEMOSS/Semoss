@@ -36,6 +36,7 @@ import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -48,11 +49,11 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Properties;
 import java.util.Vector;
+import org.apache.commons.io.FileUtils;
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.HttpHeaders;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import com.google.gson.Gson;
@@ -77,7 +78,9 @@ public class PineConeVectorDatabaseEngineUnitTests extends SemossUnitTest {
 	private IModelEngine modelEmbedder;
 		
 	@BeforeEach
-	void setUp() {
+	void setUp() throws IOException {
+		// The tests share this folder, and some of them make the same files in it
+		FileUtils.cleanDirectory(tempDir.toFile());
 		user = mock(User.class);
 		engine = new PineConeVectorDatabaseEngine();
 		insight = mock(Insight.class);

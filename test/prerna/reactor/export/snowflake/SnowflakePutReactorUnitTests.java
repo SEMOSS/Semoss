@@ -29,6 +29,7 @@ package prerna.reactor.export.snowflake;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -38,6 +39,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
@@ -46,6 +49,9 @@ import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 
 import prerna.auth.utils.SecurityEngineUtils;
@@ -67,16 +73,20 @@ import prerna.util.sql.RdbmsTypeEnum;
 class SnowflakePutReactorUnitTests {
 
 	private static final String DATABASE_ID = "snowflake-db";
-	private static final String ASSET_FOLDER = "/assets";
 	private static final List<Map<String, Object>> UPLOAD_RESULT = List.of(Map.of("status", "UPLOADED"));
 
 	private Connection connection;
 	private Statement statement;
 	private IRDBMSEngine engine;
 	private NounStore store;
+	private String assetFolder;
+
+	@TempDir
+	Path folder;
 
 	@BeforeEach
 	void setUp() throws Exception {
+		assetFolder = Files.createDirectories(folder.toRealPath().resolve("assets")).toString();
 		statement = mock(Statement.class);
 		connection = mock(Connection.class);
 		when(connection.createStatement()).thenReturn(statement);
@@ -92,19 +102,24 @@ class SnowflakePutReactorUnitTests {
 		store.makeGenRowStruct(key).addLiteral(value);
 	}
 
+	private void makeFile(String path) throws Exception {
+		Path file = Path.of(assetFolder, path);
+		Files.createDirectories(file.getParent());
+		Files.writeString(file, "id,total");
+	}
+
 	private Object runReactor() {
 		SnowflakePutReactor reactor = new SnowflakePutReactor();
 		reactor.setInsight(mock(Insight.class));
 		reactor.setNounStore(store);
 		try (MockedStatic<SecurityEngineUtils> security = mockStatic(SecurityEngineUtils.class);
 				MockedStatic<AssetUtility> assets = mockStatic(AssetUtility.class);
-				MockedStatic<Utility> utility = mockStatic(Utility.class);
+				MockedStatic<Utility> utility = mockStatic(Utility.class,
+						call -> "getDatabase".equals(call.getMethod().getName()) ? engine : call.callRealMethod());
 				MockedStatic<RawRDBMSSelectWrapper> wrapper = mockStatic(RawRDBMSSelectWrapper.class);
 				MockedStatic<QueryExecutionUtility> queries = mockStatic(QueryExecutionUtility.class)) {
 			security.when(() -> SecurityEngineUtils.userCanEditEngine(any(), anyString())).thenReturn(true);
-			assets.when(() -> AssetUtility.getRootFolderPath(any(), any(), anyBoolean())).thenReturn(ASSET_FOLDER);
-			utility.when(() -> Utility.normalizePath(anyString())).thenCallRealMethod();
-			utility.when(() -> Utility.getDatabase(DATABASE_ID)).thenReturn(engine);
+			assets.when(() -> AssetUtility.getRootFolderPath(any(), any(), anyBoolean())).thenReturn(assetFolder);
 			wrapper.when(() -> RawRDBMSSelectWrapper.flushRsToWrapper(any()))
 					.thenReturn(mock(RawRDBMSSelectWrapper.class));
 			queries.when(() -> QueryExecutionUtility.flushWrapperToMap(any())).thenReturn(UPLOAD_RESULT);
@@ -114,6 +129,7 @@ class SnowflakePutReactorUnitTests {
 
 	@Test
 	void statementNamesTheFileTheStageAndTheDefaultOptions() throws Exception {
+		makeFile("data/daily orders.csv");
 		addInput(ReactorKeysEnum.FILE_PATH.getKey(), "data/daily orders.csv");
 		addInput("userStage", "uploads");
 		when(statement.getResultSet()).thenReturn(mock(ResultSet.class));
@@ -121,12 +137,13 @@ class SnowflakePutReactorUnitTests {
 		Object result = runReactor();
 
 		assertEquals(UPLOAD_RESULT, result);
-		verify(statement)
-				.execute("PUT 'file:///assets/data/daily orders.csv' @~uploads AUTO_COMPRESS = TRUE OVERWRITE = FALSE");
+		verify(statement).execute("PUT 'file://" + assetFolder
+				+ "/data/daily orders.csv' @~uploads AUTO_COMPRESS = TRUE OVERWRITE = FALSE");
 	}
 
 	@Test
 	void statementHoldsEveryOptionThatIsPassedIn() throws Exception {
+		makeFile("orders.csv.gz");
 		addInput(ReactorKeysEnum.FILE_PATH.getKey(), "orders.csv.gz");
 		addInput("namedStage", "landing/orders");
 		addInput("autoCompress", "false");
@@ -136,13 +153,52 @@ class SnowflakePutReactorUnitTests {
 
 		runReactor();
 
-		verify(statement).execute("PUT 'file:///assets/orders.csv.gz' @landing/orders AUTO_COMPRESS = FALSE"
+		verify(statement).execute("PUT 'file://" + assetFolder + "/orders.csv.gz' @landing/orders AUTO_COMPRESS = FALSE"
 				+ " OVERWRITE = TRUE SOURCE_COMPRESSION = GZIP PARALLEL = 8");
 	}
 
 	@Test
 	void fileWithASingleQuoteInItsPathIsRejected() throws Exception {
+		makeFile("orders' @~other --.csv");
 		addInput(ReactorKeysEnum.FILE_PATH.getKey(), "orders' @~other --.csv");
+		addInput("userStage", "uploads");
+
+		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, this::runReactor);
+
+		assertTrue(refused.getMessage().contains("single quote"), refused.getMessage());
+
+		verify(connection, never()).createStatement();
+	}
+
+	@Test
+	void aFileThatDoesNotExistIsRejected() throws Exception {
+		addInput(ReactorKeysEnum.FILE_PATH.getKey(), "missing.csv");
+		addInput("userStage", "uploads");
+
+		assertThrows(IllegalArgumentException.class, this::runReactor);
+
+		verify(connection, never()).createStatement();
+	}
+
+	@Test
+	void aWildcardUploadsTheMatchingFilesOfAFolder() throws Exception {
+		makeFile("data/monday.csv");
+		makeFile("data/tuesday.csv");
+		addInput(ReactorKeysEnum.FILE_PATH.getKey(), "data/*.csv");
+		addInput("userStage", "uploads");
+
+		runReactor();
+
+		verify(statement).execute(
+				"PUT 'file://" + assetFolder + "/data/*.csv' @~uploads AUTO_COMPRESS = TRUE OVERWRITE = FALSE");
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "../secret.csv", "reports/../../secret.csv", "link.csv", "*.csv" })
+	void aFileOutsideTheSpaceIsNotUploaded(String path) throws Exception {
+		Path secret = Files.writeString(folder.resolve("secret.csv"), "secret");
+		Files.createSymbolicLink(Path.of(assetFolder, "link.csv"), secret);
+		addInput(ReactorKeysEnum.FILE_PATH.getKey(), path);
 		addInput("userStage", "uploads");
 
 		assertThrows(IllegalArgumentException.class, this::runReactor);

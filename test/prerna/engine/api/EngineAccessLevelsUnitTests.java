@@ -51,6 +51,10 @@ import prerna.project.api.IProject;
  */
 class EngineAccessLevelsUnitTests {
 
+	/**
+	 * The engine and project interfaces, whose methods the engine proxy checks on
+	 * each call.
+	 */
 	private static final List<Class<?>> PROXIED = List.of(IEngine.class, IExplorable.class, IDatabaseEngine.class,
 			IRDBMSEngine.class, IEmbeddedRDBMSServerEngine.class, IRDFDatabase.class, IModelEngine.class,
 			IModelRouterEngine.class, ITypeSafeEngine.class, IOpenAIDecisionsEngine.class, IRerankEngine.class,
@@ -58,11 +62,17 @@ class EngineAccessLevelsUnitTests {
 			IGuardrailReactorFunctionEngine.class, ICustomEmbeddingsFunctionEngine.class, IVectorDatabaseEngine.class,
 			IVenvEngine.class, IMCP.class, IProject.class);
 
+	/**
+	 * Every method that an engine or project interface declares carries a level, so
+	 * the list of methods without one is empty.
+	 */
 	@Test
 	void everyMethodOfAnEngineOrProjectInterfaceHasALevel() {
 		List<String> missing = new ArrayList<>();
 		for (Class<?> type : PROXIED) {
 			for (Method method : type.getDeclaredMethods()) {
+				// a static method is not called on an engine, and the compiler adds the
+				// synthetic ones
 				if (!Modifier.isStatic(method.getModifiers()) && !method.isSynthetic()
 						&& method.getAnnotation(EngineAccess.class) == null) {
 					missing.add(type.getSimpleName() + "." + method.getName());
@@ -73,6 +83,10 @@ class EngineAccessLevelsUnitTests {
 		assertEquals(List.of(), missing);
 	}
 
+	/**
+	 * A method has at most one level for project code, and that level is above the
+	 * level that every call needs.
+	 */
 	@Test
 	void theLevelForProjectCodeIsOneLevelAboveTheLevelOfEveryCall() {
 		for (Class<?> type : PROXIED) {
@@ -85,6 +99,7 @@ class EngineAccessLevelsUnitTests {
 				assertNotNull(access.value(), name);
 				assertTrue(access.projectCode().length <= 1, name);
 				if (access.projectCode().length == 1) {
+					// a lower id is a higher permission: OWNER is 1, EDIT is 2 and READ_ONLY is 3
 					assertTrue(access.projectCode()[0].getId() < access.value().getId(),
 							name + " gives project code a level that is not above the level of every call");
 				}
@@ -92,6 +107,17 @@ class EngineAccessLevelsUnitTests {
 		}
 	}
 
+	/**
+	 * The methods that reach the settings, connections and data of an engine or
+	 * project need exactly the levels in the list, both for every call and for
+	 * project code. All methods with the same name are checked.
+	 *
+	 * @param type        the full name of the interface
+	 * @param name        the name of the method
+	 * @param everyCall   the level that every call needs
+	 * @param projectCode the level that a call from project code needs
+	 * @throws ClassNotFoundException if there is no interface with that name
+	 */
 	@ParameterizedTest
 	@CsvSource({ "prerna.engine.api.IEngine,getSmssProp,OWNER,OWNER",
 			"prerna.engine.api.IEngine,getOrigSmssProp,OWNER,OWNER",
@@ -121,6 +147,8 @@ class EngineAccessLevelsUnitTests {
 			"prerna.engine.api.IDatabaseEngine,insertData,EDIT,EDIT",
 			"prerna.engine.api.IDatabaseEngine,removeData,EDIT,EDIT",
 			"prerna.engine.api.IDatabaseEngine,commit,EDIT,EDIT",
+			"prerna.engine.api.IRDFDatabase,deleteAllStatements,EDIT,EDIT",
+			"prerna.engine.api.IDatabaseEngine,createRawSelectWrapper,READ_ONLY,READ_ONLY",
 			"prerna.engine.api.IRDBMSEngine,getConnection,READ_ONLY,EDIT",
 			"prerna.engine.api.IRDBMSEngine,getPreparedStatement,READ_ONLY,EDIT",
 			"prerna.engine.api.IRDBMSEngine,getQueryUtil,READ_ONLY,EDIT",
@@ -154,6 +182,7 @@ class EngineAccessLevelsUnitTests {
 			if (method.getName().equals(name)) {
 				EngineAccess access = method.getAnnotation(EngineAccess.class);
 				assertEquals(everyCall, access.value(), name);
+				// no level for project code means that it needs the same level as every call
 				assertEquals(projectCode, access.projectCode().length == 0 ? access.value() : access.projectCode()[0],
 						name);
 				found++;

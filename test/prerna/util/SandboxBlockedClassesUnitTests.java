@@ -184,14 +184,15 @@ class SandboxBlockedClassesUnitTests {
 	@ValueSource(strings = { "prerna.util.DIHelper", "prerna.util.SystemEngineRegistry",
 			"prerna.security.SecretRedactor", "prerna.util.InternalUtility", "prerna.util.InternalUtility$Nested",
 			"prerna.engine.impl.pipeline.EngineProxyFactory", "prerna.engine.impl.pipeline.PipelineInvocationHandler",
-			"prerna.engine.impl.pipeline.PlatformOperation", "prerna.engine.impl.pipeline.EngineCallPermission",
-			"prerna.engine.impl.pipeline.AgentRunOperation", "prerna.om.InsightStore",
-			"prerna.util.LocalMasterConceptIdHash", "prerna.util.SystemProjectSeeder",
+			"prerna.engine.impl.pipeline.EngineAccessGuard", "prerna.engine.impl.pipeline.PlatformOperation",
+			"prerna.engine.impl.pipeline.RunningEngineCall", "prerna.engine.impl.pipeline.AgentRunOperation",
+			"prerna.om.InsightStore", "prerna.util.LocalMasterConceptIdHash", "prerna.util.SystemProjectSeeder",
 			"prerna.util.SystemDatabaseSchemaUtils", "prerna.util.EngineCloneUtility", "prerna.util.InsightsRDBMSUtils",
 			"prerna.util.EngineSyncUtility", "prerna.util.ProjectSyncUtility", "prerna.util.AbstractFileWatcher",
 			"prerna.util.ProjectWatcher", "prerna.util.SMSSWebWatcher", "prerna.util.SMSSNoInitEngineWatcher",
 			"prerna.project.impl.ProjectRemoteMCP", "prerna.project.impl.ProjectExternalAgent",
-			"prerna.project.impl.PrivateKeyJwtProfile" })
+			"prerna.project.impl.PrivateKeyJwtProfile",
+			"prerna.engine.impl.SmssFile", "prerna.engine.impl.storage.LocalFileSystemStorageEngine" })
 	void platformStateAndInternalHelpersAreBlocked(String name) {
 		assertTrue(SemossClassLoader.isReflectionApiBlocked(name));
 	}

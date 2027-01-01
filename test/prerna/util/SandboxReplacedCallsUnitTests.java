@@ -166,15 +166,15 @@ class SandboxReplacedCallsUnitTests {
 			"prerna/util/sql/AnsiSqlQueryUtil, getPassword, ()Ljava/lang/String;, false",
 			"prerna/util/sql/PostgresQueryUtil, getPassword, ()Ljava/lang/String;, false",
 			"prerna/util/sql/AthenaQueryUtil, getUsername, ()Ljava/lang/String;, false" })
-	void anEnginesCredentialsCannotBeReadOrChangedThroughItsQueryUtility(String owner, String name,
-			String descriptor, boolean isStatic) throws Exception {
+	void anEnginesCredentialsCannotBeReadOrChangedThroughItsQueryUtility(String owner, String name, String descriptor,
+			boolean isStatic) throws Exception {
 		assertRefused(owner, name, descriptor, isStatic);
 	}
 
 	@ParameterizedTest
 	@ValueSource(strings = { "prerna/auth/User", "prerna/auth/AccessToken", "prerna/om/Insight",
-			"prerna/om/ThreadStore", "java/util/TimeZone", "java/util/SimpleTimeZone",
-			"com/zaxxer/hikari/HikariConfig", "org/apache/logging/log4j/LogManager" })
+			"prerna/om/ThreadStore", "java/util/TimeZone", "java/util/SimpleTimeZone", "com/zaxxer/hikari/HikariConfig",
+			"org/apache/logging/log4j/LogManager" })
 	void aClassWithRefusedCallsCannotBeExtended(String owner) {
 		byte[] subclass = new SandboxProbe("custom/sandbox/Extended", owner).bytes();
 
@@ -411,7 +411,7 @@ class SandboxReplacedCallsUnitTests {
 	@CsvSource({ "prerna/auth/utils/SecurityEngineUtils, addEngineUser, (Ljava/lang/String;)V",
 			"prerna/auth/utils/SecurityEngineUtils, getEngineUsers, (Ljava/lang/String;)Ljava/util/List;",
 			"prerna/auth/utils/SecurityProjectUtils, addProjectOwner, (Ljava/lang/String;)V",
-			"prerna/auth/utils/SecurityEngineUtils, setEngineGranteePermission, (Ljava/lang/String;)V",
+			"prerna/auth/utils/SecurityEngineUtils, setEngineDelegatedPermission, (Ljava/lang/String;)V",
 			"prerna/auth/utils/SecurityShareSessionUtils, createShareToken, (Ljava/lang/String;)Ljava/lang/String;",
 			"prerna/auth/utils/SecurityUserAccessKeyUtils, createUserAccessToken, (Ljava/lang/String;)Ljava/util/Map;",
 			"prerna/auth/utils/SecurityNativeUserUtils, addNativeUser, (Ljava/lang/String;)Ljava/lang/Boolean;",
@@ -453,8 +453,8 @@ class SandboxReplacedCallsUnitTests {
 		byte[] asks = new SandboxProbe()
 				.method("run", SandboxProbe.call(Opcodes.INVOKESTATIC, owner, name, "(Ljava/lang/Object;)Z")).bytes();
 
-		assertTrue(SandboxProbe.calls(SemossClassLoader.applyBytecodeTransformations(asks))
-				.contains(owner + "." + name));
+		assertTrue(
+				SandboxProbe.calls(SemossClassLoader.applyBytecodeTransformations(asks)).contains(owner + "." + name));
 	}
 
 	@Test
@@ -495,15 +495,18 @@ class SandboxReplacedCallsUnitTests {
 
 	@Test
 	void aMethodHandleConstantToASystemDatabaseUtilityIsRefused() {
-		byte[] constant = new SandboxProbe().method("run", mv -> mv.visitLdcInsn(new Handle(Opcodes.H_INVOKESTATIC,
-				"prerna/auth/utils/SecurityEngineUtils", "addEngineUser", "(Ljava/lang/String;)V", false))).bytes();
+		byte[] constant = new SandboxProbe()
+				.method("run", mv -> mv.visitLdcInsn(new Handle(Opcodes.H_INVOKESTATIC,
+						"prerna/auth/utils/SecurityEngineUtils", "addEngineUser", "(Ljava/lang/String;)V", false)))
+				.bytes();
 
 		assertThrows(SecurityException.class, () -> SemossClassLoader.applyBytecodeTransformations(constant));
 	}
 
 	@ParameterizedTest
 	@CsvSource({ "java/nio/file/Files, readString, (Ljava/nio/file/Path;)Ljava/lang/String;, true",
-			"java/io/File, delete, ()Z, false", "com/google/gson/Gson, toJson, (Ljava/lang/Object;)Ljava/lang/String;, false",
+			"java/io/File, delete, ()Z, false",
+			"com/google/gson/Gson, toJson, (Ljava/lang/Object;)Ljava/lang/String;, false",
 			"com/fasterxml/jackson/databind/ObjectMapper, writeValueAsString, (Ljava/lang/Object;)Ljava/lang/String;, false",
 			"javax/imageio/ImageIO, read, (Ljava/net/URL;)Ljava/awt/image/BufferedImage;, true" })
 	void aMethodHandleConstantToACallTheSandboxChangesIsRefused(String owner, String name, String descriptor,
@@ -517,8 +520,9 @@ class SandboxReplacedCallsUnitTests {
 
 	@Test
 	void aMethodHandleConstantToAProjectsOwnMethodIsAllowed() {
-		byte[] constant = new SandboxProbe().method("run", mv -> mv.visitLdcInsn(new Handle(Opcodes.H_INVOKESTATIC,
-				SandboxProbe.INTERNAL_NAME, "run", "()Ljava/lang/Object;", false))).bytes();
+		byte[] constant = new SandboxProbe().method("run", mv -> mv.visitLdcInsn(
+				new Handle(Opcodes.H_INVOKESTATIC, SandboxProbe.INTERNAL_NAME, "run", "()Ljava/lang/Object;", false)))
+				.bytes();
 
 		assertNotNull(SemossClassLoader.applyBytecodeTransformations(constant));
 	}
@@ -536,8 +540,8 @@ class SandboxReplacedCallsUnitTests {
 	@CsvSource({ "java/net/InetAddress, getByName, (Ljava/lang/String;)Ljava/net/InetAddress;, true",
 			"java/net/Inet4Address, getAllByName, (Ljava/lang/String;)[Ljava/net/InetAddress;, true",
 			"java/net/InetAddress, isReachable, (I)Z, false", "java/net/Inet6Address, isReachable, (I)Z, false" })
-	void hostNamesAreNotLookedUpAndAddressesAreNotProbed(String owner, String name, String descriptor,
-			boolean isStatic) throws Exception {
+	void hostNamesAreNotLookedUpAndAddressesAreNotProbed(String owner, String name, String descriptor, boolean isStatic)
+			throws Exception {
 		assertRefused(owner, name, descriptor, isStatic);
 	}
 
@@ -562,8 +566,8 @@ class SandboxReplacedCallsUnitTests {
 		int opcode = isStatic ? Opcodes.INVOKESTATIC : Opcodes.INVOKEVIRTUAL;
 		byte[] calls = new SandboxProbe().method("run", SandboxProbe.call(opcode, owner, name, descriptor)).bytes();
 
-		assertTrue(SandboxProbe.calls(SemossClassLoader.applyBytecodeTransformations(calls))
-				.contains(owner + "." + name));
+		assertTrue(
+				SandboxProbe.calls(SemossClassLoader.applyBytecodeTransformations(calls)).contains(owner + "." + name));
 	}
 
 	@Test
@@ -593,8 +597,8 @@ class SandboxReplacedCallsUnitTests {
 			mv.visitFieldInsn(Opcodes.GETSTATIC, "prerna/util/SandboxProbe", "heldObject", "Ljava/lang/Object;");
 			mv.visitTypeInsn(Opcodes.CHECKCAST, "java/net/URL");
 			mv.visitLdcInsn("other.png");
-			mv.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/net/URL", "<init>",
-					"(Ljava/net/URL;Ljava/lang/String;)V", false);
+			mv.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/net/URL", "<init>", "(Ljava/net/URL;Ljava/lang/String;)V",
+					false);
 			mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/net/URL", "toString", "()Ljava/lang/String;", false);
 		}).bytes());
 
@@ -624,8 +628,7 @@ class SandboxReplacedCallsUnitTests {
 		Class<?> probe = SandboxProbe.load(this.folder, new SandboxProbe().method("create", mv -> {
 			mv.visitFieldInsn(Opcodes.GETSTATIC, "prerna/util/SandboxProbe", "heldObject", "Ljava/lang/Object;");
 			mv.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Class");
-			mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Class", "newInstance", "()Ljava/lang/Object;",
-					false);
+			mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Class", "newInstance", "()Ljava/lang/Object;", false);
 		}).bytes());
 
 		SandboxProbe.heldObject = java.util.ArrayList.class;

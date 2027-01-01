@@ -45,8 +45,7 @@ import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
-import org.openrdf.model.vocabulary.RDF;
-import org.openrdf.sail.SailException;
+import org.eclipse.rdf4j.model.vocabulary.RDF;
 
 import prerna.auth.User;
 import prerna.engine.api.IDatabaseEngine;
@@ -67,13 +66,37 @@ import prerna.util.UploadInputUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
 
+/**
+ * Loads an Excel file in the loader sheet format into an RDF database as
+ * triples. It creates a new database, or adds the data to an existing one.
+ * <p>
+ * The sheet {@code Loader} lists the sheets to load, from its second row on,
+ * with the name of the sheet in the first column and its type in the second
+ * column. A sheet whose type contains {@code Matrix} is read by
+ * {@link #loadMatrixSheet}, and any other sheet by {@link #loadSheet}. The
+ * optional sheet {@code Subclass} lists pairs of parent and child concepts.
+ * <p>
+ * The parameters are {@code database}, the name of the new database or the id
+ * of the existing one, {@code filePath}, the Excel file, {@code existing},
+ * which is true to add to an existing database, and {@code customBaseURI}, the
+ * base of the URIs for the data of a new database.
+ * <p>
+ * Returns a map with the details of the database.
+ */
 public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReactor {
 
+	/**
+	 * Creates the reactor and sets its parameters.
+	 */
 	public RdfLoaderSheetUploadReactor() {
 		this.keysToGet = new String[] { UploadInputUtility.DATABASE, UploadInputUtility.FILE_PATH,
 				UploadInputUtility.ADD_TO_EXISTING, UploadInputUtility.CUSTOM_BASE_URI };
 	}
 
+	/**
+	 * Describes the command, and gives the types and descriptions of some of its
+	 * parameters.
+	 */
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
@@ -85,6 +108,12 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 						"Whether to add the file's data to an existing database (true) instead of creating a new one (false, the default)."));
 	}
 
+	/**
+	 * Creates the OWL file, the temporary settings file and an empty RDF database,
+	 * and loads the sheets of the Excel file into it. The metadata is written to
+	 * the OWL and to the database itself. An error is thrown when the file is not
+	 * an Excel file.
+	 */
 	@Override
 	public void generateNewDatabase(User user, String newDatabaseName, String filePath) throws Exception {
 		if (!ExcelParsing.isExcelFile(filePath)) {
@@ -116,6 +145,8 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 		this.database.setEngineId(this.databaseId);
 		this.database.setEngineName(newDatabaseName);
 		this.database.open(this.tempSmss.getAbsolutePath());
+		// Declare the base types of the database: Concept is a class, and Relation is a
+		// property
 		String semossURI = Utility.getDIHelperProperty(Constants.SEMOSS_URI);
 		String sub = semossURI + "/" + Constants.DEFAULT_NODE_CLASS;
 		String typeOf = RDF.TYPE.stringValue();
@@ -133,8 +164,12 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 		logger.info("{}. Parsing file metadata...", stepCounter);
 
 		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
+		// Keep the base URI in the OWL, so that a query can build the URIs of the
+		// loaded data
 		owlEngine.addCustomBaseURI(baseUri);
 		importFile(this.database, owlEngine, filePath, baseUri);
+		// Also store the concepts, relationships and properties of the OWL in the
+		// database itself
 		RdfUploadReactorUtility.loadMetadataIntoEngine((IRDFDatabase) this.database, owlEngine);
 		owlEngine.commit();
 		owlEngine.export();
@@ -146,6 +181,11 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 		((IRDFDatabase) this.database).exportDB();
 	}
 
+	/**
+	 * Loads the sheets of the Excel file into the RDF database, and adds new
+	 * concepts, relationships and properties to its OWL. An error is thrown when
+	 * the file is not an Excel file or the database is not an RDF database.
+	 */
 	@Override
 	public void addToExistingDatabase(String filePath) throws Exception {
 		if (!ExcelParsing.isExcelFile(filePath)) {
@@ -160,9 +200,12 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 			throw new IllegalArgumentException("Invalid database type");
 		}
 
+		// Hide the info messages while the sheets are loaded
 		Configurator.setLevel(logger.getName(), Level.ERROR);
 		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
 		importFile(this.database, owlEngine, filePath, this.database.getNodeBaseUri());
+		// Also store the concepts, relationships and properties of the OWL in the
+		// database itself
 		RdfUploadReactorUtility.loadMetadataIntoEngine((IRDFDatabase) this.database, owlEngine);
 		owlEngine.commit();
 		owlEngine.export();
@@ -175,19 +218,27 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 		logger.info("{}. Complete", stepCounter);
 	}
 
+	/**
+	 * Does nothing, because {@link #importFile} closes the Excel file itself.
+	 */
 	@Override
 	public void closeFileHelpers() {
 
 	}
 
 	/**
-	 * Load the excel workbook, determine which sheets to load in workbook from the
-	 * Loader tab
-	 * 
-	 * @param fileName String containing the absolute path to the excel workbook to
-	 *                 load
-	 * @throws FileNotFoundException
-	 * @throws IOException
+	 * Reads the Excel file and loads each sheet that is listed in its
+	 * {@code Loader} sheet. The {@code Subclass} sheet is loaded first when the
+	 * file has one. The file is closed at the end.
+	 *
+	 * @param database  the RDF database to load into
+	 * @param owlEngine the write engine of the OWL of the database
+	 * @param fileName  the absolute path of the Excel file
+	 * @param baseUri   the base of the URIs for the loaded data
+	 * @throws FileNotFoundException if the file does not exist
+	 * @throws IOException           if the file cannot be read, has no
+	 *                               {@code Loader} sheet, or has a sheet that
+	 *                               cannot be loaded
 	 */
 	public void importFile(IDatabaseEngine database, WriteOWLEngine owlEngine, String fileName, String baseUri)
 			throws FileNotFoundException, IOException {
@@ -222,7 +273,7 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 						}
 						if (!sheetToLoad.isEmpty()) {
 							this.logger.debug("Cell Content is {}", sheetToLoad);
-							// this is a relationship
+							// A matrix sheet has a subject in each row and an object in each column
 							if (loadTypeName.contains("Matrix")) {
 								loadMatrixSheet(database, owlEngine, sheetToLoad, workbook, baseUri);
 							} else {
@@ -233,6 +284,7 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 				}
 			}
 		} catch (FileNotFoundException e) {
+			// The user gets a message with the path of the file, and the log has the cause
 			logger.error("Could not find Excel file at path '{}'", fileName, e);
 			throw new FileNotFoundException("Could not find Excel file located at " + fileName);
 		} catch (IOException e) {
@@ -245,14 +297,16 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 	}
 
 	/**
-	 * Load subclassing information into the db and the owl file Requires the data
-	 * to be in specific excel tab labeled "Subclass", with Parent nodes in the
-	 * first column and child nodes in the second column
-	 * 
-	 * @param subclassSheet Excel sheet with the subclassing information
-	 * @throws IOException
-	 * @throws EngineException
-	 * @throws SailException
+	 * Loads the pairs of parent and child concepts from the {@code Subclass} sheet.
+	 * The first row has the headers Parent and Child, in this order, and each row
+	 * below it has the names of two concepts. Both concepts are added to the OWL,
+	 * and the triple that makes the child a subclass of the parent is added to the
+	 * database.
+	 *
+	 * @param database      the RDF database to load into
+	 * @param owlEngine     the write engine of the OWL of the database
+	 * @param subclassSheet the sheet with the pairs
+	 * @throws IOException if a header is not the expected one
 	 */
 	private void createSubClassing(IDatabaseEngine database, WriteOWLEngine owlEngine, Sheet subclassSheet)
 			throws IOException {
@@ -280,7 +334,8 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 			// add triples to database
 			database.doAction(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT,
 					new Object[] { childURI, pred, parentURI, true });
-			// add triples to OWL
+			// The OWL gets the pair in childNode and parentNode, which hold the headers of
+			// the sheet
 			owlEngine.addSubclass(childNode, parentNode);
 		}
 		database.commit();
@@ -288,11 +343,21 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 	}
 
 	/**
-	 * Load specific sheet in workbook
-	 * 
-	 * @param sheetToLoad String containing the name of the sheet to load
-	 * @param workbook    XSSFWorkbook containing the sheet to load
-	 * @throws IOException
+	 * Loads a sheet that has a node or a relationship in each row.
+	 * <p>
+	 * The header row has the type of the sheet, then the type of the subject node.
+	 * In a sheet of the type {@code Relation} the type of the object node comes
+	 * next. The names of the properties follow. The name of the relationship is in
+	 * the first cell of the second row. A row without a subject is skipped, and so
+	 * is a row of a relationship whose object cell is blank.
+	 *
+	 * @param database    the RDF database to load into
+	 * @param owlEngine   the write engine of the OWL of the database
+	 * @param sheetToLoad the name of the sheet
+	 * @param workbook    the workbook with the sheet
+	 * @param baseUri     the base of the URIs for the loaded data
+	 * @throws IOException if the sheet does not exist, or a relationship sheet does
+	 *                     not name its relationship
 	 */
 	public void loadSheet(IDatabaseEngine database, WriteOWLEngine owlEngine, String sheetToLoad, Workbook workbook,
 			String baseUri) throws IOException {
@@ -317,13 +382,11 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 		int currentColumn = 0;
 		if (sheetType.equalsIgnoreCase("Relation")) {
 			objectNode = row.getCell(2).getStringCellValue();
-			// if relationship, properties start at column 2
 			currentColumn++;
 		}
 
-		// determine property names for the relationship or node
-		// colIndex starts at currentColumn+1 since if relationship, the object
-		// node name is in the second column
+		// Collect the names of the properties. The first entry is the type of the last
+		// node, which comes right before the properties
 		int lastColumn = 0;
 		for (int colIndex = currentColumn + 1; colIndex < row.getLastCellNum(); colIndex++) {
 			// add property name to vector
@@ -339,7 +402,6 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 		// processing starts
 		logger.info("{} has number of rows: {}", sheetToLoad, lastRow);
 		for (int rowIndex = 1; rowIndex < lastRow; rowIndex++) {
-			// first cell is the name of relationship
 			Row nextRow = lSheet.getRow(rowIndex);
 
 			if (nextRow == null) {
@@ -377,6 +439,8 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 
 			// get the name of the object instance node if relationship
 			String instanceObjectNode = "";
+			// startCol is the last column with a node, and offset turns a column number
+			// into an index of propNames
 			int startCol = 1;
 			int offset = 1;
 			if (sheetType.equalsIgnoreCase("Relation")) {
@@ -427,6 +491,7 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 						propHash, allInsertStatements);
 			}
 
+			// Write the triples in batches, so that they do not all stay in memory
 			if (allInsertStatements.size() > 1000) {
 				((IRDFDatabase) database).bulkInsert(allInsertStatements);
 				logger.info("Bulk inserted {} triples into the database", allInsertStatements.size());
@@ -442,11 +507,23 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 	}
 
 	/**
-	 * Load excel sheet in matrix format
-	 * 
-	 * @param sheetToLoad String containing the name of the excel sheet to load
-	 * @param workbook    XSSFWorkbook containing the name of the excel workbook
-	 * @throws EngineException
+	 * Loads a sheet in matrix format, which has a subject in each row and an object
+	 * in each column. A filled cell relates the subject of its row to the object of
+	 * its column.
+	 * <p>
+	 * The first cell of the header row has the type of the sheet, where
+	 * {@code Relation} stands for relationships and any other text for nodes. The
+	 * second cell describes the content, as {@code Subject_relationship_Object}, or
+	 * as {@code Subject} for nodes. An at sign and the name of a property can
+	 * follow, and the cells then hold the values of that property. The names of the
+	 * objects start in the third column of the header row, and the name of a
+	 * subject is in the second column of its row.
+	 *
+	 * @param database    the RDF database to load into
+	 * @param owlEngine   the write engine of the OWL of the database
+	 * @param sheetToLoad the name of the sheet
+	 * @param workbook    the workbook with the sheet
+	 * @param baseUri     the base of the URIs for the loaded data
 	 */
 	public void loadMatrixSheet(IDatabaseEngine database, WriteOWLEngine owlEngine, String sheetToLoad,
 			Workbook workbook, String baseUri) {
@@ -467,7 +544,7 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 		// properties
 		String nodeMap = row.getCell(1).getStringCellValue();
 
-		// check to see if properties exist
+		// The text after the at sign is the name of the property
 		String propertyName = "";
 		StringTokenizer tokenProperties = new StringTokenizer(nodeMap, "@");
 		String triple = tokenProperties.nextToken();
@@ -476,6 +553,8 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 			propExists = true;
 		}
 
+		// The text before the at sign holds the node types and the relationship, with
+		// underscores between them
 		StringTokenizer tokenTriple = new StringTokenizer(triple, "_");
 		String subjectNodeType = tokenTriple.nextToken();
 		if (sheetType.equalsIgnoreCase("Relation")) {
@@ -490,7 +569,8 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 			objectInstanceArray.add(row.getCell(colIndex).getStringCellValue());
 			lastColumn = colIndex;
 		}
-		// fix number of columns due to data shift in excel sheet
+		// The rows are read up to the column before the last header, to account for a
+		// shift of the data in the sheet
 		lastColumn--;
 		logger.info("Number of Columns: {}", lastColumn);
 
@@ -498,7 +578,7 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 
 		// process all rows (contains subject instances) in the matrix
 		for (int rowIndex = 1; rowIndex <= lastRow; rowIndex++) {
-			// boolean to determine if a mapping exists
+			// Whether a filled cell was found. All the cells of a row share this flag
 			boolean mapExists = false;
 			Row nextRow = lSheet.getRow(rowIndex);
 			// get the name subject instance
@@ -542,12 +622,15 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 					RdfUploadReactorUtility.createRelationship(owlEngine, baseUri, subjectNodeType, objectNodeType,
 							instanceSubjectName, instanceObjectName, relName, propHash, allInsertStatements);
 				} else {
+					// Without a relationship only the subject node is added, with its property when
+					// the cell has one
 					if (rowIndex % 100 == 0) {
 						logger.info("Processing{} Row {} Column {}", sheetToLoad, rowIndex, colIndex);
 					}
 					RdfUploadReactorUtility.addNodeProperties(owlEngine, baseUri, subjectNodeType, instanceSubjectName,
 							propHash, allInsertStatements);
 				}
+				// Write the triples in batches, so that they do not all stay in memory
 				if (allInsertStatements.size() > 1000) {
 					((IRDFDatabase) database).bulkInsert(allInsertStatements);
 					logger.info("Bulk inserted {} triples into the database", allInsertStatements.size());

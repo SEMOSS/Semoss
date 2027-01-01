@@ -32,15 +32,24 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.commons.io.FilenameUtils;
+
 import prerna.poi.main.helper.CSVFileHelper;
 import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.UploadInputUtility;
 
+/**
+ * Reads the column names of a delimited text file and predicts the type of each
+ * column. Returns the file as one flat table in the shape of a database schema:
+ * a database name made from the file name, the columns with their types, and an
+ * empty list of relationships for each column.
+ */
 public class GetCSVSchemaReactor extends AbstractReactor {
-	
+
 	public GetCSVSchemaReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FILE_PATH.getKey(), ReactorKeysEnum.DELIMITER.getKey() };
 	}
@@ -48,32 +57,34 @@ public class GetCSVSchemaReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
-		//get inputs
-		String filePath = this.keyValue.get(this.keysToGet[0]);
-		if(filePath == null) {
-			throw new IllegalArgumentException("Need to define the " + ReactorKeysEnum.FILE_PATH.getKey());
-		}
+		// get inputs
+		String filePath = UploadInputUtility.getFilePath(this.store, this.insight);
 		String delimiter = this.keyValue.get(this.keysToGet[1]);
-		if(delimiter == null) {
+		if (delimiter == null || delimiter.isEmpty()) {
 			throw new IllegalArgumentException("Need to define the " + ReactorKeysEnum.DELIMITER.getKey());
 		}
-		
+
 		CSVFileHelper cv = new CSVFileHelper();
 		cv.setDelimiter(delimiter.charAt(0));
-		cv.parse(filePath);
-		String[] headers = cv.getAllCSVHeaders();
-		Object[][] typePredictions = cv.predictTypes();
+		String[] headers;
+		Object[][] typePredictions;
+		try {
+			cv.parse(filePath);
+			headers = cv.getAllCSVHeaders();
+			typePredictions = cv.predictTypes();
+		} finally {
+			cv.clear();
+		}
 
 		Map<String, Object> ret = new HashMap<String, Object>();
 		// generate db name
-		String[] parts = filePath.split("\\\\");
-		String dbName = parts[parts.length - 1].replace(".", "_");
-		// C:\\..\\file.csv -> file_csv
+		String dbName = FilenameUtils.getName(filePath).replace(".", "_");
+		// folder/file.csv -> file_csv
 		ret.put("databaseName", dbName);
 
 		// construct empty relationship map (assuming flat table)
 		Map<String, List<String>> relationshipMap = new HashMap<String, List<String>>();
-		for(String concept : headers) {
+		for (String concept : headers) {
 			relationshipMap.put(concept, new ArrayList<String>());
 		}
 		ret.put("relationships", relationshipMap);
@@ -93,9 +104,5 @@ public class GetCSVSchemaReactor extends AbstractReactor {
 		ret.put("tables", tableDetails);
 		return new NounMetadata(ret, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.CODE_EXECUTION);
 	}
-
-
-
-
 
 }

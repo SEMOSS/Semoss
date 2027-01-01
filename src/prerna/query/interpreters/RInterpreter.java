@@ -1093,9 +1093,6 @@ public class RInterpreter extends AbstractQueryInterpreter {
 					}
 					filterBuilder.append(expression);
 				} else if (IQueryInterpreter.getPosSearchComparators().contains(thisComparator)) {
-					if (myFilterFormatted.endsWith("\\\"")) {
-						myFilterFormatted = myFilterFormatted.substring(0, myFilterFormatted.length() - 1) + "\\\"";
-					}
 					if (SemossDataType.STRING == leftDataType) {
 						filterBuilder.append("tolower(").append(leftSelectorExpression).append(") %like% tolower(")
 								.append(myFilterFormatted).append(")");

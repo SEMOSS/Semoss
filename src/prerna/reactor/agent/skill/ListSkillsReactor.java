@@ -93,8 +93,9 @@ import prerna.util.ValueUtils;
  * the skill directory, each {@code {path, directory, content}} with
  * {@code path} and {@code directory} relative to the working directory (same
  * shape as the top-level skill, so the tree can be recreated; empty directories
- * are not represented). {@code includeAll} implies {@code includeContent}.
- * Empty list when no skills are found.
+ * are not represented). The {@code content} of a file over 256 KB is empty.
+ * {@code includeAll} implies {@code includeContent}. Empty list when no skills
+ * are found.
  */
 public class ListSkillsReactor extends AbstractReactor {
 
@@ -242,9 +243,9 @@ public class ListSkillsReactor extends AbstractReactor {
 				.key(INCLUDE_CONTENT,
 						"Optional (default false). When true, each skill map includes a 'content' entry "
 								+ "with the SKILL.md body - everything after the YAML frontmatter.")
-				.key(INCLUDE_ALL,
-						"Optional (default false). When true, also crawl every other file in each skill's "
-								+ "directory into a 'files' array, each {path, directory, content} relative to the "
-								+ "working directory (same shape as the skill itself). Implies includeContent=true.");
+				.key(INCLUDE_ALL, "Optional (default false). When true, also crawl every other file in each skill's "
+						+ "directory into a 'files' array, each {path, directory, content} relative to the "
+						+ "working directory (same shape as the skill itself). The content of a file over 256 KB "
+						+ "is empty. Implies includeContent=true.");
 	}
 }

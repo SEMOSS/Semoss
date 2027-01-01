@@ -1,11 +1,17 @@
 {
   "java.format.settings.url": ".vscode/eclipse-java-formatter.xml",
   "java.format.settings.profile": "Eclipse [built-in]",
+  "java.completion.importOrder": ["#", "java", "javax", "org", "com", ""],
+  "java.sources.organizeImports.starThreshold": 99,
+  "java.sources.organizeImports.staticStarThreshold": 99,
   "editor.formatOnSave": true,
   "[java]": {
     "editor.defaultFormatter": "redhat.java",
     "editor.detectIndentation": false,
     "editor.insertSpaces": false,
-    "editor.tabSize": 4
+    "editor.tabSize": 4,
+    "editor.codeActionsOnSave": {
+      "source.organizeImports": "always"
+    }
   }
 }

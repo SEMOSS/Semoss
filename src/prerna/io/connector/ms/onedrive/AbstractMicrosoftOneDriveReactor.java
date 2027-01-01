@@ -28,14 +28,12 @@
 package prerna.io.connector.ms.onedrive;
 
 import java.math.BigDecimal;
-import java.util.ArrayList;
 import java.util.List;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.io.connector.ms.AbstractMicrosoftReactor;
-import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.util.ValueUtils;
 
@@ -109,35 +107,17 @@ public abstract class AbstractMicrosoftOneDriveReactor extends AbstractMicrosoft
 	}
 
 	/**
-	 * Read one set of values, which a caller may pass as several nouns, as one
-	 * comma separated noun, or as any mixture of the two.
+	 * Read one set of values, which a caller may pass as a list, as several values,
+	 * as one comma separated value, or as any mixture of them.
 	 *
 	 * @param key the key to read
 	 * @return the values, or null when none were passed
 	 */
 	protected String[] values(String key) {
-		GenRowStruct grs = this.store.getGenRowStruct(key);
-		if (grs == null || grs.isEmpty()) {
-			return null;
-		}
-		List<String> values = new ArrayList<>();
-		for (int i = 0; i < grs.size(); i++) {
-			Object value = grs.getNoun(i).getValue();
-			if (value == null) {
-				continue;
-			}
-			// a single value can still be a comma separated list, since that is how
-			// somebody writing the pixel by hand tends to pass more than one
-			for (String entry : value.toString().split(",")) {
-				if (!entry.trim().isEmpty()) {
-					values.add(entry.trim());
-				}
-			}
-		}
-		if (values.isEmpty()) {
-			return null;
-		}
-		return values.toArray(new String[0]);
+		// a single value can still be a comma separated list, since that is how
+		// somebody writing the pixel by hand tends to pass more than one
+		List<String> values = readValues(key);
+		return values == null ? null : values.toArray(new String[0]);
 	}
 
 }

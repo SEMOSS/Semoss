@@ -38,11 +38,11 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.json.JSONObject;
 
+import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityModelMetadataUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
-import prerna.auth.User;
 import prerna.collaboration.CollaborationRunMode;
 import prerna.collaboration.CollaborationSkills;
 import prerna.collaboration.CollaborationUtils;
@@ -306,11 +306,9 @@ public final class AgentRunner {
 		// The agent the room is bound to, from its workspace option
 		String roomWorkspaceId = room == null ? null
 				: extractWorkspaceIdFromOptionField(room.getOptionsMap().get("workspace"));
-		// a Collaboration chat or routine with no agent of its own runs the
-		// Collaboration Agent
-		if (room != null && explicitWorkspaceId == null && roomWorkspaceId == null
-				&& CollaborationRunMode.of(room) != null) {
-			explicitWorkspaceId = Constants.AGENT_COLLABORATION;
+		// With neither, the agent the room falls back to, if any
+		if (room != null && explicitWorkspaceId == null && roomWorkspaceId == null) {
+			explicitWorkspaceId = agentIdOf(room);
 		}
 		// The caller's agent wins over the room's
 		String effectiveWorkspaceId = explicitWorkspaceId != null ? explicitWorkspaceId : roomWorkspaceId;
@@ -401,7 +399,9 @@ public final class AgentRunner {
 					SkillStager.unstageOthers(filePath, agentConfig.getSkills(),
 							id -> !SkillProjects.isSkillProject(id) || CollaborationSkills.isMine(owner, id));
 				}
-				reportSkillsNotLoaded(runId, SkillStager.stage(filePath, agentConfig.getSkills(), insight.getUser()));
+				// A skill the person took off the room also leaves the room's own folder
+				reportSkillsNotLoaded(runId,
+						RoomSkillFolder.stageForRun(room, target, agentConfig.getSkills(), insight, resumeMode));
 			} catch (Exception e) {
 				classLogger.warn("AgentRunner: skill staging failed for room='{}': {}", roomId, e.getMessage(), e);
 			}
@@ -689,6 +689,21 @@ public final class AgentRunner {
 		}
 		overlay.room.setOptionsMap(opts);
 		classLogger.debug("AgentRunner: workspace overlay restored");
+	}
+
+	/**
+	 * The agent a run in a room uses when its caller names none: the room's own,
+	 * or, in a Collaboration chat or routine without one, the Collaboration Agent.
+	 *
+	 * @param room the room
+	 * @return the agent's workspace id, or null when the run has no agent
+	 */
+	static String agentIdOf(Room room) {
+		String workspaceId = extractWorkspaceIdFromOptionField(room.getOptionsMap().get("workspace"));
+		if (workspaceId == null && CollaborationRunMode.of(room) != null) {
+			return Constants.AGENT_COLLABORATION;
+		}
+		return workspaceId;
 	}
 
 	/**

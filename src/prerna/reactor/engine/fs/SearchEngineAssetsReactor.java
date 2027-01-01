@@ -27,11 +27,8 @@
  *******************************************************************************/
 package prerna.reactor.engine.fs;
 
-import java.io.File;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
-import java.util.regex.PatternSyntaxException;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
@@ -46,6 +43,12 @@ import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
+/**
+ * Finds the files and folders of an engine whose name matches a search term,
+ * starting from a path in its assets folder. The term is plain text, or a
+ * regular expression with the "regex" option. Users who can only view the
+ * engine are limited to its public folder.
+ */
 public class SearchEngineAssetsReactor extends AbstractReactor {
 
 	public SearchEngineAssetsReactor() {
@@ -73,46 +76,14 @@ public class SearchEngineAssetsReactor extends AbstractReactor {
 		}
 		IEngine engine = Utility.getEngine(engineId);
 
-		// Normalize relative path
-		if (relativeFilePath != null) {
-			relativeFilePath = Utility.normalizePath(relativeFilePath.trim());
-			if (!relativeFilePath.isEmpty() && !relativeFilePath.startsWith("/")) {
-				relativeFilePath = "/" + relativeFilePath;
-			}
-		}
 		// confine view-only users to the public folder (throws if outside it)
 		relativeFilePath = FileSystemUtil.resolveReadableAssetPath(canEdit, relativeFilePath);
 
-		String filePath = EngineUtility.getSpecificEngineAssetsFolder(engine.getCatalogType(), engine.getEngineId(),
+		String assetFolder = EngineUtility.getSpecificEngineAssetsFolder(engine.getCatalogType(), engine.getEngineId(),
 				engine.getEngineName());
-		int baseLen = filePath.length();
-		String searchRoot = filePath + (relativeFilePath != null ? relativeFilePath : "");
 
-		File rootDir = new File(searchRoot);
-		if (!rootDir.exists() || !rootDir.isDirectory()) {
-			throw new IllegalArgumentException("Invalid assets directory: " + searchRoot);
-		}
-
-		// Build the searching Pattern
-		String expr;
-		if (optionsList.stream().anyMatch(s -> "regex".equalsIgnoreCase(s))) {
-			expr = rawTerm;
-		} else {
-			expr = Pattern.quote(rawTerm);
-			if (optionsList.stream().anyMatch(s -> "word".equalsIgnoreCase(s))) {
-				expr = "\\b" + expr + "\\b";
-			}
-		}
-		int flags = optionsList.stream().anyMatch(s -> "case".equalsIgnoreCase(s)) ? 0 : Pattern.CASE_INSENSITIVE;
-		final Pattern pattern;
-		try {
-			pattern = Pattern.compile(expr, flags);
-		} catch (PatternSyntaxException e) {
-			throw new IllegalArgumentException("Invalid search pattern: " + e.getDescription());
-		}
-
-		// Recursive search
-		List<Map<String, Object>> results = FileSystemUtil.search(user, rootDir, pattern, baseLen);
+		List<Map<String, Object>> results = FileSystemUtil.search(user, assetFolder, relativeFilePath, rawTerm,
+				optionsList);
 
 		return new NounMetadata(results, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 	}
@@ -130,7 +101,7 @@ public class SearchEngineAssetsReactor extends AbstractReactor {
 						       Valid values are:
 						          "case"  - perform a case-sensitive match
 						          "word"  - match only whole words
-						          "regex" - treat the search term as a full Java regular expression
+						          "regex" - treat the search term as a regular expression (RE2 syntax)
 						       If omitted, defaults to a case-insensitive file search.
 						""");
 	}

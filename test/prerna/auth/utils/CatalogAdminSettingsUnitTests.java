@@ -29,14 +29,11 @@ package prerna.auth.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.SQLException;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
@@ -49,21 +46,18 @@ import prerna.auth.User;
 import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.engine.api.IEngine;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.project.api.IProject;
-import prerna.util.SystemEngineRegistry;
 
-public class CatalogAdminSettingsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+/**
+ * The settings that keep an operation on projects or engines for admins: their
+ * names, how they are read, and which one each type of project and engine uses.
+ */
+class CatalogAdminSettingsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
-	private IRDBMSEngine securityDb;
-	private List<String> tables = new ArrayList<>();
 	private CatalogAdminSettings.Loaded settingsBefore;
 
 	@BeforeEach
 	void setup() {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertNotNull(securityDb);
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		// The settings are static, so the ones in place are saved here and put back
 		// after the test
 		settingsBefore = CatalogAdminSettings.loaded;
@@ -72,12 +66,10 @@ public class CatalogAdminSettingsUnitTests extends AbstractSecurityUtilsUnitTest
 	@AfterEach
 	void cleanup() throws SQLException {
 		CatalogAdminSettings.loaded = settingsBefore;
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	@Test
-	void testNothingIsKeptForAdminsByDefault() {
+	void nothingIsKeptForAdminsByDefault() {
 		for (Resource resource : Resource.values()) {
 			for (Operation operation : Operation.values()) {
 				assertFalse(CatalogAdminSettings.adminOnly(resource, operation), resource.setting(operation));
@@ -87,7 +79,7 @@ public class CatalogAdminSettingsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testSettingNames() {
+	void aSettingIsNamedAfterItsResourceAndOperation() {
 		assertEquals("ADMIN_ONLY_PROJECT_ADD", Resource.PROJECT.setting(Operation.ADD));
 		assertEquals("ADMIN_ONLY_SKILL_SET_DISCOVERABLE", Resource.SKILL.setting(Operation.SET_DISCOVERABLE));
 		assertEquals("ADMIN_ONLY_AUTOMATION_ADD_ACCESS", Resource.AUTOMATION.setting(Operation.ADD_ACCESS));
@@ -96,7 +88,7 @@ public class CatalogAdminSettingsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testLoadReadsEachSetting() {
+	void onlyASettingOfTrueKeepsItsOperationForAdmins() {
 		// Only true, in any case and with spaces around it, turns a setting on;
 		// false, yes and blank leave it off
 		Map<String, String> settings = new HashMap<>();
@@ -120,7 +112,7 @@ public class CatalogAdminSettingsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testLoadReadsTheExternalMcpSetting() {
+	void theExternalMcpSettingKeepsOnlyExternalMcpForAdmins() {
 		assertEquals("ADMIN_ONLY_PROJECT_EXTERNAL_MCP", CatalogAdminSettings.EXTERNAL_MCP_SETTING);
 
 		CatalogAdminSettings.load(Map.of("ADMIN_ONLY_PROJECT_EXTERNAL_MCP", " true ")::get);
@@ -139,7 +131,7 @@ public class CatalogAdminSettingsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testLoadReadsTheExternalAgentSetting() {
+	void theExternalAgentSettingIsRead() {
 		assertFalse(CatalogAdminSettings.adminOnlyExternalAgent());
 
 		CatalogAdminSettings.load(Map.of("ADMIN_ONLY_WORKSPACE_EXTERNAL_AGENT", "true")::get);
@@ -150,7 +142,7 @@ public class CatalogAdminSettingsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testProjectTypesUseTheirResource() {
+	void eachProjectTypeUsesItsResource() {
 		assertEquals(Resource.PROJECT, Resource.of(IProject.PROJECT_TYPE.BLOCKS));
 		assertEquals(Resource.PROJECT, Resource.of(IProject.PROJECT_TYPE.CODE));
 		assertEquals(Resource.PROJECT, Resource.of(IProject.PROJECT_TYPE.INSIGHTS));
@@ -163,7 +155,7 @@ public class CatalogAdminSettingsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testProjectSettingsLeaveWorkspacesSkillsAndAutomationsAlone() {
+	void projectSettingsLeaveWorkspacesSkillsAndAutomationsAlone() {
 		Map<String, String> settings = new HashMap<>();
 		for (Operation operation : Operation.values()) {
 			settings.put(Resource.PROJECT.setting(operation), "true");
@@ -187,7 +179,7 @@ public class CatalogAdminSettingsUnitTests extends AbstractSecurityUtilsUnitTest
 
 	@ParameterizedTest
 	@EnumSource(IEngine.CATALOG_TYPE.class)
-	void testEngineTypes(IEngine.CATALOG_TYPE type) {
+	void everyEngineTypeHasSettingsAndTheProjectTypeIsRefused(IEngine.CATALOG_TYPE type) {
 		for (Operation operation : Operation.values()) {
 			if (type == IEngine.CATALOG_TYPE.PROJECT) {
 				IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
@@ -200,7 +192,7 @@ public class CatalogAdminSettingsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testEachEngineTypeReadsItsOwnSettings() {
+	void eachEngineTypeReadsItsOwnSettings() {
 		CatalogAdminSettings.load(Map.of("ADMIN_ONLY_GUARDRAIL_SET_PUBLIC", "true")::get);
 
 		assertTrue(CatalogAdminSettings.adminOnly(IEngine.CATALOG_TYPE.GUARDRAIL, Operation.SET_PUBLIC));
@@ -209,7 +201,7 @@ public class CatalogAdminSettingsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAdminOnlyForEngineReadsTheEnginesType() {
+	void anEngineUsesTheSettingsOfItsType() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("testEngine", "testName", user);
 		UnitTestSecurityAuthUtils.createEngine("testModel", "testModelName", IEngine.CATALOG_TYPE.MODEL, user);
@@ -225,7 +217,7 @@ public class CatalogAdminSettingsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAdminOnlyForProjectReadsTheProjectsType() {
+	void aProjectUsesTheSettingsOfItsType() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProjectOfType("codeProject", "Code Project", "CODE", user);
 		UnitTestSecurityAuthUtils.createProjectOfType("skillProject", "Skill Project", "SKILL", user);

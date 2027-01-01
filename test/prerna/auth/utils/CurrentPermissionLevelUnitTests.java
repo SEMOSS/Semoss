@@ -38,6 +38,10 @@ import prerna.auth.AccessPermissionEnum;
 import prerna.auth.access.UserAccess;
 import prerna.auth.utils.CurrentPermissionLevel.LevelAndTeam;
 
+/**
+ * Where the level a person has now comes from: their own access, a team, or the
+ * resource being public.
+ */
 class CurrentPermissionLevelUnitTests {
 
 	@Test

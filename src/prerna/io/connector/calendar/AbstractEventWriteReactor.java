@@ -31,6 +31,7 @@ import java.time.ZoneId;
 import java.util.List;
 
 import prerna.io.connector.ConnectorTimes;
+import prerna.reactor.ReactorDefinition;
 
 /**
  * What the reactors that write an event have in common.
@@ -46,8 +47,10 @@ import prerna.io.connector.ConnectorTimes;
  * <p>
  * Two keys every calendar takes accept different values in each: {@code showAs}
  * and {@code categories}. Each provider reactor checks them in
- * {@link #checkProviderValues(EventRequest)} and says what it accepts in
- * {@link #describeProviderValues(String)}, and neither can be left out.
+ * {@link #checkProviderValues(EventRequest)}, says what it accepts in
+ * {@link #describeProviderValues(String)}, and publishes it in
+ * {@link #defineProviderValues(ReactorDefinition.Key)}, and none of the three
+ * can be left out.
  * </p>
  */
 public abstract class AbstractEventWriteReactor extends AbstractCalendarReactor {
@@ -71,6 +74,15 @@ public abstract class AbstractEventWriteReactor extends AbstractCalendarReactor 
 	 * @return what this calendar accepts for it, for the key's description
 	 */
 	protected abstract String describeProviderValues(String key);
+
+	/**
+	 * Say in the schema which values this calendar accepts, for the keys
+	 * {@link #checkProviderValues(EventRequest)} checks.
+	 *
+	 * @param key the key to add the accepted values to, left as it is when this
+	 *            calendar takes any value for it
+	 */
+	protected abstract void defineProviderValues(ReactorDefinition.Key key);
 
 	/**
 	 * Read the event the caller wrote.
@@ -202,6 +214,16 @@ public abstract class AbstractEventWriteReactor extends AbstractCalendarReactor 
 			return "Optional last date the event repeats on, as an ISO 8601 date. It repeats with no end when omitted.";
 		default:
 			return super.describeKey(key);
+		}
+	}
+
+	@Override
+	protected final void defineAcceptedValues(ReactorDefinition.Key key) {
+		if (RECURRENCE.equals(key.getName())) {
+			key.allowedValues(Recurrence.FREQUENCIES);
+		} else {
+			// what is left is either the provider's to decide or takes any value
+			defineProviderValues(key);
 		}
 	}
 }

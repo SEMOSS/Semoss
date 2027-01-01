@@ -1,7 +1,7 @@
 #  docker run -v /var/run/docker.sock:/var/run/docker.sock:ro -ti dind:test
 ARG BASE_REGISTRY=docker.io
 ARG BASE_IMAGE=ubuntu
-ARG BASE_TAG=22.04
+ARG BASE_TAG=26.04
 
 FROM ${BASE_REGISTRY}/${BASE_IMAGE}:${BASE_TAG}
 

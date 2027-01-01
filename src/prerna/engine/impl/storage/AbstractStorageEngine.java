@@ -64,6 +64,11 @@ import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.util.Utility;
 
+/**
+ * Shared behavior of the storage engines: running file transfers side by side,
+ * deciding which files have to be uploaded or downloaded, and turning the paths
+ * and metadata a caller gives into the form that storage takes.
+ */
 public abstract class AbstractStorageEngine extends AbstractEngine implements IStorageEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(AbstractStorageEngine.class);
@@ -109,10 +114,12 @@ public abstract class AbstractStorageEngine extends AbstractEngine implements IS
 	}
 
 	/**
-	 * Init the general storage values
+	 * Reads how many files the engine transfers at once, from
+	 * {@link #TRANSFER_LIMIT_KEY}. A value that is not a whole number above zero is
+	 * logged, and the default is used.
 	 *
-	 * @param builder
-	 * @throws Exception
+	 * @param smssProp the engine's properties
+	 * @throws Exception if the engine's common settings cannot be read
 	 */
 	@Override
 	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
@@ -311,20 +318,6 @@ public abstract class AbstractStorageEngine extends AbstractEngine implements IS
 	}
 
 	/**
-	 * Whether a stored object still has to be downloaded over the local copy.
-	 *
-	 * A local file that is at least as new as the stored object is left where it
-	 * is. That skips the copy that is already identical, which is what rclone copy
-	 * does by default, and it also leaves alone a local file holding work that
-	 * storage has not seen yet. A room folder pulled part way through a turn is why
-	 * the second half matters - overwriting there drops the live session state.
-	 *
-	 * @param localFile                the file the download would write
-	 * @param storedLastModifiedMillis when the stored object last changed, or null
-	 *                                 when storage did not report it
-	 * @return true when the download should go ahead
-	 */
-	/**
 	 * Removes every empty directory under a local path, the deepest ones first.
 	 *
 	 * This is a local file system operation and touches nothing in storage. These
@@ -362,11 +355,27 @@ public abstract class AbstractStorageEngine extends AbstractEngine implements IS
 	}
 
 	/**
-	 * Stamps a freshly downloaded file with the stored object's last modified time,
-	 * the way rclone did. Without it the file carries the time it was pulled, so
-	 * anything reading the local timestamp (such as the documents listed for a
-	 * vector database) reports the pull time instead of when the file was actually
-	 * written. It also keeps needsDownload comparing like with like.
+	 * Lists the files to upload from a local folder and everything below it. A
+	 * symbolic link that leads out of the folder is left out, so a file from
+	 * elsewhere on the server is never uploaded.
+	 *
+	 * @param localPath the folder, or one file, which is then the only one listed
+	 * @return the files
+	 * @throws IOException if the folder cannot be read
+	 */
+	protected static List<Path> listFilesToUpload(Path localPath) throws IOException {
+		try (Stream<Path> stream = Files.walk(localPath)) {
+			return stream.filter(Files::isRegularFile).filter(file -> !Utility.isLinkOutOfFolder(localPath, file))
+					.toList();
+		}
+	}
+
+	/**
+	 * Stamps a freshly downloaded file with the stored object's last modified time.
+	 * Without it the file carries the time it was pulled, so anything reading the
+	 * local timestamp (such as the documents listed for a vector database) reports
+	 * the pull time instead of when the file was actually written. It also keeps
+	 * needsDownload comparing like with like.
 	 *
 	 * A failure here is logged and not rethrown, since the download itself worked.
 	 *
@@ -385,6 +394,20 @@ public abstract class AbstractStorageEngine extends AbstractEngine implements IS
 		}
 	}
 
+	/**
+	 * Whether a stored object still has to be downloaded over the local copy.
+	 *
+	 * A local file that is at least as new as the stored object is left where it
+	 * is. That skips the copy that is already identical, and it also leaves alone a
+	 * local file holding work that storage has not seen yet. A room folder pulled
+	 * part way through a turn is why the second half matters - overwriting there
+	 * drops the live session state.
+	 *
+	 * @param localFile                the file the download would write
+	 * @param storedLastModifiedMillis when the stored object last changed, or null
+	 *                                 when storage did not report it
+	 * @return true when the download should go ahead
+	 */
 	protected boolean needsDownload(Path localFile, Long storedLastModifiedMillis) {
 		if (!Files.exists(localFile)) {
 			return true;
@@ -426,31 +449,29 @@ public abstract class AbstractStorageEngine extends AbstractEngine implements IS
 	}
 
 	/**
-	 * Converts comma-separated local file/folder paths to List<Path>
-	 * 
-	 * @param commaSeparatedPaths
-	 * @return
-	 * @throws Exception
+	 * The local file or folder a call names. The text is one path, so a comma is
+	 * part of a name: whoever checked the path checked it as one.
+	 *
+	 * @param localPath the path of the local file or folder
+	 * @return the path
+	 * @throws IllegalArgumentException if the path is missing, since a blank path
+	 *                                  is the folder the server runs in
 	 */
-	protected List<Path> parseLocalPaths(String commaSeparatedPaths) throws Exception {
-		List<Path> result = new ArrayList<>();
-		String[] parts = commaSeparatedPaths.split(",");
-
-		for (String part : parts) {
-			String trimmed = part.trim();
-			if (!trimmed.isEmpty()) {
-				result.add(Paths.get(trimmed));
-			}
+	protected Path getLocalPath(String localPath) {
+		if (localPath == null || localPath.isBlank()) {
+			throw new IllegalArgumentException("Must provide the local file or folder");
 		}
-
-		return result;
+		return Paths.get(localPath);
 	}
 
 	/**
-	 * Converts comma-separated cloud storage object paths to normalized String list
-	 * 
-	 * @param commaSeparatedPaths
-	 * @return
+	 * Splits comma separated storage paths into a list of normalized ones, each
+	 * without whitespace around it and without a leading slash. Blank entries are
+	 * left out.
+	 *
+	 * @param commaSeparatedPaths one or more storage paths
+	 * @return the paths, in the order they were given
+	 * @throws IllegalArgumentException if a path climbs above its root
 	 */
 	protected List<String> parseStorageObjectPaths(String commaSeparatedPaths) {
 		List<String> result = new ArrayList<>();
@@ -571,22 +592,18 @@ public abstract class AbstractStorageEngine extends AbstractEngine implements IS
 	}
 
 	/**
-	 * Copies a legacy smss property forward onto the key this engine actually
-	 * reads.
+	 * Fills in the property an engine reads from another property name for the same
+	 * setting, so an smss file written with either name opens.
 	 *
-	 * The engines behind a given storage type have changed implementation, and the
-	 * old implementation read different property names. Rather than requiring every
-	 * deployed smss file to be hand edited, each engine declares its old key names
-	 * here and the value is carried over on open.
-	 *
-	 * The current key always wins. A legacy key is only consulted when the current
-	 * one is missing or blank, and the first legacy key that has a value is the one
-	 * used, so callers should pass them most specific first.
+	 * The key the engine reads always wins. The other names are only looked at when
+	 * it is missing or blank, and the first one that has a value is used, so
+	 * callers pass the most specific name first. A value that is carried over is
+	 * logged with both names.
 	 *
 	 * @param smssProp   the properties being opened, updated in place
 	 * @param currentKey the key this engine reads
-	 * @param legacyKeys older key names to fall back on, in priority order
-	 * @return true when a legacy value was carried over
+	 * @param legacyKeys the other names of the setting, in priority order
+	 * @return true when a value was carried over
 	 */
 	protected boolean migrateLegacyProperty(Properties smssProp, String currentKey, String... legacyKeys) {
 		String current = smssProp.getProperty(currentKey);
@@ -618,9 +635,7 @@ public abstract class AbstractStorageEngine extends AbstractEngine implements IS
 	 * or a Map survives as something parseable rather than as the output of
 	 * toString, which turns ["a","b"] into the unparseable "[a, b]".
 	 *
-	 * Null values are dropped rather than throwing. Collectors.toMap, which the
-	 * engines used to use here, rejects null values, and calling toString on one
-	 * NPEs before it even gets that far.
+	 * Entries with a null value are left out.
 	 *
 	 * @param metadata caller supplied metadata, may be null
 	 * @return never null, empty when there is nothing to apply

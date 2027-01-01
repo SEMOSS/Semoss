@@ -48,7 +48,6 @@ import prerna.engine.api.IEngine;
 import prerna.engine.impl.SmssUtilities;
 import prerna.om.InsightFile;
 import prerna.project.api.IProject;
-import prerna.project.impl.ProjectExternalAgent;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
@@ -125,7 +124,7 @@ public class AdminExportProjectReactor extends AbstractReactor {
 		String thisProjectDir = baseProjectDir + "/" + projectNameAndId;
 
 		String outputDir = this.insight.getInsightFolder();
-		String zipFilePath = outputDir + "/" + projectNameAndId + "_project.zip";
+		String zipFilePath = getExportFile(projectNameAndId + "_project.zip").getPath();
 
 		try {
 			logger.info("Can export this project w/o closing... ");
@@ -155,7 +154,7 @@ public class AdminExportProjectReactor extends AbstractReactor {
 					classLogger.error("Failed to generate the insights database for project {} during export",
 							projectId, e);
 					throw new IllegalArgumentException(
-							"Error occurred attempting to generate the insights database for this project");
+							"Error occurred attempting to generate the insights database for this project", e);
 				}
 				logger.info("Done creating insight database ...");
 				ignoreFiles.add(projectNameAndId + "/" + FilenameUtils.getName(insightsFile.getAbsolutePath()));
@@ -175,27 +174,30 @@ public class AdminExportProjectReactor extends AbstractReactor {
 				Map<String, Object> projectMeta = SecurityProjectUtils.getAggregateProjectMetadata(projectId, null,
 						false);
 				ZipUtils.zipObjectToFile(zos, projectNameAndId,
-						outputDir + "/" + projectName + IEngine.METADATA_FILE_SUFFIX, projectMeta);
+						getExportFile(projectName + IEngine.METADATA_FILE_SUFFIX).getPath(), projectMeta);
 				logger.info("Done zipping project metadata...");
 
 				logger.info("Grabbing project dependencies to write to temporary file to zip...");
 				List<Map<String, Object>> projectDependencies = SecurityCatalogDependencyUtils
 						.getDependencyDetails(projectId, false);
 				ZipUtils.zipObjectToFile(zos, projectNameAndId,
-						outputDir + "/" + projectName + IEngine.DEPENDENCIES_FILE_SUFFIX, projectDependencies);
+						getExportFile(projectName + IEngine.DEPENDENCIES_FILE_SUFFIX).getPath(), projectDependencies);
 				logger.info("Done zipping project dependencies...");
 
 				AgentProjectArchiveUtils.exportAgent(zos, project, projectNameAndId);
 
 				logger.info("Zipping project smss...");
 				File smss = new File(baseProjectDir + "/" + projectNameAndId + ".smss");
-				ProjectExternalAgent.addSmssToZip(smss, zos);
+				ZipUtils.addToZipFile(smss, zos);
 				logger.info("Done zipping project smss files...");
 				logger.info("Zipping Complete");
 			}
+		} catch (SemossPixelException | IllegalArgumentException e) {
+			// these messages are written for the user
+			throw e;
 		} catch (Exception e) {
 			classLogger.error("Failed to export project {} to archive {}", projectId, zipFilePath, e);
-			throw new SemossPixelException("Error occurred generating zip file. Detailed message = " + e.getMessage());
+			throw new SemossPixelException("Error occurred generating zip file for project " + projectId, e);
 		}
 
 		IProject.PROJECT_TYPE projectType = project.getProjectType();

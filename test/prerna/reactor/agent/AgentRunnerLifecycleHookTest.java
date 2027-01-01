@@ -62,6 +62,7 @@ import prerna.engine.impl.model.RoomUtils;
 import prerna.om.Insight;
 import prerna.reactor.agent.config.AgentConfig;
 import prerna.reactor.agent.config.AgentConfigLoader;
+import prerna.reactor.agent.run.AgentRunService;
 import prerna.reactor.agent.skill.SkillStager;
 import prerna.util.Utility;
 
@@ -93,6 +94,7 @@ class AgentRunnerLifecycleHookTest {
 	private AgentHarnessResult harnessResult;
 	private MockedStatic<SecurityEngineUtils> engineSecurity;
 	private MockedStatic<SecurityModelMetadataUtils> modelMetadata;
+	private MockedStatic<AgentRunService> runs;
 
 	@BeforeEach
 	void setUp() {
@@ -119,10 +121,15 @@ class AgentRunnerLifecycleHookTest {
 		engineSecurity.when(() -> SecurityEngineUtils.userCanViewEngine(user, MODEL_ID)).thenReturn(true);
 		engineSecurity.when(() -> SecurityEngineUtils.getEngineType(MODEL_ID)).thenReturn(IEngine.CATALOG_TYPE.MODEL);
 		modelMetadata = Mockito.mockStatic(SecurityModelMetadataUtils.class);
+		// No subagent works in the room's folder
+		AgentRunService service = mock(AgentRunService.class);
+		runs = Mockito.mockStatic(AgentRunService.class);
+		runs.when(AgentRunService::get).thenReturn(service);
 	}
 
 	@AfterEach
 	void tearDown() {
+		runs.close();
 		modelMetadata.close();
 		engineSecurity.close();
 	}
@@ -371,6 +378,30 @@ class AgentRunnerLifecycleHookTest {
 
 			assertSame(harnessResult, hook.afterRunResult, "afterRun hook should receive harness result");
 			assertSame(harnessResult, hook.beforeDeInitResult, "beforeAgentDeInit hook should receive harness result");
+		}
+	}
+
+	// ---------- skill files ----------
+
+	@Test
+	void aRunThatStartsRemovesDetachedSkillsAndOneThatResumesDoesNot() throws Exception {
+		String folder = room.getRoomFolderPath();
+		for (boolean resumed : new boolean[] { false, true }) {
+			try (MockedStatic<RoomUtils> roomUtils = Mockito.mockStatic(RoomUtils.class);
+					MockedStatic<Utility> utility = Mockito.mockStatic(Utility.class);
+					MockedStatic<AgentConfigLoader> loader = Mockito.mockStatic(AgentConfigLoader.class);
+					MockedStatic<AgentHarnessRegistry> registry = Mockito.mockStatic(AgentHarnessRegistry.class);
+					MockedStatic<SkillStager> skill = Mockito.mockStatic(SkillStager.class)) {
+
+				stubStatics(roomUtils, utility, loader, registry, skill, List.of());
+
+				AgentRunner.run(ROOM_ID, "hello", null, "test_harness", 10, 0, new HashMap<>(), new HashMap<>(), null,
+						null, null, insight, resumed);
+
+				skill.verify(() -> SkillStager.unstageDetachedFromRoom(folder, List.of()),
+						Mockito.times(resumed ? 0 : 1));
+				skill.verify(() -> SkillStager.stage(folder, List.of(), insight.getUser()));
+			}
 		}
 	}
 

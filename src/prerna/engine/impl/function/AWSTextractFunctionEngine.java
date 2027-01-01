@@ -30,13 +30,13 @@ package prerna.engine.impl.function;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
-import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -53,6 +53,7 @@ import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.SdkBytes;
@@ -72,6 +73,13 @@ import software.amazon.awssdk.services.textract.model.S3Object;
 import software.amazon.awssdk.services.textract.model.StartDocumentTextDetectionRequest;
 import software.amazon.awssdk.services.textract.model.StartDocumentTextDetectionResponse;
 
+/**
+ * Reads the text of a PDF in the insight folder with AWS Textract. The PDF is
+ * sent in the request, which is limited to {@code PAGE_LENGTH} pages, or, when
+ * the call asks for it, copied to the S3 bucket of a storage engine for
+ * Textract to read from there. Using the storage takes edit access to its
+ * engine.
+ */
 public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(AWSTextractFunctionEngine.class);
@@ -86,6 +94,8 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 	protected static final String PAGE_LENGTH = "PAGE_LENGTH";
 	protected static final String OBJECT_PATH = "OBJECT_PATH";
 	protected static final String STORAGE_TYPE = "STORAGE_TYPE";
+	/** How long to wait for Textract to finish a job */
+	private static final Duration MAX_JOB_WAIT = Duration.ofHours(1);
 
 	protected String accessKey;
 	protected String secretKey;
@@ -110,7 +120,10 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 		this.region = smssProp.getProperty(REGION);
 		this.storageEngineId = smssProp.getProperty(BUCKETENGINEID);
 		this.objectPath = smssProp.getProperty(OBJECT_PATH);
-		this.pageLength = Integer.parseInt(smssProp.getProperty(PAGE_LENGTH));
+		Integer definedPageLength = ValueUtils.parseWholeNumber(smssProp.getProperty(PAGE_LENGTH));
+		if (definedPageLength != null) {
+			this.pageLength = definedPageLength;
+		}
 
 		if (this.accessKey == null || this.accessKey.isEmpty()) {
 			throw new RuntimeException("Must pass in an access key");
@@ -132,11 +145,6 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 		}
 
 		try {
-			AwsBasicCredentials awsCreds = AwsBasicCredentials.create(accessKey, secretKey);
-
-			this.textractClient = TextractClient.builder().region(Region.of(this.region))
-					.credentialsProvider(StaticCredentialsProvider.create(awsCreds)).build();
-
 			IStorageEngine storageEngine = Utility.getStorage(this.storageEngineId);
 			if (storageEngine.getStorageType() == StorageTypeEnum.S3
 					|| storageEngine.getStorageType() == StorageTypeEnum.AMAZON_S3
@@ -146,6 +154,9 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 				throw new IllegalArgumentException("Storage engine is not an Amazon S3 implementation.");
 			}
 
+			AwsBasicCredentials awsCreds = AwsBasicCredentials.create(accessKey, secretKey);
+			this.textractClient = TextractClient.builder().region(Region.of(this.region))
+					.credentialsProvider(StaticCredentialsProvider.create(awsCreds)).build();
 		} catch (Exception e) {
 			classLogger.error("Failed to connect function engine {} to Textract", this.engineId, e);
 			throw e;
@@ -161,24 +172,18 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 		String documentKeyName = null;
 		String folderPath = null;
 
-		if (this.requiredParameters != null && !this.requiredParameters.isEmpty()) {
-			Set<String> missingPs = new HashSet<>();
-			for (String requiredP : this.requiredParameters) {
-				if (!parameterValues.containsKey(requiredP)) {
-					missingPs.add(requiredP);
-				}
-			}
-			if (!missingPs.isEmpty()) {
-				throw new IllegalArgumentException("Must define required keys = " + missingPs);
-			}
-		}
+		validateRequiredParameters(parameterValues);
 		try {
 			for (String k : parameterValues.keySet()) {
-				if (k.equalsIgnoreCase("FILE_PATH")) {
+				if (k.equalsIgnoreCase("FILE_PATH") && parameterValues.get(k) != null) {
 					filePath = new File(parameterValues.get(k).toString());
 				} else if (k.equalsIgnoreCase(Constants.CUSTOM_DOCUMENT_PROCESSOR_USE_STORAGE)) {
 					saveFileToStorage = Boolean.parseBoolean(parameterValues.get(k).toString());
 				}
+			}
+
+			if (filePath == null) {
+				throw new IllegalArgumentException("Must provide the file to read using \"FILE_PATH\"");
 			}
 
 			documentKeyName = filePath.getName();
@@ -190,26 +195,39 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 				Insight insight = (Insight) parameterValues.get(Constants.INSIGHT);
 				String insightId = insight.getInsightId();
 				Insight in = InsightStore.getInstance().get(insightId);
-				File instanceDir = new File(Utility.normalizePath(in.getInsightFolder()));
-
-				fileDir = instanceDir + DIR_SEPARATOR + documentKeyName;
-				File pdfFilePath = new File(fileDir);
+				// the path is relative to the insight folder, with or without a leading slash,
+				// and a link to another file of the server is refused
+				String relativePath = filePath.getPath().replace('\\', '/').replaceFirst("^/+", "");
+				File pdfFilePath = Utility.resolveContainedFile(in.getInsightFolder(), relativePath).toFile();
+				fileDir = pdfFilePath.getPath();
 				if (saveFileToStorage) {
 					if (!SecurityEngineUtils.userCanEditEngine(insight.getUser(), this.storageEngineId)) {
 						throw new IllegalArgumentException("Storage " + this.storageEngineId
 								+ " does not exist or user does not have access to this engine");
 					}
+					// Textract reads a long document from the storage, so it is put there for as
+					// long as that takes
 					Map<String, Object> metadata = new HashMap<>();
 					metadata.put("utility", documentKeyName + "- Textract_functionality");
 					storageeng.copyToStorage(fileDir,
 							this.bucketName + DIR_SEPARATOR + this.objectPath + documentKeyName, metadata);
 					extractedTextFromDoc = getAsyncTextExtraction(folderPath, this.bucketName);
-					storageeng.deleteFromStorage(this.bucketName + DIR_SEPARATOR + this.objectPath + documentKeyName);
+					String storedPath = this.bucketName + DIR_SEPARATOR + this.objectPath + documentKeyName;
+					try {
+						storageeng.deleteFromStorage(storedPath);
+					} catch (Exception e) {
+						// the text is already extracted, so it is still returned
+						classLogger.warn("Failed to delete {} from the storage", Utility.cleanLogString(storedPath), e);
+					}
 				} else {
+					// without a storage the document is sent in the request, which only works for a
+					// few pages
 					if (hasMoreThanPageLimits(pdfFilePath, this.pageLength)) {
 						throw new IllegalArgumentException(
-								"Unable to process the file because the total number of pages exceeds 5. "
-										+ "The file is expected to be saved in storage before processing. " + filePath);
+								"Unable to process the file because the total number of pages exceeds "
+										+ this.pageLength
+										+ ". The file is expected to be saved in storage before processing. "
+										+ filePath);
 					} else {
 						extractedTextFromDoc = getSyncTextExtraction(pdfFilePath);
 					}
@@ -219,18 +237,27 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 						"Please provide valid input files using \"FILE_PATH\". File types supported include: pdf");
 			}
 
+		} catch (IllegalArgumentException e) {
+			// its message is already written for the caller
+			throw e;
+		} catch (NoSuchFileException e) {
+			throw new IllegalArgumentException("No file exists in the insight folder at: " + filePath, e);
 		} catch (Exception e) {
-			classLogger.error("Failed to extract the text of {} with Textract", documentKeyName, e);
-			throw new IllegalArgumentException(e);
+			classLogger.error("Failed to extract the text of {} with Textract", Utility.cleanLogString(documentKeyName),
+					e);
+			throw new IllegalArgumentException("Failed to extract the text of " + filePath + " with Textract", e);
 		}
 		return extractedTextFromDoc;
 	}
 
 	/**
+	 * Sends a document to Textract in the request and collects the lines of text it
+	 * finds.
 	 * 
-	 * @param fileToProcess
-	 * @return
-	 * @throws Exception
+	 * @param fileToProcess the document
+	 * @return the text of each page that has any, with a line break after every
+	 *         line
+	 * @throws Exception when the file cannot be read or Textract refuses it
 	 */
 	protected List<String> getSyncTextExtraction(File fileToProcess) throws Exception {
 		List<String> extractedTextFromDoc = new ArrayList<String>();
@@ -244,7 +271,8 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 
 			AnalyzeDocumentResponse result = this.textractClient.analyzeDocument(request);
 
-			// Extract text page-wise
+			// A page block comes before the lines of its page, so each one ends the text of
+			// the page before it
 			List<String> pageTexts = new ArrayList<>();
 			StringBuilder currentPage = new StringBuilder();
 
@@ -265,20 +293,27 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 
 			extractedTextFromDoc.addAll(pageTexts);
 		} catch (Exception e) {
-			classLogger.error("Failed to extract the text of {}", fileToProcess.getName(), e);
+			classLogger.error("Failed to extract the text of {}", Utility.cleanLogString(fileToProcess.getName()), e);
 			throw (e);
 		}
 		return extractedTextFromDoc;
 	}
 
 	/**
+	 * Starts a Textract job for a document in an S3 bucket and waits for it, asking
+	 * for the result once a second. Blocks for as long as the job runs, up to an
+	 * hour. A job that could read only some of the pages gives the text of those.
 	 * 
-	 * @param documentPath
-	 * @param bucketName
-	 * @return
+	 * @param documentPath the key of the document in the bucket
+	 * @param bucketName   the bucket
+	 * @return the text of each page, with a line break after every line
+	 * @throws IllegalArgumentException when the job cannot be started or read, with
+	 *                                  the cause, or when it fails or takes longer
+	 *                                  than an hour
 	 */
 	protected List<String> getAsyncTextExtraction(String documentPath, String bucketName) {
 		List<String> extractedTextFromDoc = new ArrayList<>();
+		String documentName = new File(documentPath).getName();
 		try {
 			// Create the StartDocumentTextDetection request
 			StartDocumentTextDetectionRequest request = StartDocumentTextDetectionRequest.builder()
@@ -295,16 +330,17 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 
 			GetDocumentTextDetectionResponse getResult;
 			String nextToken = null;
+			long waitStart = System.nanoTime();
 
 			do {
 				// Update request with next token if available
 				getRequest = getRequest.toBuilder().nextToken(nextToken).build();
 
-				do {
-					getResult = this.textractClient.getDocumentTextDetection(getRequest);
-					if (JobStatus.FAILED.equals(getResult.jobStatus())) {
-						extractedTextFromDoc.add("Must provide the valid path");
-						return extractedTextFromDoc; // Early return on failure
+				getResult = this.textractClient.getDocumentTextDetection(getRequest);
+				while (JobStatus.IN_PROGRESS.equals(getResult.jobStatus())) {
+					if (System.nanoTime() - waitStart > MAX_JOB_WAIT.toNanos()) {
+						throw new IllegalArgumentException("Textract did not finish reading " + documentName
+								+ " within " + MAX_JOB_WAIT.toMinutes() + " minutes");
 					}
 
 					// Add a small delay to avoid excessive polling
@@ -314,12 +350,17 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 						Thread.currentThread().interrupt();
 						throw new RuntimeException("Thread interrupted getting document status", ie);
 					}
-
-				} while (!JobStatus.SUCCEEDED.equals(getResult.jobStatus()));
+					getResult = this.textractClient.getDocumentTextDetection(getRequest);
+				}
+				if (JobStatus.FAILED.equals(getResult.jobStatus())) {
+					throw new IllegalArgumentException("Textract failed to read " + documentName
+							+ (getResult.statusMessage() == null ? "" : ": " + getResult.statusMessage()));
+				}
 
 				nextToken = getResult.nextToken();
 
-				// Process blocks for this batch
+				// The lines name the page they are on, so they
+				// are matched to the page blocks of this batch
 				for (Block block : getResult.blocks()) {
 					if (BlockType.PAGE.equals(block.blockType())) {
 						Integer pageNumber = block.page();
@@ -336,18 +377,23 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 			} while (nextToken != null && !nextToken.isEmpty());
 
 		} catch (Exception e) {
-			classLogger.error("Failed to extract the text of {} in bucket {}", documentPath, bucketName, e);
-			throw new IllegalArgumentException(e);
+			classLogger.error("Failed to extract the text of {} in bucket {}", Utility.cleanLogString(documentPath),
+					bucketName, e);
+			if (e instanceof IllegalArgumentException alreadyExplained) {
+				throw alreadyExplained;
+			}
+			throw new IllegalArgumentException("Failed to extract the text of " + documentName + " with Textract", e);
 		}
 		return extractedTextFromDoc;
 	}
 
 	/**
+	 * Checks whether a PDF has more pages than can be sent in one request.
 	 * 
-	 * @param pdfPath
-	 * @param page_length
-	 * @return
-	 * @throws IOException
+	 * @param pdfPath     the PDF
+	 * @param page_length the most pages to allow
+	 * @return whether the PDF has more pages than that
+	 * @throws IOException when the PDF cannot be read or is encrypted
 	 */
 	protected boolean hasMoreThanPageLimits(File pdfPath, int page_length) throws IOException {
 		try (PDDocument doc = Loader.loadPDF(pdfPath)) {

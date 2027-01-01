@@ -212,31 +212,6 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Check if a user (user name or email) exist in the security database
-	 * 
-	 * @param username
-	 * @param email
-	 * @return true if user is found otherwise false.
-	 */
-	public static boolean checkUserExist(String username, String email) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__USERNAME", "==", username));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__EMAIL", "==", email));
-
-		boolean exists = false;
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			exists = wrapper.hasNext();
-		} catch (Exception e) {
-			classLogger.error("Unable to verify whether the user exists.", e);
-		}
-
-		return exists;
-	}
-
-	/**
 	 * Find which of the given people already have an account for a login type, so
 	 * adding them with that login type adds no account. An account counts when it
 	 * has their id and that login type, or when it awaits its first sign in under
@@ -298,27 +273,6 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		}
 
 		return found;
-	}
-
-	/**
-	 * 
-	 * @param email
-	 * @return
-	 */
-	public static boolean checkUserEmailExist(String email) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__EMAIL", "==", email));
-
-		boolean exists = false;
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			exists = wrapper.hasNext();
-		} catch (Exception e) {
-			classLogger.error("Unable to verify whether the user email exists.", e);
-		}
-
-		return exists;
 	}
 
 	/**

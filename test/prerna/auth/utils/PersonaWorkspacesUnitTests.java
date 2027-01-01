@@ -63,10 +63,14 @@ import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.SystemEngineRegistryTestExtension;
 
-/** Exercise the catalog and activation checks against separate, disposable security and inference databases. */
-class PersonaWorkspacesUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+/**
+ * Exercise the catalog and activation checks against separate, disposable
+ * security and inference databases.
+ */
+class PersonaWorkspacesUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
-	private static final Map<String, Object> PERSONAS = Map.of(SecurityProjectUtils.DIGITAL_TWIN_METAKEY, List.of("true"));
+	private static final Map<String, Object> PERSONAS = Map.of(SecurityProjectUtils.DIGITAL_TWIN_METAKEY,
+			List.of("true"));
 	private static IRDBMSEngine inference;
 	private User owner;
 	private User other;
@@ -75,11 +79,12 @@ class PersonaWorkspacesUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	static void loadWorkspaces() throws Exception {
 		String name = Constants.MODEL_INFERENCE_LOGS_DB;
 		Files.createDirectories(dbDir.resolve(name));
-		var smss = UnitTestSecurityAuthUtils.createSmssFileFromProps(UnitTestSecurityAuthUtils.getDefaultDBProperties(name),
-				dbDir, name + ".smss");
+		var smss = UnitTestSecurityAuthUtils
+				.createSmssFileFromProps(UnitTestSecurityAuthUtils.getDefaultDBProperties(name), dbDir, name + ".smss");
 		inference = SystemEngineRegistryTestExtension.loadForTesting(smss.toString());
 		QueryExecutionUtility.executeUpdate(inference, "CREATE TABLE WORKSPACE (WORKSPACE_ID VARCHAR PRIMARY KEY, "
-				+ "IS_ACTIVE BOOLEAN, DATE_UPDATED TIMESTAMP, SYSTEM_PROMPT VARCHAR)", ps -> {});
+				+ "IS_ACTIVE BOOLEAN, DATE_UPDATED TIMESTAMP, SYSTEM_PROMPT VARCHAR)", ps -> {
+				});
 	}
 
 	@BeforeEach
@@ -91,8 +96,8 @@ class PersonaWorkspacesUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	@AfterEach
 	void cleanup() throws Exception {
 		InternalUtility.getCoreProp().remove(Constants.COLLAB_PERSONA_MAX_ACTIVE);
-		UnitTestSecurityAuthUtils.clearSecurityDB(SystemEngineRegistry.getSecurityDb(), List.of());
-		QueryExecutionUtility.executeUpdate(inference, "DELETE FROM WORKSPACE", ps -> {});
+		QueryExecutionUtility.executeUpdate(inference, "DELETE FROM WORKSPACE", ps -> {
+		});
 	}
 
 	@Test
@@ -108,7 +113,8 @@ class PersonaWorkspacesUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		personas("five");
 		assertEquals(5, mine().size());
 
-		// A creation that passed its initial check before the fifth slot was taken must also fail.
+		// A creation that passed its initial check before
+		// the fifth slot was taken must also fail.
 		atLimit(() -> PersonaWorkspaces.requireCapacity(owner));
 		workspace(owner, "six");
 		atLimit(() -> SecurityProjectUtils.markDigitalTwin(owner, "six"));
@@ -183,9 +189,9 @@ class PersonaWorkspacesUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		assertEquals(Map.of("alpha", false, "beta", true), mine());
 		assertEquals("beta", firstShared(PERSONAS));
 		assertEquals("beta", firstShared(null));
-		assertEquals("keep", QueryExecutionUtility.queryOne(inference,
-				"SELECT SYSTEM_PROMPT FROM WORKSPACE WHERE WORKSPACE_ID = ?", ps -> ps.setString(1, "alpha"),
-				rs -> rs.getString(1)));
+		assertEquals("keep",
+				QueryExecutionUtility.queryOne(inference, "SELECT SYSTEM_PROMPT FROM WORKSPACE WHERE WORKSPACE_ID = ?",
+						ps -> ps.setString(1, "alpha"), rs -> rs.getString(1)));
 		PersonaWorkspaces.setActive(owner, "alpha", true);
 		assertEquals("alpha", firstShared(PERSONAS));
 	}
@@ -289,7 +295,8 @@ class PersonaWorkspacesUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 				ps -> ps.setString(1, id));
 	}
 
-	// The owner's gallery requests the active flag even when it omits all project metadata.
+	// The owner's gallery requests the active flag
+	// even when it omits all project metadata.
 	@SuppressWarnings("unchecked")
 	private Map<String, Boolean> mine() {
 		Insight insight = mock(Insight.class);
@@ -309,7 +316,8 @@ class PersonaWorkspacesUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	}
 
 	private String firstShared(Map<String, Object> filter) {
-		return (String) SecurityProjectUtils.getUserProjectList(other, List.of("WORKSPACE"), null, false, filter, null,
-				null, "1", "0").getFirst().get("project_id");
+		return (String) SecurityProjectUtils
+				.getUserProjectList(other, List.of("WORKSPACE"), null, false, filter, null, null, "1", "0").getFirst()
+				.get("project_id");
 	}
 }

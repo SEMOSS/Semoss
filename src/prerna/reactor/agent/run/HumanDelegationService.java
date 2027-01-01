@@ -68,7 +68,6 @@ import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomMessageStore;
 import prerna.engine.impl.model.RoomUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
-import prerna.io.connector.ConnectorGuards;
 import prerna.notifications.NotificationDbUtils;
 import prerna.notifications.NotificationService;
 import prerna.om.Insight;
@@ -139,7 +138,8 @@ public final class HumanDelegationService {
 		}
 		if (!CollaborationUtils.isCollaborationRoom(
 				ModelInferenceLogsUtils.getRoomById(parent.roomId(), ownerInsight.getUserIdAndType()))) {
-			throw new IllegalStateException(TOOL_NAME + " is only available in " + CollaborationBrand.name() + " rooms");
+			throw new IllegalStateException(
+					TOOL_NAME + " is only available in " + CollaborationBrand.name() + " rooms");
 		}
 		String question = bounded(args, "question", MAX_QUESTION_LENGTH, true);
 		String context = bounded(args, "context", MAX_CONTEXT_LENGTH, false);
@@ -480,7 +480,7 @@ public final class HumanDelegationService {
 		// the run id is a folder name below the room folder; real paths, so a link
 		// cannot lead out of the room
 		String relative = FILES_FOLDER + "/" + Utility.requireSafePathSegment(childRunId, "run id");
-		Path dir = ConnectorGuards.resolveWithin(Paths.get(Room.roomFolderPath(parentRoomId)), relative);
+		Path dir = Utility.resolveWithin(Paths.get(Room.roomFolderPath(parentRoomId)), relative);
 		if (!Files.isDirectory(dir)) {
 			return out;
 		}
@@ -521,7 +521,7 @@ public final class HumanDelegationService {
 	private static List<String> copyFiles(List<Path> sources, String roomId, String relativeTarget) {
 		// real paths, so nothing outside the room folder (or the room folder itself) is
 		// ever cleared or written
-		Path target = ConnectorGuards.resolveWithin(Paths.get(Room.roomFolderPath(roomId)), relativeTarget);
+		Path target = Utility.resolveWithin(Paths.get(Room.roomFolderPath(roomId)), relativeTarget);
 		List<String> copied = new ArrayList<>();
 		try {
 			// A retry after a failed push starts from a clean folder.
@@ -832,7 +832,8 @@ public final class HumanDelegationService {
 	public static ToolExecutionResult findPersonFromTool(Insight insight, Room room, Map<String, Object> params) {
 		try {
 			if (!CollaborationUtils.isCollaborationRoom(room) || delegationActionId(room) != null) {
-				throw new IllegalStateException(FIND_PERSON_TOOL_NAME + " is only available in " + CollaborationBrand.name() + " rooms");
+				throw new IllegalStateException(
+						FIND_PERSON_TOOL_NAME + " is only available in " + CollaborationBrand.name() + " rooms");
 			}
 			User user = requireUser(insight);
 			String query = bounded(params, "query", 200, true);

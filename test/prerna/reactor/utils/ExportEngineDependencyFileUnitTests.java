@@ -29,6 +29,7 @@ package prerna.reactor.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -126,6 +127,8 @@ class ExportEngineDependencyFileUnitTests {
 			catalog.when(() -> SecurityCatalogDependencyUtils.getDependencyDetails(ENGINE_ID)).thenReturn(dependencies);
 			utility.when(() -> Utility.getEngine(ENGINE_ID)).thenReturn(engine);
 			utility.when(() -> Utility.normalizePath(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
+			utility.when(() -> Utility.resolveWithin(any(Path.class), anyString())).thenAnswer(invocation -> invocation
+					.getArgument(0, Path.class).resolve(invocation.getArgument(1, String.class)));
 			folders.when(() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.FUNCTION, ENGINE_ID,
 					ENGINE_NAME)).thenReturn(engineFolder.toString());
 

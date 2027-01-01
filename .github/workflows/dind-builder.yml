@@ -1,0 +1,137 @@
+name: Docker in Docker Builder
+# Publishes the image that has the Docker command line in it as `latest` and under
+# the date it was built. Each tag holds amd64 and arm64, and Docker picks the one
+# that matches the machine it runs on.
+on:
+  workflow_dispatch:
+  # Weekly rebuild picks up Ubuntu and Docker security fixes with no code change.
+  schedule:
+    - cron: "0 0 * * 0"  # Sundays 0:00 UTC
+  push:
+    branches: ["dev", "main"]
+    paths:
+      - "docker/Dockerfile.dind"
+      - ".github/workflows/dind-builder.yml"
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: quay.io/semoss/dind-builder
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Build each architecture on a machine of that architecture and push BY DIGEST
+  # (no tag). These are GitHub's own machines, which come with Docker, so this
+  # build does not need the image it makes.
+  # ---------------------------------------------------------------------------
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-26.04
+          - platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to Quay
+        uses: docker/login-action@v4
+        with:
+          registry: quay.io
+          username: ${{ secrets.QUAY_ROBOT_USERNAME }}
+          password: ${{ secrets.QUAY_ROBOT_PASSWORD }}
+
+      - name: Build and push by digest (${{ matrix.platform }})
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: ./docker
+          file: ./docker/Dockerfile.dind
+          platforms: ${{ matrix.platform }}
+          pull: true
+          no-cache: true
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+
+      # The tags are set only after this passes, so a broken image never gets one.
+      - name: Verify architecture and Docker
+        shell: bash
+        run: |
+          set -euo pipefail
+          image_ref="${IMAGE}@${{ steps.build.outputs.digest }}"
+          docker pull "$image_ref"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$image_ref" bash -c '
+            set -euo pipefail
+            test "$(dpkg --print-architecture)" = "${{ matrix.arch }}"
+            docker version
+            docker buildx version
+            git --version
+          '
+
+      - name: Export digest
+        shell: bash
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@v7
+        with:
+          name: digests-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # ---------------------------------------------------------------------------
+  # Stitch the per-arch digests into one manifest list, tagged with the date and
+  # `latest`. A second build on the same day replaces that day's tag.
+  # ---------------------------------------------------------------------------
+  merge:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@v8
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to Quay
+        uses: docker/login-action@v4
+        with:
+          registry: quay.io
+          username: ${{ secrets.QUAY_ROBOT_USERNAME }}
+          password: ${{ secrets.QUAY_ROBOT_PASSWORD }}
+
+      - name: Compute tags
+        id: tags
+        shell: bash
+        run: |
+          date_tag=$(date -u +'%Y-%m-%d')
+          tags=( "-t" "${IMAGE}:${date_tag}" "-t" "${IMAGE}:latest" )
+          echo "args=${tags[*]}" >> "$GITHUB_OUTPUT"
+          echo "date_tag=${date_tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Create and push manifest list
+        working-directory: /tmp/digests
+        shell: bash
+        run: |
+          docker buildx imagetools create ${{ steps.tags.outputs.args }} \
+            $(printf "${IMAGE}@sha256:%s " *)
+
+      - name: Inspect manifest list
+        run: docker buildx imagetools inspect "${IMAGE}:${{ steps.tags.outputs.date_tag }}"

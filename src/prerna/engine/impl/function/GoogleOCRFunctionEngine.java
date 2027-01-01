@@ -32,16 +32,16 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URLConnection;
+import java.nio.file.NoSuchFileException;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
-import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -77,7 +77,9 @@ import com.google.cloud.vision.v1.Feature;
 import com.google.cloud.vision.v1.ImageAnnotatorClient;
 import com.google.cloud.vision.v1.ImageAnnotatorSettings;
 import com.google.cloud.vision.v1.InputConfig;
+import com.google.cloud.vision.v1.Symbol;
 import com.google.cloud.vision.v1.TextAnnotation;
+import com.google.cloud.vision.v1.TextAnnotation.DetectedBreak;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.util.JsonFormat;
 
@@ -91,7 +93,15 @@ import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
+/**
+ * Reads the text of a PDF in the insight folder with Google OCR. The PDF is
+ * sent in the request to the Cloud Vision API, which is limited to
+ * {@code PAGE_LENGTH} pages, or, when the call asks for it, goes through the
+ * bucket of a Google Cloud storage engine, where a Document AI processor reads
+ * it and writes its result. Using the storage takes edit access to its engine.
+ */
 public class GoogleOCRFunctionEngine extends AbstractFunctionEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(GoogleOCRFunctionEngine.class);
@@ -136,7 +146,10 @@ public class GoogleOCRFunctionEngine extends AbstractFunctionEngine {
 		this.googleStorageEngineId = smssProp.getProperty(BUCKETENGINEID);
 		this.objectPath = smssProp.getProperty(OBJECT_PATH);
 		this.ServiceAccountFile = smssProp.getProperty(SMSS_KEY_SERVICE_ACCOUNT_CREDENTIALS);
-		this.pageLength = Integer.parseInt(smssProp.getProperty(PAGE_LENGTH));
+		Integer definedPageLength = ValueUtils.parseWholeNumber(smssProp.getProperty(PAGE_LENGTH));
+		if (definedPageLength != null) {
+			this.pageLength = definedPageLength;
+		}
 
 		final String SCOPE_KEY = "https://www.googleapis.com/auth/cloud-platform";
 		final String SCOPE_VALUE = "https://www.googleapis.com/auth/cloud-platform.read-only";
@@ -164,6 +177,12 @@ public class GoogleOCRFunctionEngine extends AbstractFunctionEngine {
 			throw new RuntimeException("Must pass in a object path");
 		}
 
+		IStorageEngine storageEngine = Utility.getStorage(this.googleStorageEngineId);
+		if (storageEngine.getStorageType() != StorageTypeEnum.GOOGLE_CLOUD_STORAGE) {
+			throw new IllegalArgumentException("Storage engine is not a Google Cloud Storage implementation.");
+		}
+		this.bucketName = storageEngine.getBucketName();
+
 		try {
 			GoogleCredentials credentials = GoogleCredentials
 					.fromStream(new ByteArrayInputStream(this.ServiceAccountFile.getBytes()))
@@ -176,14 +195,6 @@ public class GoogleOCRFunctionEngine extends AbstractFunctionEngine {
 					.setCredentialsProvider(credentialsProvider).setEndpoint(endpoint).build());
 			this.storage = StorageOptions.newBuilder().setCredentials(credentials).build().getService();
 			this.settings = ImageAnnotatorSettings.newBuilder().setCredentialsProvider(() -> credentials).build();
-
-			IStorageEngine storageEngine = Utility.getStorage(this.googleStorageEngineId);
-			if (storageEngine.getStorageType() == StorageTypeEnum.GOOGLE_CLOUD_STORAGE
-					|| storageEngine.getStorageType() == StorageTypeEnum.GOOGLE_CLOUD_STORAGE) {
-				this.bucketName = storageEngine.getBucketName();
-			} else {
-				throw new IllegalArgumentException("Storage engine is not an Amazon S3 implementation.");
-			}
 
 		} catch (IOException e) {
 			classLogger.error("Failed to initialize the Google OCR client for projectId={} region={} processorId={}",
@@ -200,55 +211,62 @@ public class GoogleOCRFunctionEngine extends AbstractFunctionEngine {
 		Object extractedTextFromDoc = null;
 		final String WAITING_INFO = "Waiting for operation to complete...";
 
-		if (this.requiredParameters != null && !this.requiredParameters.isEmpty()) {
-			Set<String> missingPs = new HashSet<>();
-			for (String requiredP : this.requiredParameters) {
-				if (!parameterValues.containsKey(requiredP)) {
-					missingPs.add(requiredP);
-				}
-			}
-			if (!missingPs.isEmpty()) {
-				throw new IllegalArgumentException("Must define required keys = " + missingPs);
-			}
-		}
+		validateRequiredParameters(parameterValues);
 		try {
 			for (String k : parameterValues.keySet()) {
-				if (k.equalsIgnoreCase("FILE_PATH")) {
+				if (k.equalsIgnoreCase("FILE_PATH") && parameterValues.get(k) != null) {
 					filePath = new File(parameterValues.get(k).toString());
 				} else if (k.equalsIgnoreCase(Constants.CUSTOM_DOCUMENT_PROCESSOR_USE_STORAGE)) {
 					saveFileToStorage = Boolean.parseBoolean(parameterValues.get(k).toString());
 				}
 			}
+			if (filePath == null) {
+				throw new IllegalArgumentException("Must provide the file to read using \"FILE_PATH\"");
+			}
+
 			IStorageEngine storageEng = Utility.getStorage(this.googleStorageEngineId);
 			boolean pdf = filePath.getName().toLowerCase().endsWith(".pdf");
 			if (pdf) {
 				Insight insight = (Insight) parameterValues.get(Constants.INSIGHT);
 				String insightId = insight.getInsightId();
 				Insight in = InsightStore.getInstance().get(insightId);
-				File instanceDir = new File(Utility.normalizePath(in.getInsightFolder()));
-
-				fileDir = instanceDir + DIR_SEPARATOR + filePath.getName();
-				File pdfFilePath = new File(fileDir);
+				// the path is relative to the insight folder, with or without a leading slash,
+				// and a link to another file of the server is refused
+				String relativePath = filePath.getPath().replace('\\', '/').replaceFirst("^/+", "");
+				File pdfFilePath = Utility.resolveContainedFile(in.getInsightFolder(), relativePath).toFile();
+				fileDir = pdfFilePath.getPath();
 
 				if (saveFileToStorage) {
 					if (!SecurityEngineUtils.userCanEditEngine(insight.getUser(), this.googleStorageEngineId)) {
 						throw new IllegalArgumentException("Storage " + this.googleStorageEngineId
 								+ " does not exist or user does not have access to this engine");
 					}
+					// Google OCR reads a long document from the storage, so it is put there for as
+					// long as that takes
 					Map<String, Object> metadata = new HashMap<>();
 					metadata.put("utility", filePath.getName() + "- GoogleOCR_functionality");
 
 					storageEng.copyToStorage(fileDir,
 							this.bucketName + DIR_SEPARATOR + this.objectPath + filePath.getName(), metadata);
-					classLogger.info("{} for: {}", WAITING_INFO, filePath.getName());
+					classLogger.info("{} for: {}", WAITING_INFO, Utility.cleanLogString(filePath.getName()));
 					extractedTextFromDoc = getAsyncTextExtraction(pdfFilePath);
 
-					storageEng.deleteFromStorage(DIR_SEPARATOR + this.objectPath + filePath.getName());
+					String storedPath = DIR_SEPARATOR + this.objectPath + filePath.getName();
+					try {
+						storageEng.deleteFromStorage(storedPath);
+					} catch (Exception e) {
+						// the text is already extracted, so it is still returned
+						classLogger.warn("Failed to delete {} from the storage", Utility.cleanLogString(storedPath), e);
+					}
 				} else {
+					// without a storage the document is sent in the request, which only works for a
+					// few pages
 					if (hasMoreThanPageLimits(pdfFilePath, this.pageLength)) {
 						throw new IllegalArgumentException(
-								"Unable to process the file because the total number of pages exceeds 5. "
-										+ "The file is expected to be saved in storage before processing. " + filePath);
+								"Unable to process the file because the total number of pages exceeds "
+										+ this.pageLength
+										+ ". The file is expected to be saved in storage before processing. "
+										+ filePath);
 					} else {
 						extractedTextFromDoc = getSyncTextExtraction(pdfFilePath);
 					}
@@ -258,23 +276,35 @@ public class GoogleOCRFunctionEngine extends AbstractFunctionEngine {
 						"Please provide valid input files using \"FILE_PATH\". File types supported is pdf");
 			}
 
+		} catch (IllegalArgumentException e) {
+			// its message is already written for the caller
+			throw e;
+		} catch (NoSuchFileException e) {
+			throw new IllegalArgumentException("No file exists in the insight folder at: " + filePath, e);
 		} catch (Exception e) {
-			classLogger.error("Google OCR failed to extract text from: {}", fileDir, e);
-			throw new IllegalArgumentException(e);
+			classLogger.error("Google OCR failed to extract text from: {}",
+					Utility.cleanLogString(String.valueOf(filePath)), e);
+			throw new IllegalArgumentException("Failed to extract the text of " + filePath + " with Google OCR", e);
 		}
 		return extractedTextFromDoc;
 	}
 
 	/**
+	 * Sends a PDF to the Cloud Vision API in the request and collects the text it
+	 * finds.
 	 * 
-	 * @param fileToProcess
-	 * @return
-	 * @throws Exception
+	 * @param fileToProcess the PDF
+	 * @return the text of each page that has any, with the spaces and line breaks
+	 *         the API detected
+	 * @throws Exception when the file cannot be read or the request fails
 	 */
 	protected List<String> getSyncTextExtraction(File fileToProcess) throws Exception {
 		List<String> extractedTextFromDoc = new ArrayList<String>();
 
-		ByteString content = ByteString.readFrom(new FileInputStream(fileToProcess));
+		ByteString content;
+		try (InputStream fileStream = new FileInputStream(fileToProcess)) {
+			content = ByteString.readFrom(fileStream);
+		}
 		InputConfig inputConfig = InputConfig.newBuilder().setMimeType("application/pdf").setContent(content).build();
 		Feature feature = Feature.newBuilder().setType(Feature.Type.DOCUMENT_TEXT_DETECTION).build();
 		AnnotateFileRequest request = AnnotateFileRequest.newBuilder().addFeatures(feature).setInputConfig(inputConfig)
@@ -297,7 +327,7 @@ public class GoogleOCRFunctionEngine extends AbstractFunctionEngine {
 							page.getBlocksList()
 									.forEach(block -> block.getParagraphsList().forEach(
 											paragraph -> paragraph.getWordsList().forEach(word -> word.getSymbolsList()
-													.forEach(symbol -> pageText.append(symbol.getText())))));
+													.forEach(symbol -> appendSymbol(pageText, symbol)))));
 							extractedTextFromDoc.add(pageText.toString());
 						}
 					}
@@ -309,10 +339,36 @@ public class GoogleOCRFunctionEngine extends AbstractFunctionEngine {
 	}
 
 	/**
+	 * Adds a character to the text of its page, with the space or line break the
+	 * API found next to it. A word that is split by a hyphen at the end of a line
+	 * stays one word.
 	 * 
-	 * @param fileToProcess
-	 * @return
-	 * @throws Exception
+	 * @param pageText the text of the page so far
+	 * @param symbol   the character
+	 */
+	private static void appendSymbol(StringBuilder pageText, Symbol symbol) {
+		DetectedBreak detectedBreak = symbol.getProperty().getDetectedBreak();
+		String breakText = switch (detectedBreak.getType()) {
+		case SPACE, SURE_SPACE -> " ";
+		case EOL_SURE_SPACE, LINE_BREAK -> "\n";
+		default -> "";
+		};
+		if (detectedBreak.getIsPrefix()) {
+			pageText.append(breakText).append(symbol.getText());
+		} else {
+			pageText.append(symbol.getText()).append(breakText);
+		}
+	}
+
+	/**
+	 * Has the Document AI processor read a document that is already in the bucket,
+	 * and waits for it. The processor writes its result to the bucket, under a name
+	 * with the time in it, and the text is read from there.
+	 * 
+	 * @param fileToProcess the local copy of the document, which gives its name and
+	 *                      type
+	 * @return the text of each page
+	 * @throws Exception when the processor fails or its result cannot be read
 	 */
 	protected List<String> getAsyncTextExtraction(File fileToProcess) throws Exception {
 		List<String> extractedTextFromDoc = new ArrayList<String>();
@@ -324,7 +380,6 @@ public class GoogleOCRFunctionEngine extends AbstractFunctionEngine {
 
 		String filePathInBucket = this.prefix + this.bucketName + DIR_SEPARATOR + this.objectPath + fileName;
 
-		// File inputFile = new File(filePathInBucket);
 		try {
 			String mimeType = URLConnection.guessContentTypeFromName(fileName);
 
@@ -332,8 +387,8 @@ public class GoogleOCRFunctionEngine extends AbstractFunctionEngine {
 				try (FileInputStream fis = new FileInputStream(fileToProcess)) {
 					mimeType = URLConnection.guessContentTypeFromStream(fis);
 				} catch (IOException e) {
-					// not fatal, the request is still sent with a null mime type
-					classLogger.error("Unable to determine the mime type of: {}", fileName, e);
+					// the type stays null, which the request below does not accept
+					classLogger.error("Unable to determine the mime type of: {}", Utility.cleanLogString(fileName), e);
 				}
 			}
 
@@ -367,13 +422,13 @@ public class GoogleOCRFunctionEngine extends AbstractFunctionEngine {
 
 			future.get();
 
-			classLogger.info("{} for: {}", END_INFO, fileName);
+			classLogger.info("{} for: {}", END_INFO, Utility.cleanLogString(fileName));
 
 			extractedTextFromDoc = getTextFromStorage(outputFileName);
 
 		} catch (Exception e) {
-			classLogger.error("Google OCR batch processing failed for: {} using processor: {}", filePathInBucket,
-					processorName, e);
+			classLogger.error("Google OCR batch processing failed for: {} using processor: {}",
+					Utility.cleanLogString(filePathInBucket), processorName, e);
 			throw e;
 		}
 		return extractedTextFromDoc;
@@ -381,10 +436,12 @@ public class GoogleOCRFunctionEngine extends AbstractFunctionEngine {
 	}
 
 	/**
+	 * Reads the result of a Document AI job from the bucket. A job can split its
+	 * result over several JSON files, so every file under the name is read.
 	 * 
-	 * @param outputFileName
-	 * @return
-	 * @throws Exception
+	 * @param outputFileName the name the job was given for its result
+	 * @return the text of each page in those files
+	 * @throws IOException when a result file cannot be downloaded or read
 	 */
 	protected List<String> getTextFromStorage(String outputFileName) throws IOException {
 		List<String> extractedTextFromDoc = new ArrayList<String>();
@@ -426,6 +483,14 @@ public class GoogleOCRFunctionEngine extends AbstractFunctionEngine {
 		return extractedTextFromDoc;
 	}
 
+	/**
+	 * Cuts the text a layout element points at out of the text of the document.
+	 * Only the first segment of the element is used.
+	 * 
+	 * @param textAnchor the segments of the element
+	 * @param text       the text of the whole document
+	 * @return the text of the first segment, or a space when there is none
+	 */
 	protected String getText(Document.TextAnchor textAnchor, String text) {
 		if (textAnchor.getTextSegmentsList().size() > 0) {
 			int startIdx = (int) textAnchor.getTextSegments(0).getStartIndex();
@@ -436,11 +501,12 @@ public class GoogleOCRFunctionEngine extends AbstractFunctionEngine {
 	}
 
 	/**
+	 * Checks whether a PDF has more pages than can be sent in one request.
 	 * 
-	 * @param pdfPath
-	 * @param page_length
-	 * @return
-	 * @throws IOException
+	 * @param pdfPath     the PDF
+	 * @param page_length the most pages to allow
+	 * @return whether the PDF has more pages than that
+	 * @throws IOException when the PDF cannot be read or is encrypted
 	 */
 	protected boolean hasMoreThanPageLimits(File pdfPath, int page_length) throws IOException {
 		try (PDDocument doc = Loader.loadPDF(pdfPath)) {

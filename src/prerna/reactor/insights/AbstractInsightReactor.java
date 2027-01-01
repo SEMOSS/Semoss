@@ -33,6 +33,8 @@ import java.io.FileOutputStream;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -45,7 +47,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.quartz.CronExpression;
 
-import com.google.common.io.Files;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
@@ -63,9 +64,16 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
 import prerna.util.EngineUtility;
+import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
 import prerna.util.insight.InsightUtility;
 
+/**
+ * Base of the reactors that save, update and open insights. It reads the inputs
+ * they share, such as the project, name, tags and cache settings, and stores
+ * the files of a saved insight: its image, its pipeline and the data files its
+ * recipe reads.
+ */
 public abstract class AbstractInsightReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(AbstractInsightReactor.class);
@@ -82,9 +90,17 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 	// used for jdbc
 	protected static final String SCHEMA_NAME = "schemaName";
 
-	public static String USER_SPACE_KEY = "USER";
+	public static final String USER_SPACE_KEY = "USER";
 	public static final String SPACE = ReactorKeysEnum.SPACE.getKey();
 
+	/**
+	 * Returns the project of the insight: the project key, else the first text
+	 * passed without a key, else the app key.
+	 *
+	 * @return the project id
+	 * @throws IllegalArgumentException when the project is given in none of these
+	 *                                  ways
+	 */
 	protected String getProject() {
 		String projectId = null;
 		// look at all the ways the insight panel could be passed
@@ -103,7 +119,7 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 			}
 		}
 
-		// LEGACY CHECK
+		// the key app names the project too
 		if (projectId == null) {
 			genericEngineGrs = this.store.getGenRowStruct("app");
 			if (genericEngineGrs != null && !genericEngineGrs.isEmpty()) {
@@ -120,10 +136,10 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 	}
 
 	/**
-	 * This can either be passed specifically using the insightName key Or it is the
-	 * second input in a list of values Save(engineName, insightName)
-	 * 
-	 * @return
+	 * Returns the name of the insight: the insightName key, else the second of the
+	 * texts passed without a key, as in Save(project, insightName).
+	 *
+	 * @return the name, or null when neither is given
 	 */
 	protected String getInsightName() {
 		// look at all the ways the insight panel could be passed
@@ -137,7 +153,7 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 		// if it was passed directly in as a variable
 		// this will be the second input! (i.e. index 1)
 		List<NounMetadata> stringNouns = this.curRow.getNounsOfType(PixelDataType.CONST_STRING);
-		if (stringNouns != null && !stringNouns.isEmpty()) {
+		if (stringNouns != null && stringNouns.size() > 1) {
 			return (String) stringNouns.get(1).getValue();
 		}
 
@@ -145,6 +161,12 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 		return null;
 	}
 
+	/**
+	 * Returns the id the insight is saved with, from the id key.
+	 *
+	 * @return the insight id
+	 * @throws IllegalArgumentException when no id is given
+	 */
 	protected String getRdbmsId() {
 		// see if it was passed directly in with the lower case key ornaments
 		GenRowStruct genericIdGrs = this.store.getGenRowStruct(ReactorKeysEnum.ID.getKey());
@@ -153,9 +175,14 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 		}
 
 		// well, you are out of luck
-		throw new IllegalArgumentException("Need to define the app where the insight currently exists");
+		throw new IllegalArgumentException("Need to define the insight id");
 	}
 
+	/**
+	 * Returns whether the insight is open to everybody, from the global key.
+	 *
+	 * @return the value, false when none is given
+	 */
 	protected boolean getGlobal() {
 		// see if it was passed directly in with the lower case key ornaments
 		GenRowStruct genericIdGrs = this.store.getGenRowStruct(ReactorKeysEnum.GLOBAL.getKey());
@@ -167,6 +194,11 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 		return false;
 	}
 
+	/**
+	 * Returns whether the user wants the insight cached, from the cache key.
+	 *
+	 * @return the value, or null when none is given
+	 */
 	protected Boolean getUserDefinedCacheable() {
 		// see if it was passed directly in with the lower case key ornaments
 		GenRowStruct genericIdGrs = this.store.getGenRowStruct(CACHEABLE);
@@ -178,6 +210,12 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 		return null;
 	}
 
+	/**
+	 * Returns how many minutes the cache of the insight is kept, from the
+	 * cacheMinutes key.
+	 *
+	 * @return the minutes, or null when none are given
+	 */
 	protected Integer getUserDefinedCacheMinutes() {
 		// see if it was passed directly in with the lower case key ornaments
 		GenRowStruct genericIdGrs = this.store.getGenRowStruct(CACHE_MINUTES);
@@ -189,6 +227,14 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 		return null;
 	}
 
+	/**
+	 * Returns the cron expression for the cache of the insight, from the cacheCron
+	 * key.
+	 *
+	 * @return the trimmed expression, empty text when a blank one is given, or null
+	 *         when none is given
+	 * @throws IllegalArgumentException when the expression is not valid
+	 */
 	protected String getUserDefinedCacheCron() {
 		// see if it was passed directly in with the lower case key ornaments
 		GenRowStruct genericIdGrs = this.store.getGenRowStruct(CACHE_CRON);
@@ -211,6 +257,12 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 		return null;
 	}
 
+	/**
+	 * Returns whether the user wants the cache of the insight encrypted, from the
+	 * cacheEncrypt key.
+	 *
+	 * @return the value, or null when none is given
+	 */
 	protected Boolean getUserDefinedCacheEncrypt() {
 		// see if it was passed directly in with the lower case key ornaments
 		GenRowStruct genericIdGrs = this.store.getGenRowStruct(CACHE_ENCRYPT);
@@ -222,6 +274,11 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 		return null;
 	}
 
+	/**
+	 * Returns the value of the url key.
+	 *
+	 * @return the url, or null when none is given
+	 */
 	protected String getUrl() {
 		// see if it was passed directly in with the lower case key ornaments
 		GenRowStruct genericIdGrs = this.store.getGenRowStruct(ReactorKeysEnum.URL.getKey());
@@ -233,6 +290,11 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 		return null;
 	}
 
+	/**
+	 * Returns the pixels of the recipe key, in order.
+	 *
+	 * @return the pixels, or null when none are given
+	 */
 	protected List<String> getRecipe() {
 		// it must be passed directly into its own grs
 		GenRowStruct genericRecipeGrs = this.store.getGenRowStruct(ReactorKeysEnum.RECIPE.getKey());
@@ -249,6 +311,11 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 		return null;
 	}
 
+	/**
+	 * Returns the layout of the insight, from the layout key.
+	 *
+	 * @return the layout, grid when none is given
+	 */
 	protected String getLayout() {
 		// it must be passed directly into its own grs
 		GenRowStruct genericLayoutGrs = this.store.getGenRowStruct(ReactorKeysEnum.LAYOUT_KEY.getKey());
@@ -261,8 +328,9 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 	}
 
 	/**
-	 * 
-	 * @return location of an image file
+	 * Returns the image for the insight, from the image key.
+	 *
+	 * @return the location of the image file, or null when none is given
 	 */
 	protected String getImage() {
 		GenRowStruct genericBaseURLGrs = this.store.getGenRowStruct(ReactorKeysEnum.IMAGE.getKey());
@@ -276,9 +344,9 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Get params needed for execution
-	 * 
-	 * @return
+	 * Returns the values of the params key.
+	 *
+	 * @return the value, a list when there are several, or null when none is given
 	 */
 	@Deprecated
 	protected Object getExecutionParams() {
@@ -299,8 +367,9 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 	}
 
 	/**
-	 * 
-	 * @return
+	 * Returns the values for the parameters of the insight.
+	 *
+	 * @return the value of each parameter by its name, or null when none are given
 	 */
 	protected Map<String, Object> getInsightParamValueMap() {
 		GenRowStruct paramValues = this.store.getGenRowStruct(ReactorKeysEnum.PARAM_VALUES_MAP.getKey());
@@ -308,14 +377,14 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 			return (Map<String, Object>) paramValues.get(0);
 		}
 
-		// no additional pixels to run
+		// the insight runs without parameter values
 		return null;
 	}
 
 	/**
-	 * Get the tags to set for the insight
-	 * 
-	 * @return
+	 * Returns the tags to set for the insight, from the tags key.
+	 *
+	 * @return the tags, empty when none are given
 	 */
 	protected List<String> getTags() {
 		List<String> tags = new ArrayList<>();
@@ -330,10 +399,9 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Get the description for the insight Assume it is passed by the key or it is
-	 * the last string passed into the curRow
-	 * 
-	 * @return
+	 * Returns the description for the insight, from the description key.
+	 *
+	 * @return the description, or null when none is given
 	 */
 	protected String getDescription() {
 		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.DESCRIPTION.getKey());
@@ -345,9 +413,10 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Do we use the same insight if it is open
-	 * 
-	 * @return default value of false
+	 * Returns whether an insight that is already open is used again, from the
+	 * useExistingIfOpen key.
+	 *
+	 * @return the value, false when none is given
 	 */
 	protected boolean useExistingInsightIfOpen() {
 		GenRowStruct grs = this.store.getGenRowStruct(USE_EXISTING_OPEN);
@@ -358,6 +427,11 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 		return false;
 	}
 
+	/**
+	 * Returns where the call comes from, from the origin key.
+	 *
+	 * @return the origin, or NO ORIGIN when none is given
+	 */
 	protected String getOrigin() {
 		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.ORIGIN.getKey());
 		if (grs != null && !grs.isEmpty()) {
@@ -368,14 +442,16 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Set the new file as the image for the insight
-	 * Semoss/images/engineName_insightID.png
-	 * 
-	 * @param base64Image
-	 * @param insightId
-	 * @param engineName
-	 * @throws IOException
-	 * @throws FileNotFoundException
+	 * Makes a file in the folder of a saved insight its image. The file is renamed
+	 * to {@code image} with its own extension, and the image the insight had before
+	 * is deleted. Nothing happens when there is no such file. When the file cannot
+	 * be renamed the insight keeps the image it had, which is logged and shown in
+	 * the console of the user.
+	 *
+	 * @param fileName    the path of the file in the folder of the insight
+	 * @param insightId   the insight
+	 * @param projectId   the project of the insight
+	 * @param projectName the name of the project
 	 */
 	protected void storeImageFromFile(final String fileName, final String insightId, final String projectId,
 			final String projectName) {
@@ -383,16 +459,34 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 		final String DIR_SEP = java.nio.file.FileSystems.getDefault().getSeparator();
 		final String basePath = EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT, projectId,
 				projectName) + DIR_SEP + insightId;
-		final String newImageFile = basePath + DIR_SEP + fileName;
-		final File newImage = new File(newImageFile);
+		// the image is one in the folder of the insight, since it is moved below
+		final File newImage = Utility.fileInFolder(basePath, fileName);
 
 		// TODO: potentially throw error
-		if (!newImage.exists()) {
+		if (!newImage.isFile()) {
 			return;
 		}
 
 		final String saveImageFileAs = basePath + DIR_SEP + "image." + FilenameUtils.getExtension(fileName);
 		final File saveImageFile = new File(saveImageFileAs);
+
+		// The new image is in place before the old one is deleted. A file that already
+		// has the right name stays as it is
+		try {
+			Files.move(newImage.toPath(), saveImageFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+		} catch (IOException e) {
+			classLogger.error("Failed to save {} as the image of insight {}", saveImageFileAs, insightId, e);
+			getLogger(this.getClass().getName()).info("Unable to store the insight image...");
+			return;
+		}
+
+		// an image with another extension is the one the insight had before
+		File[] oldImages = InsightUtility.findImageFile(basePath);
+		for (File oldI : oldImages) {
+			if (!oldI.getName().equals(saveImageFile.getName())) {
+				oldI.delete();
+			}
+		}
 
 		if (CouchUtil.COUCH_ENABLED) {
 			try {
@@ -405,35 +499,16 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 						projectId, e);
 			}
 		}
-
-		File[] oldImages = InsightUtility.findImageFile(basePath);
-		for (File oldI : oldImages) {
-			// don't delete the image we are about to save as the insight image
-			if (!oldI.equals(newImage)) {
-				oldI.delete();
-			}
-		}
-
-		// now rename the file
-		// if it isn't already the right format
-		if (!saveImageFileAs.equals(newImageFile)) {
-			try {
-				Files.copy(newImage, saveImageFile);
-				newImage.delete();
-			} catch (IOException e) {
-				classLogger.error("Failed to save {} as the image of insight {}", saveImageFileAs, insightId, e);
-			}
-		}
 	}
 
 	/**
-	 * Save base64 encoded image to file Semoss/images/engineName_insightID.png
-	 * 
-	 * @param base64Image
-	 * @param insightId
-	 * @param engineName
-	 * @throws IOException
-	 * @throws FileNotFoundException
+	 * Saves a base64 encoded png as the image of an insight, the file image.png in
+	 * its folder. A failure to write the file is logged.
+	 *
+	 * @param base64Image the encoded image
+	 * @param insightId   the insight
+	 * @param projectId   the project of the insight
+	 * @param projectName the name of the project
 	 */
 	protected void storeImageFromPng(String base64Image, String insightId, String projectId, String projectName) {
 		// set up path to save image to file
@@ -453,19 +528,23 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Update the recipe to save the files in the insight location
-	 * 
-	 * @param insightPixelList
-	 * @param projectId
-	 * @param projectName
-	 * @param newInsightId
-	 * @param deleteOrigFile
-	 * @return
+	 * Copies the files that a recipe reads into the data folder of the saved
+	 * insight, and points the recipe at the copies. Files of the insight and of the
+	 * user are copied. Files of a project stay where they are.
+	 *
+	 * @param insightPixelList         the recipe to save
+	 * @param projectId                the project of the saved insight
+	 * @param projectName              the name of the project
+	 * @param newInsightId             the id of the saved insight
+	 * @param deleteOrigFile           whether a file of the insight is deleted once
+	 *                                 it is copied
+	 * @param originalInsightPixelList the recipe of the open insight, which gets
+	 *                                 the same changes
+	 * @return whether any file was copied
 	 */
 	protected boolean saveFilesInInsight(PixelList insightPixelList, String projectId, String projectName,
 			String newInsightId, boolean deleteOrigFile, PixelList originalInsightPixelList) {
 		boolean filesSaved = false;
-		final String BASE = Utility.getBaseFolder();
 		final String DIR_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
 
 		for (Pixel p : insightPixelList) {
@@ -487,27 +566,13 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 							space = ((Map<String, List<String>>) datasourceMap.get("params")).get("space").get(0);
 						}
 
-						String fileLoc = null;
-						String filePrefix = null;
-						if (space != null) {
-							filePrefix = AssetUtility.getRootFolderPath(this.insight, space, false);
-						}
-
-						// this is for legacy recipes
-						if (filePrefix != null) {
-							fileLoc = filePixelPortion.replace("\\", "/").replace("INSIGHT_FOLDER", "");
-							if (fileLoc.startsWith("\\") || fileLoc.startsWith("/")) {
-								fileLoc = filePrefix + fileLoc;
-							} else {
-								fileLoc = filePrefix + "/" + fileLoc;
-							}
-						} else {
-							fileLoc = this.insight.getAbsoluteInsightFolderPath(filePixelPortion);
-						}
+						// the same file that FileRead reads for this path and space
+						String fileLoc = UploadInputUtility.getFilePath(this.insight, filePixelPortion, space);
 
 						String baseFile = FilenameUtils.getBaseName(fileLoc);
 						String extension = FilenameUtils.getExtension(fileLoc);
-						String filename = baseFile + "." + extension;
+						String fileEnding = extension.isEmpty() ? "" : "." + extension;
+						String filename = baseFile + fileEnding;
 						// we only want to shift if it is an insight file
 						// or if it is a user file
 						// if project - keep in current project folder
@@ -515,8 +580,7 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 						if (space == null || space.isEmpty() || isUserSpace) {
 							File origF = new File(fileLoc);
 							if (!origF.exists() || origF.isDirectory()) {
-								// this might have already been moved
-								// weird situation but dont dont update anything
+								// without such a file the recipe stays as it is
 								continue;
 							}
 							String newFileLoc = AssetUtility.getProjectVersionFolder(projectName, projectId)
@@ -535,7 +599,7 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 							if (newF.exists()) {
 								int counter = 1;
 								while (newF.exists()) {
-									filename = baseFile + " (" + ++counter + ")." + extension;
+									filename = baseFile + " (" + ++counter + ")" + fileEnding;
 									newF = new File(newFileLoc + DIR_SEPARATOR + filename);
 								}
 							}
@@ -572,12 +636,13 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Get the pipeline file location for an insight
-	 * 
-	 * @param projectId
-	 * @param projectName
-	 * @param rdbmsID
-	 * @return
+	 * Returns the file that holds the pipeline of a saved insight, whether or not
+	 * it exists.
+	 *
+	 * @param projectId   the project of the insight
+	 * @param projectName the name of the project
+	 * @param rdbmsID     the id the insight is saved with
+	 * @return the pipeline file in the folder of the insight
 	 */
 	protected File getPipelineFileLocation(String projectId, String projectName, String rdbmsID) {
 		String pipelinePath = EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT, projectId,
@@ -588,13 +653,15 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Save and persist the pipeline to a file
-	 * 
-	 * @param appId
-	 * @param appName
-	 * @param rdbmsID
-	 * @param pipeline
-	 * @return
+	 * Writes the pipeline of a saved insight as JSON to its pipeline file, in place
+	 * of the one that was there.
+	 *
+	 * @param appId    the project of the insight
+	 * @param appName  the name of the project
+	 * @param rdbmsID  the id the insight is saved with
+	 * @param pipeline the pipeline
+	 * @return the pipeline file
+	 * @throws IllegalArgumentException when the file cannot be written
 	 */
 	protected File writePipelineToFile(String appId, String appName, String rdbmsID, Map pipeline) {
 		File f = getPipelineFileLocation(appId, appName, rdbmsID);
@@ -624,11 +691,12 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Get user input schema name or use default name provided
-	 * 
-	 * @param projectId
-	 * @param defaultName
-	 * @return
+	 * Returns the schema name of an insight: the schemaName key, else the default
+	 * name, made unique within the project.
+	 *
+	 * @param projectId   the project of the insight
+	 * @param defaultName the name to use when the user gives none
+	 * @return the unique name, or null when there is no project or no name
 	 */
 	protected String getUserSchemaNameOrDefaultAndValidate(String projectId, String defaultName) {
 		if (projectId == null) {
@@ -648,11 +716,12 @@ public abstract class AbstractInsightReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Get user input schema name or use existing insights schema name
-	 * 
-	 * @param projectId
-	 * @param existingInsightId
-	 * @return
+	 * Returns the schema name of an existing insight: the schemaName key, made
+	 * unique within the project, else the name the insight already has.
+	 *
+	 * @param projectId         the project of the insight
+	 * @param existingInsightId the id the insight is saved with
+	 * @return the schema name, or null when there is no project
 	 */
 	protected String getUserSchemaNameOrExistingSchemaName(String projectId, String existingInsightId) {
 		if (projectId == null) {
