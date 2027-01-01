@@ -137,7 +137,7 @@ import prerna.util.Utility;
  * A call the platform makes with no signed in user, outside a platform
  * operation, is refused.
  */
-final class EngineAccessGuard {
+public final class EngineAccessGuard {
 
 	private static final Logger classLogger = LogManager.getLogger(EngineAccessGuard.class);
 
@@ -365,6 +365,57 @@ final class EngineAccessGuard {
 		}
 		// Nothing lets the call through
 		throw refused(engineId, targetIsProject, method, required, user, caller);
+	}
+
+	/**
+	 * Refuses work on a project that the caller has no permission for. It is for
+	 * platform code that does the work without calling a method of the project,
+	 * which {@link #check} would look at, such as reading a file in its folder.
+	 *
+	 * <p>
+	 * Who the caller is comes from the thread and the call stack, as it does for a
+	 * method call. One of these needs the level:
+	 * </p>
+	 * <ul>
+	 * <li>the user signed in on the thread, or on a pooled thread with none the
+	 * user of the insight the thread names;</li>
+	 * <li>the app whose custom code is calling, which has EDIT on its own
+	 * project;</li>
+	 * <li>the agent whose run is going on this thread.</li>
+	 * </ul>
+	 *
+	 * @param projectId the project
+	 * @param required  the level needed: READ_ONLY to read, EDIT to write
+	 * @throws IllegalArgumentException when none of them has the level
+	 */
+	public static void requireProjectPermission(String projectId, AccessPermissionEnum required) {
+		// The Java worker has no security database, and has only the projects that the
+		// server gave it for the insight it runs
+		if (!SecurityCachedAccessUtils.isSecurityDatabaseLoaded()) {
+			return;
+		}
+		User user = ThreadStore.getUser();
+		// The insight a thread names is trusted only when no project's custom code is
+		// on the stack
+		if (user == null && !PlatformOperation.projectCodeIsOnTheStack()) {
+			user = userFromInsight(null);
+		}
+		if (user != null && covers(SecurityCachedAccessUtils.getUserPermission(user, projectId, true), required)) {
+			return;
+		}
+		// The user's own permission is not enough, so the one the project gives the app
+		// or the agent decides. Custom code never acts as the agent, and runs only for
+		// the user signed in on the thread
+		Caller caller = Caller.fromStack();
+		AccessPermissionEnum delegated;
+		if (caller.kind() == CallerKind.PROJECT_CODE) {
+			delegated = user == null ? null : appPermission(caller.projectId(), projectId, true);
+		} else {
+			delegated = agentPermission(AgentRunOperation.runningAgent(), projectId, true);
+		}
+		if (!covers(delegated, required)) {
+			throw new IllegalArgumentException("User does not have permission for this project");
+		}
 	}
 
 	/**

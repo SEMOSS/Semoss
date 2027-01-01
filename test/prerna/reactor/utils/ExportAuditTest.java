@@ -113,6 +113,8 @@ class ExportAuditTest {
 					.thenReturn(this.directory.toString());
 			utility.when(() -> Utility.getProject("project-1")).thenReturn(project);
 			utility.when(() -> Utility.normalizePath(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
+			utility.when(() -> Utility.resolveWithin(any(Path.class), anyString())).thenAnswer(invocation -> invocation
+					.getArgument(0, Path.class).resolve(invocation.getArgument(1, String.class)));
 			assets.when(() -> AssetUtility.getProjectAssetsFolder("Planner", "project-1"))
 					.thenReturn(this.directory.toString());
 			zips.when(() -> ZipUtils.zipFolder(anyString(), anyString(), any(), any())).thenAnswer(
@@ -154,6 +156,8 @@ class ExportAuditTest {
 			engines.when(() -> SecurityEngineUtils.userIsOwner(user, "engine-1")).thenReturn(true);
 			utility.when(() -> Utility.getEngine("engine-1")).thenReturn(engine);
 			utility.when(() -> Utility.normalizePath(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
+			utility.when(() -> Utility.resolveWithin(any(Path.class), anyString())).thenAnswer(invocation -> invocation
+					.getArgument(0, Path.class).resolve(invocation.getArgument(1, String.class)));
 			// no engine folder, so only the metadata and the smss file go in the archive
 			folders.when(
 					() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.DATABASE, "engine-1", "Sales"))

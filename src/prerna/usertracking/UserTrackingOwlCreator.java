@@ -35,12 +35,27 @@ import org.javatuples.Pair;
 import prerna.engine.impl.owl.AbstractOwlCreator;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
+/**
+ * Declares the tables of the user tracking database, with the data types of
+ * their columns and with their indexes. The base class uses this declaration to
+ * create the tables and to write the OWL of the database.
+ */
 public class UserTrackingOwlCreator extends AbstractOwlCreator {
 
+	/**
+	 * Creates the declaration for one kind of SQL database. The base class calls
+	 * {@link #createColumnsAndTypes(AbstractSqlQueryUtil)} right away.
+	 *
+	 * @param queryUtil the query utility of the database, which knows the names of
+	 *                  its data types
+	 */
 	public UserTrackingOwlCreator(AbstractSqlQueryUtil queryUtil) {
 		super(queryUtil);
 	}
 
+	/**
+	 * Declares each table with its columns, and the indexes of the tables.
+	 */
 	@Override
 	public void createColumnsAndTypes(AbstractSqlQueryUtil queryUtil) {
 		final String CLOB_DATATYPE_NAME = queryUtil.getClobDataTypeName();
@@ -49,6 +64,8 @@ public class UserTrackingOwlCreator extends AbstractOwlCreator {
 		final String INTEGER_DATATYPE_NAME = queryUtil.getIntegerDataTypeName();
 		final String VARCHAR_255 = "VARCHAR(255)";
 
+		// Start with an empty list, so that the list holds only the tables declared
+		// below
 		this.allSchemas = new ArrayList<>();
 
 		// @formatter:off
@@ -131,7 +148,7 @@ public class UserTrackingOwlCreator extends AbstractOwlCreator {
 				Pair.with("ORIGIN", "VARCHAR(2000)")));
 
 		// one row per query run on a database through the raw select wrappers
-		// (RawRDBMSSelectWrapper, RawSesameSelectWrapper): the user's id and login type, the
+		// (RawRDBMSSelectWrapper, RawRDF4JSelectWrapper): the user's id and login type, the
 		// database, the query text, its start and end, TOTAL_EXECUTION_TIME in milliseconds and
 		// whether it failed. UserQueryTrackingThread writes it off the query's thread
 		addTable("QUERY_TRACKING", Arrays.asList(

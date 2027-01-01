@@ -46,52 +46,61 @@ import org.apache.jena.sparql.exec.http.QueryExecutionHTTP;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.engine.api.IConstructWrapper;
 import prerna.engine.api.IDatabaseEngine;
+import prerna.engine.api.IRawSelectWrapper;
+import prerna.engine.api.ISelectWrapper;
 import prerna.engine.impl.AbstractDatabaseEngine;
+import prerna.engine.impl.SmssUtilities;
+import prerna.rdf.engine.wrappers.JenaConstructWrapper;
+import prerna.rdf.engine.wrappers.JenaSelectCheater;
+import prerna.rdf.engine.wrappers.JenaSelectWrapper;
+import prerna.rdf.engine.wrappers.RawJenaSelectWrapper;
 import prerna.util.Constants;
 import prerna.util.Utility;
 
 /**
- * References the RDF source from a remote engine and uses the Jena API to query
- * a database stored in an RDF file (.jnl file).
+ * Runs SPARQL, the query language of RDF, on a remote database. Each query is
+ * sent over HTTP to the address that the {@code SPARQL_QUERY_ENDPOINT} setting
+ * gives. The remote database cannot be changed from here.
  */
 public class RemoteJenaEngine extends AbstractDatabaseEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(RemoteJenaEngine.class.getName());
 
+	/** Closed with the engine. Queries do not read it. */
 	Model jenaModel = null;
-	String propFile = null;
+	/** The address that queries are sent to. */
 	String serviceURI = null;
 	boolean connected = false;
 
 	/**
-	 * Closes the data base associated with the engine. This will prevent further
-	 * changes from being made in the data store and safely ends the active
-	 * transactions and closes the engine.
-	 * 
-	 * @throws IOException
+	 * Closes the OWL database of the engine and the model. There is no connection
+	 * to close, because each query opens its own.
 	 */
 	@Override
 	public void close() throws IOException {
 		super.close();
 		jenaModel.close();
-		classLogger.info("Closing the database to the file " + Utility.cleanLogString(propFile));
+		classLogger.info("Closed the database {}", SmssUtilities.getUniqueName(this.engineName, this.engineId));
 	}
 
 	/**
-	 * Runs the passed string query against the engine as a SELECT query. The query
-	 * passed must be in the structure of a SELECT SPARQL query and the result
-	 * format will depend on the engine type.
-	 * 
-	 * @param query the string version of the SELECT query to be run against the
-	 *              engine
-	 * 
-	 * @return triple query results that can be displayed as a grid
+	 * Sends a SPARQL query to the remote database. The type of the result depends
+	 * on the kind of query: a {@link ResultSet} for SELECT, a {@link Model} for
+	 * CONSTRUCT, and a Boolean for ASK. A query that fails throws the exception of
+	 * Jena.
+	 *
+	 * @param query the SPARQL query
+	 * @return the result, or null for any other kind of query, such as DESCRIBE
 	 */
 	@Override
 	public Object execQuery(String query) {
+		// the query is parsed here only to find out which kind it is
 		Query q2 = QueryFactory.create(query);
 
+		// URL_PARAM lists the names of other settings, with a semicolon between them.
+		// Each one is added to the address with its value: "a;b" becomes ?a=1&b=2.
 		String finalUrl = this.serviceURI;
 		String params = smssProp.getProperty(Constants.URL_PARAM);
 		StringTokenizer paramTokens = new StringTokenizer(params, ";");
@@ -105,16 +114,17 @@ public class RemoteJenaEngine extends AbstractDatabaseEngine {
 		}
 
 		QueryExecution qexec = QueryExecutionHTTP.service(finalUrl).query(query).build();
+		// each kind of query has its own method to run it
 		if (q2.isSelectType()) {
 			ResultSet rs = qexec.execSelect();
 			return rs;
 		} else if (q2.isConstructType()) {
 			Model resultModel = qexec.execConstruct();
-			classLogger.info("Executing the RDF File Graph Query " + Utility.cleanLogString(query));
+			classLogger.info("Ran the CONSTRUCT query {} on the remote database", Utility.cleanLogString(query));
 			return resultModel;
 		} else if (q2.isAskType()) {
 			Boolean bool = qexec.execAsk();
-			classLogger.info("Executing the RDF File ASK Query " + Utility.cleanLogString(query));
+			classLogger.info("Ran the ASK query {} on the remote database", Utility.cleanLogString(query));
 			return bool;
 		}
 
@@ -122,37 +132,74 @@ public class RemoteJenaEngine extends AbstractDatabaseEngine {
 	}
 
 	/**
-	 * Runs the passed string query against the engine as an INSERT query. The query
-	 * passed must be in the structure of an INSERT SPARQL query or an INSERT DATA
-	 * SPARQL query and there are no returned results. The query will result in the
-	 * specified triples getting added to the data store.
-	 * 
-	 * @param query the INSERT or INSERT DATA SPARQL query to be run against the
-	 *              engine
+	 * Does nothing, because the remote database cannot be changed from here.
 	 */
 	@Override
 	public void insertData(String query) {
-		// TODO Auto-generated method stub
 	}
 
+	/**
+	 * Returns {@code JENA}, the type of a database that Jena reads.
+	 */
 	@Override
 	public DATABASE_TYPE getDatabaseType() {
 		return IDatabaseEngine.DATABASE_TYPE.JENA;
 	}
 
 	/**
-	 * Processes a SELECT query just like {@link #execSelectQuery(String)} but gets
-	 * the results in the exact format that the database stores them. This is
-	 * important for things like param values so that we can take the returned value
-	 * and fill the main query without needing modification
-	 * 
-	 * @param sparqlQuery the SELECT SPARQL query to be run against the engine
-	 * @return the Vector of Strings representing the full uris of all of the query
-	 *         results
+	 * Creates the wrapper that reads the rows of a SELECT query from Jena.
+	 */
+	@Override
+	public IRawSelectWrapper createRawSelectWrapper() {
+		return new RawJenaSelectWrapper();
+	}
+
+	/**
+	 * Creates the wrapper that reads a SELECT query from Jena as statements with a
+	 * value for each variable.
+	 *
+	 * @deprecated use {@link #createRawSelectWrapper()}
+	 */
+	@Deprecated
+	@Override
+	public ISelectWrapper createSelectWrapper() {
+		return new JenaSelectWrapper();
+	}
+
+	/**
+	 * Creates the wrapper that reads the statements of a CONSTRUCT query from Jena.
+	 *
+	 * @deprecated the platform does not use construct queries, and nothing replaces
+	 *             this method
+	 */
+	@Deprecated
+	@Override
+	public IConstructWrapper createConstructWrapper() {
+		return new JenaConstructWrapper();
+	}
+
+	/**
+	 * Creates the wrapper that reads a SELECT query from Jena as if it was a
+	 * CONSTRUCT query.
+	 *
+	 * @deprecated use {@link #createRawSelectWrapper()}
+	 */
+	@Deprecated
+	@Override
+	public IConstructWrapper createSelectAsConstructWrapper() {
+		return new JenaSelectCheater();
+	}
+
+	/**
+	 * Runs a SELECT query and collects the values of its first variable as text. A
+	 * URI is returned in full, so that the value can be put into another query as
+	 * it is. The text of a number or a date also holds its datatype, such as
+	 * {@code "3.5"^^xsd:double}.
+	 *
+	 * @param sparqlQuery the SELECT query
+	 * @return the text of the first variable in each row
 	 */
 	public Vector<Object> getCleanSelect(String sparqlQuery) {
-		// run the query
-		// convert to string
 		Vector<Object> retString = new Vector<Object>();
 		ResultSet rs = (ResultSet) execQuery(sparqlQuery);
 
@@ -167,13 +214,9 @@ public class RemoteJenaEngine extends AbstractDatabaseEngine {
 	}
 
 	/**
-	 * Uses a type URI to get the URIs of all instances of that type. These instance
-	 * URIs are returned as the Vector of Strings.
-	 * 
-	 * @param type The full URI of the node type that we want to get the instances
-	 *             of
-	 * @return the Vector of Strings representing the full uris of all of the
-	 *         instances of the passed in type
+	 * Finds everything of one type, such as every movie for the URI of Movie. The
+	 * query is the {@code TYPE_QUERY} setting of the engine, or the one in
+	 * RDF_Map.prop when the engine has none.
 	 */
 	@Override
 	public Vector<Object> getEntityOfType(String type) {
@@ -185,6 +228,8 @@ public class RemoteJenaEngine extends AbstractDatabaseEngine {
 		if (query == null) {
 			query = Utility.getDIHelperProperty(Constants.TYPE_QUERY);
 		}
+		// the query holds @entity@ where the type goes, and fillParam replaces it with
+		// the first value of the list
 		Map<String, List<Object>> paramHash = new Hashtable<String, List<Object>>();
 		List<Object> retList = new ArrayList<Object>();
 		retList.add(type);
@@ -195,12 +240,8 @@ public class RemoteJenaEngine extends AbstractDatabaseEngine {
 	}
 
 	/**
-	 * Returns whether or not an engine is currently connected to the data store.
-	 * The connection becomes true when {@link #open(String)} is called and the
-	 * connection becomes false when {@link #close()} is called.
-	 * 
-	 * @return true if the engine is connected to its data store and false if it is
-	 *         not
+	 * Tells whether {@link #open(String)} was called. It stays true after
+	 * {@link #close()}.
 	 */
 	@Override
 	public boolean isConnected() {
@@ -208,14 +249,12 @@ public class RemoteJenaEngine extends AbstractDatabaseEngine {
 	}
 
 	/**
-	 * Opens a database as defined by its properties file. What is included in the
-	 * properties file is dependent on the type of engine that is being initiated.
-	 * This is the function that first initializes an engine with the property file
-	 * at the very least defining the data store.
-	 * 
-	 * @param smssFilePath contains all information regarding the data store and how
-	 *                     the engine should be instantiated. Dependent on what type
-	 *                     of engine is being instantiated.
+	 * Keeps the address of the remote database. It is read from the settings, which
+	 * {@link #setSmssProp(java.util.Properties)} has to give the engine first. No
+	 * request is sent yet.
+	 *
+	 * @param smssFilePath the path of the smss file, which is only remembered and
+	 *                     not read
 	 */
 	@Override
 	public void open(String smssFilePath) {
@@ -224,24 +263,34 @@ public class RemoteJenaEngine extends AbstractDatabaseEngine {
 		this.connected = true;
 	}
 
+	/**
+	 * Does nothing, because the remote database cannot be changed from here.
+	 */
 	@Override
 	public void removeData(String query) {
 		insertData(query);
 
 	}
 
+	/**
+	 * Does nothing, because the remote database cannot be changed from here.
+	 */
 	@Override
 	public void commit() {
-		// TODO Auto-generated method stub
-
 	}
 
+	/**
+	 * Deletes nothing, because the remote database cannot be changed from here.
+	 * This is logged.
+	 */
 	@Override
 	public void delete() {
-		// this does nothing
 		classLogger.info("Cannot delete remote engine");
 	}
 
+	/**
+	 * Returns false, because the database is not on this server.
+	 */
 	@Override
 	public boolean holdsFileLocks() {
 		return false;

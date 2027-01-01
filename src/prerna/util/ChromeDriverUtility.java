@@ -122,8 +122,25 @@ public class ChromeDriverUtility {
 		return newDriver;
 	}
 
+	/**
+	 * Checks the address the browser is about to open. The browser runs on the
+	 * server, so the address of a file would show a file of the server.
+	 *
+	 * @param address the full address
+	 * @throws IllegalArgumentException when it is not a web address
+	 */
+	static void requireWebAddress(String address) {
+		if (!Utility.isWebAddress(address)) {
+			classLogger.warn("Refused to open an address that is not one of the web: {}",
+					Utility.cleanLogString(address));
+			throw new IllegalArgumentException(
+					"The page to open needs a web address that starts with http:// or https://");
+		}
+	}
+
 	public static void captureImagePersistent(Object driverObj, String feUrl, String url, String imagePath,
 			String sessionId, int waitTime) {
+		requireWebAddress(url);
 		// need to go to the base url first
 		// so that the cookie is applied at root level
 		ChromeDriver driver = null;
@@ -133,7 +150,8 @@ public class ChromeDriverUtility {
 		driver.manage().timeouts().implicitlyWait(Duration.ofSeconds(30));
 
 		if (ChromeDriverUtility.contextPath != null) {
-			classLogger.info("##CHROME DRIVER: starting url = " + Utility.cleanLogString(url));
+			requireWebAddress(feUrl);
+			classLogger.info("##CHROME DRIVER: starting url = {}", Utility.cleanLogString(url));
 
 			classLogger.info("##CHROME DRIVER: context path not null = " + ChromeDriverUtility.contextPath);
 			classLogger.info("##CHROME DRIVER: starting feUrl = " + feUrl);
@@ -291,6 +309,7 @@ public class ChromeDriverUtility {
 
 	public static String captureDataPersistent(Object driverObj, String feUrl, String url, String sessionId,
 			int waitTime) {
+		requireWebAddress(url);
 		// need to go to the base url first
 		// so that the cookie is applied at root level
 		// driver.manage().timeouts().implicitlyWait(10,TimeUnit.SECONDS) ;
@@ -300,7 +319,8 @@ public class ChromeDriverUtility {
 		}
 
 		if (ChromeDriverUtility.contextPath != null) {
-			classLogger.info("##CHROME DRIVER: starting url = " + url);
+			requireWebAddress(feUrl);
+			classLogger.info("##CHROME DRIVER: starting url = {}", Utility.cleanLogString(url));
 
 			classLogger.info("##CHROME DRIVER: context path not null = " + ChromeDriverUtility.contextPath);
 			classLogger.info("##CHROME DRIVER: starting feUrl = " + feUrl);

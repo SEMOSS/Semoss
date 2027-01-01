@@ -27,15 +27,22 @@
  *******************************************************************************/
 package prerna.reactor.frame.r;
 
+import java.io.File;
+
 import org.apache.logging.log4j.Logger;
 
 import prerna.ds.r.RDataTable;
+import prerna.ds.r.RSyntaxHelper;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.AssetUtility;
 import prerna.util.Utility;
 
+/**
+ * Saves one column of an R frame as a lookup table, which LookupMatch searches
+ * for the closest values. The files are written to the insight, user or project
+ * space the caller names, under the file name given.
+ */
 public class LookupGenerateReactor extends AbstractRFrameReactor {
 	private static final String CLASS_NAME = LookupGenerateReactor.class.getName();
 	private Logger logger = null;
@@ -63,7 +70,7 @@ public class LookupGenerateReactor extends AbstractRFrameReactor {
 		String column = getColumn();
 		// clean column name
 		if (column.contains("__")) {
-			column = column.split("__")[1];
+			column = column.substring(column.indexOf("__") + 2);
 		}
 
 		// get the location to save
@@ -71,9 +78,7 @@ public class LookupGenerateReactor extends AbstractRFrameReactor {
 		// if security enables, you need proper permissions
 		// this takes in the insight and does a user check that the user has access to
 		// perform the operations
-		String assetFolder = AssetUtility.getRootFolderPath(this.insight, space, true);
-		String fileName = Utility.normalizePath(this.keyValue.get(keysToGet[1]));
-		String filePath = assetFolder + "/" + fileName;
+		String filePath = getSpaceFile(this.keyValue.get(keysToGet[1]), space, true).getPath().replace("\\", "/");
 
 		// load the script
 		String base = Utility.getBaseFolder().replace("\\", "/");
@@ -82,21 +87,33 @@ public class LookupGenerateReactor extends AbstractRFrameReactor {
 		script.append("source(\"" + base + "/R/Lookup/fuzzy_lookup.r" + "\");");
 		script.append("prepare_catalog(");
 		script.append(frameName + ", ");
-		script.append("catalog_fn=" + "\"" + filePath + "\"" + ", ");
-		script.append("catalog_col=" + "\"" + column + "\"");
+		script.append("catalog_fn=" + RSyntaxHelper.quote(filePath) + ", ");
+		script.append("catalog_col=" + RSyntaxHelper.quote(column));
 		script.append(")");
 
 		logger.info("Running script to generate lookup table.");
 
+		File catalogFile = new File(filePath + ".qs");
+		long savedBefore = catalogFile.lastModified();
 		this.rJavaTranslator.runR(script.toString());
 		this.addExecutedCode(script.toString());
-//		String output = this.rJavaTranslator.runRAndReturnOutput(script.toString());
-//		logger.info(output);
+		// R saves no table when the frame is empty or too large, or when the script
+		// fails
+		if (!catalogFile.isFile() || catalogFile.lastModified() == savedBefore) {
+			throw new IllegalArgumentException("Could not generate the lookup table "
+					+ this.keyValue.get(this.keysToGet[1]) + " from the column " + column);
+		}
 
 		return NounMetadata.getSuccessNounMessage("Successfully generated Lookup Table.");
 	}
 
-	// get column using key "COLUMN"
+	/**
+	 * Reads the name of the column to save from the column key.
+	 *
+	 * @return the column name as the caller gave it, which can start with the frame
+	 *         name and two underscores
+	 * @throws IllegalArgumentException when no column is given
+	 */
 	private String getColumn() {
 		GenRowStruct columnGRS = this.store.getGenRowStruct(keysToGet[0]);
 		if (columnGRS != null && !columnGRS.isEmpty()) {

@@ -33,7 +33,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -44,7 +43,6 @@ import java.sql.Connection;
 import java.sql.Timestamp;
 import java.time.OffsetDateTime;
 import java.time.ZonedDateTime;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -72,11 +70,10 @@ import prerna.auth.access.PermissionProblem;
 import prerna.auth.access.PermissionSubject;
 import prerna.auth.access.PermissionTargetResource;
 import prerna.engine.api.IEngine;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.usage.ModelUsageCost;
 import prerna.engine.impl.pipeline.PlatformOperation;
+import prerna.util.ConnectionUtils;
 import prerna.util.QueryExecutionUtility;
-import prerna.util.SystemEngineRegistry;
 
 /**
  * The permission an engine gives an app or another engine, which the app's
@@ -85,7 +82,7 @@ import prerna.util.SystemEngineRegistry;
  * what the engine proxy's check reads back. Each test is one rule of
  * docs/platform_services/engine_access.md.
  */
-class EngineDelegatedPermissionUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+class EngineDelegatedPermissionUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	private static final String ENGINE_ID = "ordersdb";
 	private static final String MODEL_ID = "ordersmodel";
@@ -98,9 +95,6 @@ class EngineDelegatedPermissionUnitTests extends AbstractSecurityUtilsUnitTestsS
 	private static final String SKILL_ID = "ordersskill";
 	private static final String AGENT_ID = "ordersagent";
 
-	private IRDBMSEngine securityDb;
-	private List<String> tables = new ArrayList<>();
-
 	private User admin;
 	private User owner;
 	private User editor;
@@ -110,8 +104,6 @@ class EngineDelegatedPermissionUnitTests extends AbstractSecurityUtilsUnitTestsS
 
 	@BeforeEach
 	void setup() throws Exception {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		owner = UnitTestSecurityAuthUtils.createUser("owner", false);
 		editor = UnitTestSecurityAuthUtils.createUser("editor", false);
@@ -136,8 +128,6 @@ class EngineDelegatedPermissionUnitTests extends AbstractSecurityUtilsUnitTestsS
 	@AfterEach
 	void cleanup() throws Exception {
 		prices.close();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	@Test
@@ -166,7 +156,7 @@ class EngineDelegatedPermissionUnitTests extends AbstractSecurityUtilsUnitTestsS
 
 		assertEquals(AccessPermissionEnum.READ_ONLY,
 				SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
-		assertEquals(1, SecurityEngine2EngineUtils.getEngineGrantees(ENGINE_ID).size());
+		assertEquals(1, SecurityEngine2EngineUtils.getGrantees(ENGINE_ID, false).size());
 	}
 
 	@Test
@@ -455,7 +445,7 @@ class EngineDelegatedPermissionUnitTests extends AbstractSecurityUtilsUnitTestsS
 		// the other owner's level stays
 		assertEquals(AccessPermissionEnum.READ_ONLY,
 				SecurityCachedAccessUtils.getDelegatedPermission(EngineGrantee.ofProject(APP_ID), ENGINE_ID));
-		assertEquals(1, SecurityEngine2EngineUtils.getEngineGrantees(ENGINE_ID).size());
+		assertEquals(1, SecurityEngine2EngineUtils.getGrantees(ENGINE_ID, false).size());
 	}
 
 	@Test
@@ -991,9 +981,7 @@ class EngineDelegatedPermissionUnitTests extends AbstractSecurityUtilsUnitTestsS
 			assertFalse(securityDb.getQueryUtil().tableExists(conn, "PROJECTENGINEPERMISSION", securityDb.getDatabase(),
 					securityDb.getSchema()));
 		} finally {
-			if (securityDb.isConnectionPooling()) {
-				conn.close();
-			}
+			ConnectionUtils.closeConnectionIfPooling(securityDb, conn);
 		}
 		assertEquals(0, QueryExecutionUtility
 				.queryList(securityDb, "SELECT ID FROM MODELUSAGELIMIT WHERE LIMITTYPE = 'PROJECT'", ps -> {

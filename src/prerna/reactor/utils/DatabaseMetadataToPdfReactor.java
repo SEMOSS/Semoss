@@ -67,6 +67,11 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.EngineSyncUtility;
 import prerna.util.Utility;
 
+/**
+ * Creates a PDF report of a database that lists its tables and columns, with
+ * the data types, logical names and description of each column, and gives it to
+ * the user to download. The user has to be an owner of the database.
+ */
 public class DatabaseMetadataToPdfReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(DatabaseMetadataToPdfReactor.class);
@@ -163,7 +168,7 @@ public class DatabaseMetadataToPdfReactor extends AbstractReactor {
 			descriptions = Collections.emptyMap();
 		}
 
-		// now we will create the html of what we want to export
+		// create the html that the pdf is made from
 		String databaseName = getPreferredEngineValue(engineInfo, "engine_name", "database_name");
 		String databaseSubType = getPreferredEngineValue(engineInfo, "engine_subtype", "database_subtype");
 		String descriptionText = getPreferredEngineValue(engineInfo, "description", "description");
@@ -279,10 +284,8 @@ public class DatabaseMetadataToPdfReactor extends AbstractReactor {
 		// keep track for deleting at the end
 		List<String> tempPaths = new ArrayList<>();
 
-		String insightFolder = this.insight.getInsightFolder();
-		String random = Utility.getRandomString(5);
-		String tempXhtmlPath = insightFolder + DIR_SEPARATOR + random + ".html";
-		String outputFileLocation = insightFolder + DIR_SEPARATOR + "Database_Metadata.pdf";
+		String tempXhtmlPath = getExportFile(Utility.getRandomString(5) + ".html").getPath();
+		String outputFileLocation = getExportFile("Database_Metadata_" + databaseId + ".pdf").getPath();
 		File tempXhtml = new File(tempXhtmlPath);
 
 		try {
@@ -290,7 +293,8 @@ public class DatabaseMetadataToPdfReactor extends AbstractReactor {
 				FileUtils.writeStringToFile(tempXhtml, htmlBuilder.toString(), StandardCharsets.UTF_8);
 				tempPaths.add(tempXhtmlPath);
 			} catch (IOException ex) {
-				classLogger.error("Error writing html file", ex);
+				classLogger.error("Failed to write the metadata report of database {} to html file {}", databaseId,
+						tempXhtmlPath, ex);
 				throw new IllegalArgumentException("Error saving the database metamodel as an html file", ex);
 			}
 
@@ -307,7 +311,8 @@ public class DatabaseMetadataToPdfReactor extends AbstractReactor {
 				renderer.createPDF(fos);
 				logger.info("Done converting html to PDF...");
 			} catch (Exception ex) {
-				classLogger.error("Unable to convert from html to pdf due to error {}", ex.getMessage(), ex);
+				classLogger.error("Failed to convert the metadata report of database {} from html to pdf", databaseId,
+						ex);
 				throw new IllegalArgumentException("Error converting the database metamodel html file to pdf", ex);
 			}
 		} finally {
@@ -335,6 +340,16 @@ public class DatabaseMetadataToPdfReactor extends AbstractReactor {
 		return new NounMetadata(downloadKey, PixelDataType.CONST_STRING, PixelOperationType.FILE_DOWNLOAD);
 	}
 
+	/**
+	 * Reads a value of the engine as text, from a second key when the first one has
+	 * no value.
+	 *
+	 * @param engineInfo   the details of the engine
+	 * @param preferredKey the key to read first
+	 * @param fallbackKey  the key to read when the first one has no value, or null
+	 *                     for none
+	 * @return the value, or empty text when neither key has one
+	 */
 	private static String getPreferredEngineValue(Map<String, Object> engineInfo, String preferredKey,
 			String fallbackKey) {
 		Object value = engineInfo.get(preferredKey);
@@ -344,6 +359,14 @@ public class DatabaseMetadataToPdfReactor extends AbstractReactor {
 		return getValueOrEmpty(value);
 	}
 
+	/**
+	 * Reads a value that is a collection.
+	 *
+	 * @param map the map to read from
+	 * @param key the key of the value
+	 * @return the collection, or an empty one when the value is missing or is not a
+	 *         collection
+	 */
 	private static Collection<?> getCollectionValue(Map<String, Object> map, String key) {
 		Object value = map.get(key);
 		if (value instanceof Collection) {
@@ -352,12 +375,26 @@ public class DatabaseMetadataToPdfReactor extends AbstractReactor {
 		return Collections.emptyList();
 	}
 
+	/**
+	 * Returns a value as text.
+	 *
+	 * @param value the value, or null
+	 * @return its text, or empty text for null
+	 */
 	private static String getValueOrEmpty(Object value) {
 		return value == null ? "" : value.toString();
 	}
 
+	/**
+	 * Returns a value as text that can be put into the html of the report. The
+	 * report is read as XML, which only knows the basic character entities and does
+	 * not allow most control characters, so those are left out.
+	 *
+	 * @param value the value, or null
+	 * @return its text with the markup characters escaped, or empty text for null
+	 */
 	private static String escapeHtml(Object value) {
-		return StringEscapeUtils.escapeHtml4(getValueOrEmpty(value));
+		return StringEscapeUtils.escapeXml10(getValueOrEmpty(value));
 	}
 
 }

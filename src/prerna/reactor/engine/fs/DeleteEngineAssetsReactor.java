@@ -50,6 +50,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
+import prerna.util.git.GitRepoGuard;
 import prerna.util.git.GitRepoUtils;
 
 public class DeleteEngineAssetsReactor extends AbstractReactor {
@@ -115,7 +116,7 @@ public class DeleteEngineAssetsReactor extends AbstractReactor {
 		String author = accessToken.getResolvedUsername();
 
 		// Stage the file deletions in git
-		try (Git git = Git.open(new File(versionGitFolder))) {
+		try (Git git = GitRepoGuard.open(new File(versionGitFolder))) {
 			git.add().addFilepattern(".").setUpdate(true).call();
 		} catch (Exception e) {
 			classLogger.error("Error staging deleted files in git for engine {}", engineId, e);

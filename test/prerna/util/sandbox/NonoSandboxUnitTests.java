@@ -33,10 +33,18 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.when;
 
+import java.io.BufferedReader;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,7 +55,18 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
 
+import prerna.auth.AccessToken;
+import prerna.auth.AuthProvider;
+import prerna.auth.User;
+import prerna.util.SymlinkHelper;
+import prerna.util.Utility;
+
+/**
+ * Tests the folders, the copies and the command line that run a script under
+ * nono. The tests that start nono are skipped where it is not installed.
+ */
 class NonoSandboxUnitTests {
 
 	@Test
@@ -107,7 +126,9 @@ class NonoSandboxUnitTests {
 
 		Path proj = temp.resolve("project/App2");
 		Files.createDirectories(proj);
-		Files.writeString(proj.resolve("data.txt"), "v1");
+		Path hostData = Files.writeString(proj.resolve("data.txt"), "v1");
+		// the worker edits a file that is older than its deposit
+		Files.setLastModifiedTime(hostData, FileTime.fromMillis(1_700_000_000_000L));
 
 		Path outsideSecret = temp.resolve("outside.txt");
 		Files.writeString(outsideSecret, "do-not-overwrite");
@@ -115,7 +136,8 @@ class NonoSandboxUnitTests {
 		assertTrue(transporter.transport(proj.toString(), false));
 		Path rwCopy = ws.depositPath(proj.toString(), false);
 
-		// Simulate worker modifying existing file, creating new file, and planting a symlink
+		// Simulate worker modifying existing file,
+		// creating new file, and planting a symlink
 		Files.writeString(rwCopy.resolve("data.txt"), "v2-edited-by-worker");
 		Files.writeString(rwCopy.resolve("new_output.csv"), "a,b\n1,2\n");
 		Files.createSymbolicLink(rwCopy.resolve("evil_link.txt"), outsideSecret);
@@ -165,7 +187,8 @@ class NonoSandboxUnitTests {
 		assertFalse(allNetCmd.contains("--allow-domain"));
 		assertFalse(allNetCmd.contains("--block-net"));
 
-		// Environment scrubbing pins TMPDIR and HOME inside workspace and sets secrets file when given
+		// Environment scrubbing pins TMPDIR and HOME inside
+		// workspace and sets secrets file when given
 		Path secretsDir = Files.createDirectories(temp.resolve("sandbox-secrets"));
 		Map<String, String> env = new HashMap<>();
 		env.put("PATH", "/usr/bin:/bin");
@@ -183,12 +206,10 @@ class NonoSandboxUnitTests {
 	}
 
 	@Test
-	void liveNonoEnforcesLandlockReadWriteReadOnlyAndBlockNet(@TempDir Path temp) throws Exception {
+	void liveNonoEnforcesLandlockReadWriteReadOnlyAndBlockNet() throws Exception {
 		Assumptions.assumeTrue(isNonoAvailable(), "nono is not installed or cannot run a sandboxed command here");
 
-		// Use a workspace under user home cache (not /tmp) to avoid host /tmp implicit grants
-		Path base = Files.createTempDirectory(
-				Files.createDirectories(Path.of(System.getProperty("user.home"), ".cache")), "nono-junit-");
+		Path base = createLiveTestFolder("nono-junit-");
 		try {
 			NonoWorkspace ws = new NonoWorkspace(base.resolve("ws"), base.resolve("io"));
 			NonoTransporter transporter = new NonoTransporter(ws);
@@ -206,32 +227,34 @@ class NonoSandboxUnitTests {
 			Path rwDeposited = ws.depositPath(rwProj.toString(), false);
 			Path roDeposited = ws.depositPath(roProj.toString(), true);
 
-			String script = String.join("\n",
-					"set -u",
+			String script = String.join("\n", "set -u",
 					// 1. Secret outside grants must fail
 					"if cat '" + secretFile + "' >/dev/null 2>&1; then echo FAIL_SECRET_READ; exit 10; fi",
 					"echo OK_SECRET_BLOCKED",
 					// 2. Read deposited RO file succeeds, write to RO dir fails
 					"RO_VAL=$(cat '" + roDeposited.resolve("readme.txt") + "')",
 					"test \"$RO_VAL\" = 'hello-ro' || { echo FAIL_RO_READ; exit 11; }",
-					"if echo bad > '" + roDeposited.resolve("mut.txt") + "' 2>/dev/null; then echo FAIL_RO_WRITE; exit 12; fi",
+					"if echo bad > '" + roDeposited.resolve("mut.txt")
+							+ "' 2>/dev/null; then echo FAIL_RO_WRITE; exit 12; fi",
 					"echo OK_RO_ENFORCED",
 					// 3. Read + write in deposited RW dir succeeds
 					"RW_VAL=$(cat '" + rwDeposited.resolve("in.txt") + "')",
 					"test \"$RW_VAL\" = 'hello-rw' || { echo FAIL_RW_READ; exit 13; }",
-					"printf 'from-nono' > '" + rwDeposited.resolve("out.txt") + "'",
-					"echo OK_RW_WRITE");
+					"printf 'from-nono' > '" + rwDeposited.resolve("out.txt") + "'", "echo OK_RW_WRITE");
 
 			NonoCommandBuilder.Options opts = new NonoCommandBuilder.Options("nono", false, List.of(), List.of());
 			List<String> cmd = NonoCommandBuilder.forShellExec(opts, ws, ws.rwRoot(), script);
 			ProcessBuilder pb = new ProcessBuilder(cmd);
 			pb.directory(ws.rwRoot().toFile());
 			NonoCommandBuilder.configureEnvironment(pb.environment(), ws, true, null);
-			// Keep stderr separate so nono's startup banner does not mix into Python's stdout protocol.
+			// stderr goes to its own file: nono's startup banner stays out of the stdout
+			// the test reads, and a failure can still show why nono stopped
+			Path errors = base.resolve("nono-errors.txt");
+			pb.redirectError(errors.toFile());
 			Process p = pb.start();
 			String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
 			assertTrue(p.waitFor(15, TimeUnit.SECONDS), "nono command timed out: " + out);
-			assertEquals(0, p.exitValue(), "nono probe failed:\n" + out);
+			assertEquals(0, p.exitValue(), "nono probe failed:\n" + out + Files.readString(errors));
 			assertTrue(out.contains("OK_SECRET_BLOCKED"), out);
 			assertTrue(out.contains("OK_RO_ENFORCED"), out);
 			assertTrue(out.contains("OK_RW_WRITE"), out);
@@ -251,9 +274,10 @@ class NonoSandboxUnitTests {
 		NonoTransporter transporter = new NonoTransporter(ws);
 		Path proj = Files.createDirectories(temp.resolve("project/App3"));
 		Path hostNote = Files.writeString(proj.resolve("note.txt"), "initial");
-		// "initial" and "updated" have the same length, so only the modified time tells the edit apart.
-		// A fixed past time keeps the two writes from landing in the same millisecond.
-		Files.setLastModifiedTime(hostNote, java.nio.file.attribute.FileTime.fromMillis(1_700_000_000_000L));
+		// "initial" and "updated" have the same length, so only the
+		// modified time tells the edit apart. A fixed past time
+		// keeps the two writes from landing in the same millisecond.
+		Files.setLastModifiedTime(hostNote, FileTime.fromMillis(1_700_000_000_000L));
 
 		// Before deposit, resolves to host path unchanged
 		assertEquals(proj.toString(), transporter.resolveSandboxPath(proj.toString()));
@@ -262,7 +286,8 @@ class NonoSandboxUnitTests {
 		String mapped = transporter.resolveSandboxPath(proj.toString());
 		assertEquals(ws.depositPath(proj.toString(), false).toString(), mapped);
 
-		// Existing subpath and not-yet-created output subpath both resolve under the deposit
+		// Existing subpath and not-yet-created output
+		// subpath both resolve under the deposit
 		assertEquals(Path.of(mapped, "note.txt").toString(),
 				transporter.resolveSandboxPath(proj.resolve("note.txt").toString()));
 		assertEquals(Path.of(mapped, "subdir/new.output").toString(),
@@ -278,33 +303,21 @@ class NonoSandboxUnitTests {
 		Assumptions.assumeTrue(isNonoAvailable(), "nono is not installed or cannot run a sandboxed command here");
 		Assumptions.assumeTrue(Files.exists(Path.of("/usr/bin/python3")), "/usr/bin/python3 required");
 
-		Path base = Files.createTempDirectory(
-				Files.createDirectories(Path.of(System.getProperty("user.home"), ".cache")), "nono-py-");
+		Path base = createLiveTestFolder("nono-py-");
 		try {
 			NonoWorkspace ws = new NonoWorkspace(base.resolve("ws"), base.resolve("io"));
 			NonoTransporter transporter = new NonoTransporter(ws);
 			Path dynProj = Files.createDirectories(base.resolve("dyn-proj"));
 			Files.writeString(dynProj.resolve("dyn_helper.py"), "ANSWER = 99\n");
 
-			String pyScript = String.join("\n",
-					"import os, socket, sys",
-					"x = 123",
-					"print('READY', flush=True)",
-					"dep = sys.stdin.readline().strip()",
-					"sys.path.insert(0, dep)",
-					"import dyn_helper",
+			String pyScript = String.join("\n", "import os, socket, sys", "x = 123", "print('READY', flush=True)",
+					"dep = sys.stdin.readline().strip()", "sys.path.insert(0, dep)", "import dyn_helper",
 					"assert x == 123 and dyn_helper.ANSWER == 99",
-					"with open(os.path.join(dep, 'created.txt'), 'w') as f: f.write('live-edit')",
-					"try:",
-					"    s = socket.create_connection(('1.1.1.1', 443), timeout=1)",
-					"    s.close()",
-					"    print('FAIL_NET', flush=True); sys.exit(20)",
-					"except OSError:",
-					"    pass",
-					"print('PHASE2_OK', flush=True)",
-					"sys.stdin.readline()",
-					"assert not os.path.exists(os.path.join(dep, 'dyn_helper.py'))",
-					"print('REVOKE_OK', flush=True)");
+					"with open(os.path.join(dep, 'created.txt'), 'w') as f: f.write('live-edit')", "try:",
+					"    s = socket.create_connection(('1.1.1.1', 443), timeout=1)", "    s.close()",
+					"    print('FAIL_NET', flush=True); sys.exit(20)", "except OSError:", "    pass",
+					"print('PHASE2_OK', flush=True)", "sys.stdin.readline()",
+					"assert not os.path.exists(os.path.join(dep, 'dyn_helper.py'))", "print('REVOKE_OK', flush=True)");
 
 			NonoCommandBuilder.Options opts = new NonoCommandBuilder.Options("nono", false, List.of(), List.of());
 			List<String> cmd = NonoCommandBuilder.forShellExec(opts, ws, ws.rwRoot(),
@@ -312,13 +325,16 @@ class NonoSandboxUnitTests {
 			ProcessBuilder pb = new ProcessBuilder(cmd);
 			pb.directory(ws.rwRoot().toFile());
 			NonoCommandBuilder.configureEnvironment(pb.environment(), ws, true, null);
-			// Keep stderr separate so nono's startup banner does not mix into Python's stdout protocol.
+			// stderr goes to its own file: nono's startup banner stays out of the stdout
+			// the test reads, and a failure can still show why nono stopped
+			Path errors = base.resolve("nono-errors.txt");
+			pb.redirectError(errors.toFile());
 			Process p = pb.start();
-			try (var reader = new java.io.BufferedReader(
+			try (var reader = new BufferedReader(
 					new java.io.InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));
 					var writer = new java.io.BufferedWriter(
 							new java.io.OutputStreamWriter(p.getOutputStream(), StandardCharsets.UTF_8))) {
-				assertEquals("READY", reader.readLine());
+				assertNextLine("READY", reader, errors);
 
 				// Mid-session deposit while Python is alive
 				assertTrue(transporter.transport(dynProj.toString(), false));
@@ -326,7 +342,7 @@ class NonoSandboxUnitTests {
 				writer.write(deposited + "\n");
 				writer.flush();
 
-				assertEquals("PHASE2_OK", reader.readLine());
+				assertNextLine("PHASE2_OK", reader, errors);
 				assertEquals(1, transporter.fetchBack(dynProj.toString()));
 				assertEquals("live-edit", Files.readString(dynProj.resolve("created.txt")));
 
@@ -335,7 +351,7 @@ class NonoSandboxUnitTests {
 				writer.write("CHECK_REVOKE\n");
 				writer.flush();
 
-				assertEquals("REVOKE_OK", reader.readLine());
+				assertNextLine("REVOKE_OK", reader, errors);
 			}
 			assertTrue(p.waitFor(10, TimeUnit.SECONDS));
 			assertEquals(0, p.exitValue());
@@ -381,7 +397,8 @@ class NonoSandboxUnitTests {
 	void nonoSecretsBlocksSsrfAndEnforcesAdminNetworkPolicy(@TempDir Path temp) throws Exception {
 		NonoWorkspace ws = new NonoWorkspace(temp.resolve("ws"), temp.resolve("io"));
 
-		// SSRF syntax rejection: loopback, IMDS, RFC1918, raw IP, localhost, .local, .internal
+		// SSRF syntax rejection: loopback, IMDS,
+		// RFC1918, raw IP, localhost, .local, .internal
 		for (String bad : List.of("127.0.0.1", "169.254.169.254", "10.0.0.1", "192.168.1.5", "localhost",
 				"db.localhost", "vault.internal", "printer.local", "singlelabel", "::1")) {
 			assertFalse(NonoSecrets.isSafePublicHost(bad, h -> List.of()), "must reject " + bad);
@@ -389,25 +406,27 @@ class NonoSandboxUnitTests {
 		// DNS-resolved private/loopback/IMDS rejection
 		assertFalse(NonoSecrets.isSafePublicHost("rebind.example.com",
 				h -> List.of(java.net.InetAddress.getLoopbackAddress())));
-		assertFalse(NonoSecrets.isSafePublicHost("imds.example.com",
-				h -> {
-					try {
-						return List.of(java.net.InetAddress.getByAddress(new byte[] { (byte) 169, (byte) 254, (byte) 169, (byte) 254 }));
-					} catch (Exception e) {
-						throw new RuntimeException(e);
-					}
-				}));
+		assertFalse(NonoSecrets.isSafePublicHost("imds.example.com", h -> {
+			try {
+				return List.of(java.net.InetAddress
+						.getByAddress(new byte[] { (byte) 169, (byte) 254, (byte) 169, (byte) 254 }));
+			} catch (Exception e) {
+				throw new RuntimeException(e);
+			}
+		}));
 		assertTrue(NonoSecrets.isSafePublicHost("api.openweathermap.org", h -> List.of()));
 
 		NonoSecrets.SecretSpec spec = new NonoSecrets.SecretSpec("abc12345", "API_KEY", "secret-val",
 				List.of("api.openweathermap.org", "evil.example.com"), "header", null, null, null);
 
-		// Admin --block-net (allowNetwork=false, empty allowDomains) must NOT be overridden by project secrets
+		// Admin --block-net (allowNetwork=false, empty allowDomains) must NOT be
+		// overridden by project secrets
 		NonoSecrets.Bundle blocked = NonoSecrets.prepare(ws, "blocked", List.of(spec), false, List.of(),
 				h -> List.of());
 		assertFalse(blocked.hasSecrets());
 
-		// Admin NONO_ALLOW_DOMAINS restricts secret hosts when NONO_ALLOW_ALL_NETWORK=false
+		// Admin NONO_ALLOW_DOMAINS restricts secret
+		// hosts when NONO_ALLOW_ALL_NETWORK=false
 		NonoSecrets.Bundle subset = NonoSecrets.prepare(ws, "subset", List.of(spec), false,
 				List.of("api.openweathermap.org"), h -> List.of());
 		assertTrue(subset.hasSecrets());
@@ -416,7 +435,8 @@ class NonoSandboxUnitTests {
 		assertFalse(subsetJson.contains("evil.example.com"));
 		NonoSecrets.cleanup(subset);
 
-		// When NONO_ALLOW_ALL_NETWORK=true, NONO_ALLOW_DOMAINS is ignored for secrets too (SSRF still enforced)
+		// When NONO_ALLOW_ALL_NETWORK=true, NONO_ALLOW_DOMAINS is ignored for secrets
+		// too (SSRF still enforced)
 		NonoSecrets.SecretSpec mixedSpec = new NonoSecrets.SecretSpec("abc12345", "API_KEY", "secret-val",
 				List.of("api.openweathermap.org", "bar.example.com", "127.0.0.1"), "header", null, null, null);
 		NonoSecrets.Bundle allNetSecrets = NonoSecrets.prepare(ws, "allnet", List.of(mixedSpec), true,
@@ -439,7 +459,8 @@ class NonoSandboxUnitTests {
 		assertThrows(IllegalArgumentException.class, () -> NonoCommandBuilder.forShellExec(
 				new NonoCommandBuilder.Options("nono", false, List.of(), List.of()), ws, outsideHostDir, "ls"));
 
-		// Python worker command must pass --allowed-client-pid for SO_PEERCRED verification
+		// Python worker command must pass
+		// --allowed-client-pid for SO_PEERCRED verification
 		List<String> pyCmd = NonoCommandBuilder.forPythonWorker(
 				new NonoCommandBuilder.Options("nono", false, List.of(), List.of()), ws, ws.rwRoot(),
 				"/usr/bin/python3", "/opt/semosshome/py", "9999", "p_1", "15", "INFO", ws.ioDir().resolve("w.sock"));
@@ -447,7 +468,8 @@ class NonoSandboxUnitTests {
 		assertTrue(pidIdx > 0 && pidIdx + 1 < pyCmd.size());
 		assertEquals(Long.toString(ProcessHandle.current().pid()), pyCmd.get(pidIdx + 1));
 
-		// Runaway output (yes) must be bounded in RAM and terminated quickly (no OOM, no 20s stall)
+		// Runaway output (yes) must be bounded in RAM
+		// and terminated quickly (no OOM, no 20s stall)
 		Assumptions.assumeTrue(Files.exists(Path.of("/usr/bin/yes")), "/usr/bin/yes required");
 		Process proc = new ProcessBuilder("/usr/bin/yes").redirectErrorStream(true).start();
 		long startMs = System.currentTimeMillis();
@@ -473,17 +495,64 @@ class NonoSandboxUnitTests {
 		// Leaf symlink inside sandbox must be rejected by copyFromSandboxNoFollow
 		Path linkLeaf = ws.rwRoot().resolve("leak.txt");
 		Files.createSymbolicLink(linkLeaf, hostSecret);
-		assertThrows(java.io.IOException.class,
-				() -> NonoTransporter.copyFromSandboxNoFollow(ws.rwRoot(), Path.of("leak.txt"),
-						hostOrig.resolve("leak.txt")));
+		assertThrows(java.io.IOException.class, () -> NonoTransporter.copyFromSandboxNoFollow(ws.rwRoot(),
+				Path.of("leak.txt"), hostOrig.resolve("leak.txt")));
 
-		// Parent directory symlink inside sandbox must be rejected by copyToSandboxNoFollow
+		// Parent directory symlink inside sandbox
+		// must be rejected by copyToSandboxNoFollow
 		Path linkDir = ws.rwRoot().resolve("sub");
 		Files.createSymbolicLink(linkDir, hostTargetDir);
-		assertThrows(java.io.IOException.class,
-				() -> NonoTransporter.copyToSandboxNoFollow(hostOrig.resolve("a.txt"), ws.rwRoot(),
-						Path.of("sub/a.txt")));
+		assertThrows(java.io.IOException.class, () -> NonoTransporter.copyToSandboxNoFollow(hostOrig.resolve("a.txt"),
+				ws.rwRoot(), Path.of("sub/a.txt")));
 		assertFalse(Files.exists(hostTargetDir.resolve("a.txt")));
+	}
+
+	@Test
+	void aLinkInPlaceOfAFolderAboveADepositIsNotFollowed(@TempDir Path temp) throws Exception {
+		NonoWorkspace ws = new NonoWorkspace(temp.resolve("ws"), temp.resolve("io"));
+		NonoTransporter transporter = new NonoTransporter(ws);
+		Path proj = Files.createDirectories(temp.resolve("project/App"));
+		Files.writeString(proj.resolve("note.txt"), "mine");
+		assertTrue(transporter.transport(proj.toString(), false));
+
+		// the worker replaces the folder above its
+		// copy with a link to a folder of the server
+		Path server = Files.createDirectories(temp.resolve("server/App"));
+		Files.writeString(server.resolve("secret.txt"), "secret");
+		Path above = ws.depositPath(proj.toString(), false).getParent();
+		org.apache.commons.io.FileUtils.deleteDirectory(above.toFile());
+		Files.createSymbolicLink(above, server.getParent());
+		Files.writeString(proj.resolve("later.txt"), "added on the host");
+
+		assertEquals(0, transporter.syncBack(proj.toString()));
+		assertFalse(Files.exists(proj.resolve("secret.txt")));
+		transporter.refreshFromHost();
+		assertFalse(transporter.transport(proj.toString(), false));
+		assertFalse(Files.exists(server.resolve("later.txt")));
+		transporter.revoke(proj.toString());
+		assertEquals("secret", Files.readString(server.resolve("secret.txt")));
+	}
+
+	@Test
+	void oneFileIsFetchedWithoutFollowingALink(@TempDir Path temp) throws Exception {
+		NonoWorkspace ws = new NonoWorkspace(temp.resolve("ws"), temp.resolve("io"));
+		NonoTransporter transporter = new NonoTransporter(ws);
+		Path folder = Files.createDirectories(temp.resolve("insight"));
+		Files.writeString(folder.resolve("data.csv"), "a,b");
+		assertTrue(transporter.transport(folder.toString(), false));
+		Path host = folder.resolve("plot.png");
+		Path copy = Path.of(transporter.resolveSandboxPath(host.toString()));
+
+		assertFalse(transporter.fetchFile(host.toString()));
+		Files.writeString(copy, "picture");
+		assertTrue(transporter.fetchFile(host.toString()));
+		assertEquals("picture", Files.readString(host));
+
+		Files.delete(host);
+		Files.delete(copy);
+		Files.createSymbolicLink(copy, Files.writeString(temp.resolve("secret.txt"), "secret"));
+		assertFalse(transporter.fetchFile(host.toString()));
+		assertFalse(Files.exists(host));
 	}
 
 	@Test
@@ -491,8 +560,7 @@ class NonoSandboxUnitTests {
 	void liveNonoBaseHardeningProfileBlocksHostTmpWrite() throws Exception {
 		Assumptions.assumeTrue(isNonoAvailable(), "nono is not installed or cannot run a sandboxed command here");
 
-		Path base = Files.createTempDirectory(
-				Files.createDirectories(Path.of(System.getProperty("user.home"), ".cache")), "nono-tmp-");
+		Path base = createLiveTestFolder("nono-tmp-");
 		try {
 			NonoWorkspace ws = new NonoWorkspace(base.resolve("ws"), base.resolve("io"));
 			Path baseProfile = NonoSecrets.writeBaseHardeningProfile(ws, "tmptest");
@@ -514,6 +582,37 @@ class NonoSandboxUnitTests {
 			assertTrue(out.contains("OK_DEVNULL"), out);
 			assertFalse(Files.exists(Path.of(probeFile)));
 			NonoSecrets.cleanupFile(baseProfile);
+		} finally {
+			org.apache.commons.io.FileUtils.deleteQuietly(base.toFile());
+		}
+	}
+
+	@Test
+	void liveNonoCommandHasTheNameAndEmailOfTheUser() throws Exception {
+		Assumptions.assumeTrue(isNonoAvailable(), "nono is not installed or cannot run a sandboxed command here");
+
+		Path base = createLiveTestFolder("nono-git-");
+		try (MockedStatic<Utility> utility = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
+			utility.when(() -> Utility.getDIHelperProperty(anyString())).thenReturn(null);
+			utility.when(() -> Utility.getDIHelperProperty("NONO_ROOT_DIR")).thenReturn(base.toString());
+			AccessToken login = new AccessToken();
+			login.setProvider(AuthProvider.GITHUB);
+			login.setId("user");
+			login.setUsername("Sam Smith");
+			login.setEmail("sam@example.com");
+			User user = new User();
+			user.setAccessToken(login);
+			SymlinkHelper helper = mock(SymlinkHelper.class);
+			when(helper.getUser()).thenReturn(user);
+			when(helper.getUserChrootFolder()).thenReturn(base.resolve("user").toString());
+			when(helper.getTransporter())
+					.thenReturn(new NonoTransporter(new NonoWorkspace(base.resolve("user"), base.resolve("user/io"))));
+
+			ExecResult result = new NonoSandbox(helper).exec(null,
+					"echo \"$GIT_AUTHOR_NAME <$GIT_AUTHOR_EMAIL>, $GIT_COMMITTER_NAME <$GIT_COMMITTER_EMAIL>\"", 30);
+
+			assertTrue(result.success(), result.output());
+			assertEquals("Sam Smith <sam@example.com>, Sam Smith <sam@example.com>", result.output().trim());
 		} finally {
 			org.apache.commons.io.FileUtils.deleteQuietly(base.toFile());
 		}
@@ -544,16 +643,17 @@ class NonoSandboxUnitTests {
 		Files.createDirectories(hostDir.resolve("portals"));
 		Path hostIndex = hostDir.resolve("portals/index.html");
 		Files.writeString(hostIndex, "<html>old template (short)</html>");
-		Files.setLastModifiedTime(hostIndex, java.nio.file.attribute.FileTime.fromMillis(1_700_000_000_000L));
+		Files.setLastModifiedTime(hostIndex, FileTime.fromMillis(1_700_000_000_000L));
 
 		assertTrue(transporter.transport(hostDir.toString(), false));
 		Path sandboxIndex = Path.of(transporter.resolveSandboxPath(hostIndex.toString()));
 		assertEquals("<html>old template (short)</html>", Files.readString(sandboxIndex));
 
-		// Simulate WriteFile editing the host file directly with newer mtime and different size
+		// Simulate WriteFile editing the host file
+		// directly with newer mtime and different size
 		String updated = "<html>brand new prime sieve app with much more content</html>";
 		Files.writeString(hostIndex, updated);
-		Files.setLastModifiedTime(hostIndex, java.nio.file.attribute.FileTime.fromMillis(1_700_000_010_000L));
+		Files.setLastModifiedTime(hostIndex, FileTime.fromMillis(1_700_000_010_000L));
 
 		// Post-Python syncBack must NOT revert the newer host file
 		assertEquals(0, transporter.syncBack(hostDir.toString()));
@@ -569,22 +669,59 @@ class NonoSandboxUnitTests {
 		assertEquals("x = 42\n", Files.readString(sandboxTempPy));
 	}
 
+	/** Puts a value in single quotes, so that a shell reads it as one word. */
 	private static String shellQuote(String s) {
 		return "'" + s.replace("'", "'\"'\"'") + "'";
 	}
 
-	/** The {@code true} program on this machine: macOS has it only in /usr/bin, some Linux images only in /bin. */
+	/**
+	 * The {@code true} program on this machine: macOS has it only in /usr/bin, some
+	 * Linux images only in /bin.
+	 */
 	private static String trueProgram() {
 		return Files.isExecutable(Path.of("/usr/bin/true")) ? "/usr/bin/true" : "/bin/true";
 	}
 
+	/**
+	 * Creates the folder a live test works in, under {@code user.home}, which the
+	 * Maven test run points at the build folder. It is not a {@code @TempDir},
+	 * because nono grants access to the system's temporary folders on its own.
+	 *
+	 * <p>
+	 * The sandboxed command gets a {@code HOME} inside this folder, and nono keeps
+	 * its own state under {@code HOME}. On macOS nono lets every command read
+	 * {@code /private}, where {@code /tmp} and {@code /var} really are, and it
+	 * refuses to start when its state would be in there. The test is skipped when
+	 * this folder is in {@code /private}.
+	 */
+	private static Path createLiveTestFolder(String prefix) throws IOException {
+		Path parent = Files.createDirectories(Path.of(System.getProperty("user.home"), ".cache")).toRealPath();
+		Assumptions.assumeFalse(OS.MAC.isCurrentOs() && parent.startsWith("/private"),
+				() -> "nono does not start on macOS with its HOME under /private: " + parent);
+		return Files.createTempDirectory(parent, prefix);
+	}
+
+	/**
+	 * Reads the next line the sandboxed command printed and checks it. A failure
+	 * shows what the command wrote to its error file.
+	 */
+	private static void assertNextLine(String expected, BufferedReader reader, Path errors) throws IOException {
+		String line = reader.readLine();
+		assertEquals(expected, line, "the sandboxed command wrote these errors:\n" + Files.readString(errors));
+	}
+
+	/**
+	 * Tells whether nono is installed and can run a command in its sandbox on this
+	 * machine.
+	 */
 	private static boolean isNonoAvailable() {
 		try {
 			Process p = new ProcessBuilder("nono", "--version").redirectErrorStream(true).start();
 			if (!p.waitFor(5, TimeUnit.SECONDS) || p.exitValue() != 0) {
 				return false;
 			}
-			// Run a command that does nothing, to verify the sandbox (Landlock on Linux, Seatbelt on macOS) works here
+			// Run a command that does nothing, to verify the sandbox (Landlock on Linux,
+			// Seatbelt on macOS) works here
 			Process probe = new ProcessBuilder("nono", "run", "--no-diagnostics", "--no-rollback", "--block-net", "--",
 					trueProgram()).redirectErrorStream(true).start();
 			return probe.waitFor(10, TimeUnit.SECONDS) && probe.exitValue() == 0;

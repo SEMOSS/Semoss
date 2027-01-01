@@ -28,7 +28,6 @@
 package prerna.auth.utils.reactors.admin;
 
 import java.io.File;
-import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -61,7 +60,7 @@ import prerna.util.ZipUtils;
 
 /**
  * Exports an app as a single zip file for an admin, whatever permission the
- * admin holds on it. The archive holds the app's asset files at its root, with
+ * admin holds on it. The archive holds the app's asset folder and, beside it,
  * the app's metadata, its dependencies, the agent files of an agent, and its
  * smss file; the version history is never included. The project stays open
  * while it is zipped. The export is recorded in the audit trail once the
@@ -120,29 +119,26 @@ public class AdminExportProjectAppReactor extends AbstractReactor {
 		String baseProjectDir = baseFolder + Constants.PROJECT_FOLDER;
 		String projectAssetFolder = AssetUtility.getProjectAssetsFolder(projectName, projectId);
 
-		String outputDir = this.insight.getInsightFolder();
-		String zipFilePath = outputDir + "/" + projectNameAndId + ARCHIVE_SUFFIX;
+		String zipFilePath = getExportFile(projectNameAndId + ARCHIVE_SUFFIX).getPath();
 
-		ZipOutputStream zos = null;
-		try {
-			logger.info("Can export this project w/o closing... ");
+		logger.info("Can export this project w/o closing... ");
 
-			logger.info("Zipping project app files...");
-			zos = ZipUtils.zipFolder(projectAssetFolder, zipFilePath, null, null);
+		logger.info("Zipping project app files...");
+		try (ZipOutputStream zos = ZipUtils.zipFolder(projectAssetFolder, zipFilePath, null, null)) {
 			logger.info("Done zipping project app files...");
 
 			logger.info("Grabbing project metadata to write to temporary file to zip...");
 			Map<String, Object> projectMeta = SecurityProjectUtils.getAggregateProjectMetadata(projectId, null, false);
 			// With no folder prefix the metadata, dependency and agent files sit at
 			// the top level of the archive, next to the asset folder
-			ZipUtils.zipObjectToFile(zos, null, outputDir + "/" + projectName + IEngine.METADATA_FILE_SUFFIX,
+			ZipUtils.zipObjectToFile(zos, null, getExportFile(projectName + IEngine.METADATA_FILE_SUFFIX).getPath(),
 					projectMeta);
 			logger.info("Done zipping project metadata...");
 
 			logger.info("Grabbing project dependencies to write to temporary file to zip...");
 			List<Map<String, Object>> projectDependencies = SecurityCatalogDependencyUtils
 					.getDependencyDetails(projectId, false);
-			ZipUtils.zipObjectToFile(zos, null, outputDir + "/" + projectName + IEngine.DEPENDENCIES_FILE_SUFFIX,
+			ZipUtils.zipObjectToFile(zos, null, getExportFile(projectName + IEngine.DEPENDENCIES_FILE_SUFFIX).getPath(),
 					projectDependencies);
 			logger.info("Done zipping project dependencies...");
 
@@ -153,19 +149,12 @@ public class AdminExportProjectAppReactor extends AbstractReactor {
 			ZipUtils.addToZipFile(smss, zos);
 			logger.info("Done zipping project smss files...");
 			logger.info("Zipping Complete");
+		} catch (SemossPixelException | IllegalArgumentException e) {
+			// these messages are written for the user
+			throw e;
 		} catch (Exception e) {
 			classLogger.error("Failed to export project {} to archive {}", projectId, zipFilePath, e);
-			throw new SemossPixelException("Error occurred generating zip file. Detailed message = " + e.getMessage());
-		} finally {
-			try {
-				if (zos != null) {
-					zos.flush();
-					zos.close();
-				}
-			} catch (IOException e) {
-				classLogger.error("Failed to finish writing the export archive {} for project {}", zipFilePath,
-						projectId, e);
-			}
+			throw new SemossPixelException("Error occurred generating zip file for project " + projectId, e);
 		}
 
 		IProject.PROJECT_TYPE projectType = project.getProjectType();

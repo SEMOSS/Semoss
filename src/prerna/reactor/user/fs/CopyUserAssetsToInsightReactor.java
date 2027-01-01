@@ -28,28 +28,28 @@
 package prerna.reactor.user.fs;
 
 import java.io.File;
-import java.io.IOException;
 import java.util.List;
 
-import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.ReactorKeysEnum;
-import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
+import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
+/**
+ * Copies files of the signed in user's assets to the top of the insight folder.
+ * Each copy keeps its file name, leaves out the folders it came from, and
+ * replaces a file of that name. With strict script sources on, a list that
+ * holds an R or Python file is refused before anything is copied.
+ */
 public class CopyUserAssetsToInsightReactor extends AbstractReactor {
-
-	private static final Logger classLogger = LogManager.getLogger(CopyUserAssetsToInsightReactor.class);
 
 	public CopyUserAssetsToInsightReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FILE_PATH.getKey() };
@@ -66,7 +66,6 @@ public class CopyUserAssetsToInsightReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Unable to find user asset app");
 		}
 
-		// Retrieve all file paths and contents
 		List<String> filePaths = getNounAsStringList(this.keysToGet[0]);
 
 		if (filePaths == null || filePaths.isEmpty()) {
@@ -75,16 +74,14 @@ public class CopyUserAssetsToInsightReactor extends AbstractReactor {
 
 		String insightFolder = this.insight.getInsightFolder();
 		String assetFolder = AssetUtility.getUserAssetFolder(project.getProjectName(), project.getProjectId());
-		// Check strict script source settings once
 		boolean strictScriptSource = Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.STRICT_SCRIPT_SOURCE));
 
-		// we will iterate here so that we dont have partial asset changes
+		// refuse the whole list before anything is copied
 		for (int i = 0; i < filePaths.size(); i++) {
 			String rawFileName = filePaths.get(i).trim();
 			String fileName = Utility.normalizePath(rawFileName);
 
-			// limit saving R/Py Files in prod - no new files can be created but they can be
-			// sourced
+			// with strict script sources on, R and Python files can be run but not saved
 			if (strictScriptSource) {
 				String extension = FilenameUtils.getExtension(fileName);
 				if ("py".equalsIgnoreCase(extension) || "R".equalsIgnoreCase(extension)) {
@@ -93,7 +90,7 @@ public class CopyUserAssetsToInsightReactor extends AbstractReactor {
 			}
 		}
 
-		// iterate each fileName/content pair
+		// copy each file
 		for (int i = 0; i < filePaths.size(); i++) {
 			String rawFileName = filePaths.get(i).trim();
 			String fileName = Utility.normalizePath(rawFileName);
@@ -104,26 +101,12 @@ public class CopyUserAssetsToInsightReactor extends AbstractReactor {
 				fileName = fileName.substring(1);
 			}
 
-			String filePath = assetFolder + "/" + fileName;
-			File file = new File(filePath);
-
-			String insightFilePath = insightFolder + "/" + file.getName();
-			File insightFile = new File(insightFilePath);
-
-			try {
-				FileUtils.copyFile(file, insightFile);
-			} catch (IOException e) {
-				classLogger.error("Failed to copy user asset '{}' into insight folder: {}", fileName, e.getMessage(),
-						e);
-				NounMetadata error = NounMetadata.getErrorNounMessage("Unable to save file: " + fileName);
-				SemossPixelException exception = new SemossPixelException(error);
-				exception.setContinueThreadOfExecution(false);
-				throw exception;
-			}
+			File file = Utility.fileInFolder(assetFolder, fileName);
+			File insightFile = Utility.fileInFolder(insightFolder, file.getName());
+			FileSystemUtil.copyResolvedFile(file.getPath(), insightFile.getPath(), true);
 		}
 
-		NounMetadata retNoun = NounMetadata.getSuccessNounMessage("Success!");
-		return retNoun;
+		return NounMetadata.getSuccessNounMessage("Success!");
 	}
 
 	@Override

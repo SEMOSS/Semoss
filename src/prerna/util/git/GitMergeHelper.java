@@ -99,7 +99,8 @@ public class GitMergeHelper {
 	 */
 	public static void merge(String localRepository, String startPoint, String branchName, int numAttempts,
 			int maxAttempts, boolean delete) {
-		try (Git thisGit = Git.open(new File(localRepository)); Repository thisRepo = thisGit.getRepository()) {
+		try (Git thisGit = GitRepoGuard.open(new File(localRepository));
+				Repository thisRepo = thisGit.getRepository()) {
 			Ref startRef = thisRepo.findRef(startPoint);
 
 			CheckoutCommand cc = thisGit.checkout();
@@ -206,7 +207,7 @@ public class GitMergeHelper {
 		File dirFile = new File(repository);
 		Git thisGit = null;
 		try {
-			thisGit = Git.open(dirFile);
+			thisGit = GitRepoGuard.open(dirFile);
 		} catch (IOException e) {
 			classLogger.error("Failed to open git repository at {} to abort merge", repository, e);
 		}

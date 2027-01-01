@@ -33,6 +33,8 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Pattern;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -41,40 +43,48 @@ import org.apache.tinkerpop.gremlin.structure.io.IoCore;
 
 import prerna.algorithm.api.ITableDataFrame;
 import prerna.ds.TinkerFrame;
+import prerna.ds.r.RSyntaxHelper;
 import prerna.ds.rdbms.h2.H2Frame;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
+/**
+ * Copies a grid frame or a graph frame into R, as a data.table or as an igraph
+ * object, and returns the name of the R variable. Any other type of frame is
+ * refused.
+ *
+ * <p>
+ * The inputs to the reactor are:
+ * </p>
+ * <ul>
+ * <li>table name for the synchronized frame, which is optional</li>
+ * <li>working directory, which is optional and only used for a graph frame, as
+ * a path in the insight folder</li>
+ * </ul>
+ */
 public class SynchronizeToRReactor extends AbstractRFrameReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(SynchronizeToRReactor.class);
-
-	/**
-	 * <p>
-	 * This reactor takes a frame and synchronizes it to an r frame
-	 * </p>
-	 *
-	 * <p>
-	 * The inputs to the reactor are:
-	 * </p>
-	 * <ul>
-	 * <li>table name for the synchronized frame</li>
-	 * <li>working directory, which is optional and only used for tinker frame</li>
-	 * </ul>
-	 */
 
 	// keys used to retrieve user input
 	private static final String R_DATA_TABLE_NAME = "rDataTable";
 	private static final String WORKING_DIRECTORY = "Wd";
 
+	/** A name that a variable of R can have without quotes around it. */
+	private static final Pattern R_NAME = Pattern.compile("(\\p{L}|\\.(?![0-9]))[\\p{L}0-9._]*");
+
 	// this variable is used for synchronizing from tinker
 	public static final String R_GRAQH_FOLDERS = "R_GRAQH_FOLDERS";
 
 	// counter variable will be used for assigning default r data table names
-	private static long counter = 0;
+	private static final AtomicLong counter = new AtomicLong();
+
+	public SynchronizeToRReactor() {
+		this.keysToGet = new String[] { R_DATA_TABLE_NAME, WORKING_DIRECTORY };
+	}
 
 	@Override
 	public NounMetadata execute() {
@@ -106,36 +116,65 @@ public class SynchronizeToRReactor extends AbstractRFrameReactor {
 	//////////////////////////////////////////////////////////////////////
 	//////////////////////////////////////////////////////////////////////
 
+	/**
+	 * Reads the name the frame gets in R.
+	 *
+	 * @return the name the caller gave, or a default one
+	 * @throws IllegalArgumentException when R cannot have a variable with the name
+	 */
 	private String getSyncedTableName() {
 		// see if defined as individual key
 		GenRowStruct tableNameGrs = this.store.getGenRowStruct(R_DATA_TABLE_NAME);
 		if (tableNameGrs != null) {
 			if (tableNameGrs.size() > 0) {
-				return tableNameGrs.get(0).toString();
+				String name = tableNameGrs.get(0).toString();
+				if (!R_NAME.matcher(name).matches()) {
+					throw new IllegalArgumentException("The name of a table in R starts with a letter and only has "
+							+ "letters, digits, dots and underscores");
+				}
+				return name;
 			}
 		}
 		return getDefaultName();
 	}
 
+	/**
+	 * Makes a name for the R variable from a counter that all insights share.
+	 *
+	 * @return the name, such as {@code df_0}
+	 */
 	private String getDefaultName() {
 		// TODO: need to check variable names
 		// make sure default name won't override
-		return "df_" + counter++;
+		return "df_" + counter.getAndIncrement();
 	}
 
-	// wd needed to synchronize from tinker
+	/**
+	 * Finds the folder a graph is written to on its way to R. The caller can name
+	 * one in the insight folder, and otherwise a new one is used.
+	 *
+	 * @return the full path of the folder, which is never the insight folder itself
+	 */
 	private String getWd() {
 		// see if working directory has been defined
-		GenRowStruct WdGrs = this.store.getGenRowStruct(WORKING_DIRECTORY);
-		if (WdGrs != null) {
-			if (WdGrs.size() > 0) {
-				return WdGrs.get(0).toString();
+		GenRowStruct wdGrs = this.store.getGenRowStruct(WORKING_DIRECTORY);
+		if (wdGrs != null && !wdGrs.isEmpty()) {
+			String insightFolder = this.insight.getInsightFolder();
+			File folder = Utility.fileInFolder(insightFolder, wdGrs.get(0).toString());
+			// the graph is never written directly in the folder of the insight
+			if (!folder.equals(new File(insightFolder))) {
+				return folder.getPath();
 			}
 		}
 		return getDefaultWd();
 	}
 
-	// get default wd is none is defined and original frame is tinker
+	/**
+	 * Makes the path of a folder with a random name in the base folder. The folder
+	 * itself is not created.
+	 *
+	 * @return the full path
+	 */
 	private String getDefaultWd() {
 		String baseFolder = getBaseFolder();
 		String randomDir = Utility.getRandomString(22);
@@ -149,10 +188,15 @@ public class SynchronizeToRReactor extends AbstractRFrameReactor {
 	//////////////////////////////////////////////////////////////////////
 	//////////////////////////////////////////////////////////////////////
 
-	// this method used to go from h2 to r
+	/**
+	 * Writes a grid frame to a temporary TSV file and loads that file into R as a
+	 * data.table with the column names of the frame.
+	 *
+	 * @param frame          the grid frame, which must be an {@link H2Frame}
+	 * @param rDataTableName the name of the variable in R
+	 * @throws IllegalStateException when the frame cannot be written to the file
+	 */
 	private void synchronizeGridToR(ITableDataFrame frame, String rDataTableName) {
-		long start = java.lang.System.currentTimeMillis();
-		// logger.info("Synchronizing H2Frame to R data.table...");
 		// cast frame to an h2 frame
 		H2Frame gridFrame = (H2Frame) frame;
 
@@ -162,8 +206,6 @@ public class SynchronizeToRReactor extends AbstractRFrameReactor {
 		StringBuilder selectors = new StringBuilder();
 		String[] colSelectors = gridFrame.getColumnHeaders();
 		for (int selectIndex = 0; selectIndex < colSelectors.length; selectIndex++) {
-			// TODO: lots of assumptions around a single table
-			// TODO: lots of assumptions around a single table
 			// TODO: lots of assumptions around a single table
 			String colSelector = colSelectors[selectIndex];
 			if (colSelector.contains("__")) {
@@ -182,67 +224,77 @@ public class SynchronizeToRReactor extends AbstractRFrameReactor {
 		String random = Utility.getRandomString(10);
 		String outputLocation = Utility.getBaseFolder().replace("\\", "/") + DIR_SEPARATOR + "R" + DIR_SEPARATOR
 				+ "Temp" + DIR_SEPARATOR + "output" + random + ".tsv";
-		try {
-			gridFrame.getBuilder().runQuery("CALL CSVWRITE('" + outputLocation + "', 'SELECT " + selectors + " FROM "
-					+ gridFrame.getName() + "', 'charset=UTF-8 fieldDelimiter= fieldSeparator=' || CHAR(9));");
-		} catch (Exception e) {
-			classLogger.error("Failed to export grid frame {} to temporary TSV {} for R synchronization.",
-					gridFrame.getName(), outputLocation, e);
-		}
-		this.rJavaTranslator.executeEmptyR("library(data.table);");
-		this.rJavaTranslator.executeEmptyR(rDataTableName + " <- fread(\"" + outputLocation + "\", sep=\"\t\");");
 		File f = new File(Utility.normalizePath(outputLocation));
-		f.delete();
+		try {
+			try {
+				gridFrame.getBuilder()
+						.runQuery("CALL CSVWRITE('" + outputLocation + "', 'SELECT " + selectors + " FROM "
+								+ gridFrame.getName()
+								+ "', 'charset=UTF-8 fieldDelimiter= fieldSeparator=' || CHAR(9));");
+			} catch (Exception e) {
+				classLogger.error("Failed to export grid frame {} to temporary TSV {} for R synchronization.",
+						gridFrame.getName(), outputLocation, e);
+				throw new IllegalStateException("Could not export the frame " + gridFrame.getName() + " to R", e);
+			}
+			this.rJavaTranslator.executeEmptyR("library(data.table);");
+			this.rJavaTranslator.executeEmptyR(rDataTableName + " <- fread(\"" + outputLocation + "\", sep=\"\t\");");
+		} finally {
+			f.delete();
+		}
 		this.rJavaTranslator.executeEmptyR("setDT(" + rDataTableName + ")");
 
-		// modify the headers to be what they used to be because the query
-		// return everything in
-		// all upper case which may not be accurate
+		// the query can return the headers in upper case, so they are set to the ones
+		// of the frame
 		String[] currHeaders = this.rJavaTranslator.getColumns(rDataTableName);
 		renameColumn(rDataTableName, currHeaders, colSelectors, false);
 		storeVariable("GRID_NAME", new NounMetadata(rDataTableName, PixelDataType.CONST_STRING));
-
-		long end = java.lang.System.currentTimeMillis();
-		// logger.info("Done synchronizing to R data.table...");
-		// logger.debug("Time to finish synchronizing to R data.table " +
-		// (end-start) + "ms");
-
 	}
 
-	// this method used to go from Tinker to r
+	/**
+	 * Writes a graph frame to a GraphML file and loads that file into R as an
+	 * igraph object. The working directory of R is changed for that and set back
+	 * afterwards.
+	 *
+	 * @param frame          the graph frame
+	 * @param rDataTableName the name of the variable in R
+	 * @param wd             the folder to write the file to
+	 * @throws IllegalArgumentException when R does not have the igraph package
+	 * @throws IllegalStateException    when the graph cannot be written or loaded
+	 */
 	private void synchronizeGraphToR(ITableDataFrame frame, String rDataTableName, String wd) {
 		java.io.File file = new File(wd);
 		String curWd = null;
 		try {
-			// logger.info("Trying to start R.. ");
-			// logger.info("Successfully started R");
-
 			// get the current directory
 			// we need to switch out of this to write the graph file
 			// but want to go back to this original one
 			curWd = this.rJavaTranslator.getString("getwd()");
 
 			// create this directory
-			file.mkdir();
+			boolean newFolder = file.mkdirs();
 			String fileName = writeGraph(frame, wd);
 
 			wd = wd.replace("\\", "/");
 
 			// set the working directory
-			this.rJavaTranslator.executeEmptyR("setwd(\"" + wd + "\")");
+			this.rJavaTranslator.executeEmptyR(RSyntaxHelper.setWorkingDirectory(wd));
 			// load the library
 			Object ret = this.rJavaTranslator.executeR("library(\"igraph\");");
 			if (ret == null) {
-				FileSystemUtil.deleteFolderIfExists(wd);
-				throw new ClassNotFoundException("Package igraph could not be found!");
+				new File(file, fileName).delete();
+				if (newFolder) {
+					file.delete();
+				}
+				throw new IllegalArgumentException("Package igraph could not be found!");
 			}
 			String loadGraphScript = rDataTableName + "<- read_graph(\"" + fileName + "\", \"graphml\");";
-			java.lang.System.out.println(" Load !! " + loadGraphScript);
+			classLogger.debug("Loading the graph into R with: {}", Utility.cleanLogString(loadGraphScript));
 			// load the graph
 			this.rJavaTranslator.executeEmptyR(loadGraphScript);
 			this.rJavaTranslator.executeEmptyR(rDataTableName);
 
-			System.out.println("Successfully synchronized, your graph is now available as " + rDataTableName);
+			classLogger.info("Synchronized the graph of frame {} to R as {}", frame.getName(),
+					Utility.cleanLogString(rDataTableName));
 			// store the graph name for future use
 			storeVariable("GRAPH_NAME", new NounMetadata(rDataTableName, PixelDataType.CONST_STRING));
 
@@ -253,23 +305,28 @@ public class SynchronizeToRReactor extends AbstractRFrameReactor {
 			}
 			graphLocs.add(wd);
 			storeVariable(R_GRAQH_FOLDERS, new NounMetadata(graphLocs, PixelDataType.CONST_STRING));
+		} catch (IllegalArgumentException ex) {
+			throw ex;
 		} catch (Exception ex) {
-			classLogger.error("Failed to synchronize graph frame {} to R in working directory {}.", frame.getName(), wd,
-					ex);
+			classLogger.error("Failed to synchronize graph frame {} to R in working directory {}.", frame.getName(),
+					Utility.cleanLogString(wd), ex);
+			throw new IllegalStateException("Could not load the graph " + frame.getName() + " into R", ex);
 		} finally {
 			// reset back to the original wd
 			if (curWd != null) {
-				this.rJavaTranslator.executeEmptyR("setwd(\"" + curWd + "\")");
+				this.rJavaTranslator.executeEmptyR(RSyntaxHelper.setWorkingDirectory(curWd));
 			}
 		}
-		// java.lang.System.setSecurityManager(reactorManager);
 	}
 
 	/**
-	 * Serialize the TinkerGraph in GraphML format
-	 * 
-	 * @param directory
-	 * @return
+	 * Writes a graph frame to a new GraphML file in a folder.
+	 *
+	 * @param frame     the frame to write
+	 * @param directory the full path of the folder, which must exist
+	 * @return the name of the file without its folder, or null when the frame is
+	 *         not a graph frame
+	 * @throws IllegalStateException when the file cannot be written
 	 */
 	public String writeGraph(ITableDataFrame frame, String directory) {
 		String absoluteFileName = null;
@@ -282,18 +339,29 @@ public class SynchronizeToRReactor extends AbstractRFrameReactor {
 				os = new FileOutputStream(fileName);
 				graph.io(IoCore.graphml()).writer().normalize(true).create().writeGraph(os, graph);
 			} catch (Exception ex) {
-				classLogger.error("Failed to serialize graph frame {} to GraphML file {}.", frame.getName(), fileName,
-						ex);
+				classLogger.error("Failed to serialize graph frame {} to GraphML file {}.", frame.getName(),
+						Utility.cleanLogString(fileName), ex);
+				throw new IllegalStateException("Could not write the graph " + frame.getName() + " to a file", ex);
 			} finally {
 				try {
 					if (os != null) {
 						os.close();
 					}
 				} catch (IOException e) {
-					classLogger.error("Failed to close GraphML output stream for file {}.", fileName, e);
+					classLogger.error("Failed to close GraphML output stream for file {}.",
+							Utility.cleanLogString(fileName), e);
 				}
 			}
 		}
 		return absoluteFileName;
+	}
+
+	@Override
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition()
+				.description("Copies a grid frame or a graph frame into R and returns the name of the R variable")
+				.key(R_DATA_TABLE_NAME, "The name of the variable in R. A name is made when none is given")
+				.key(WORKING_DIRECTORY,
+						"The folder in the insight folder that a graph frame is written to on its way to R");
 	}
 }

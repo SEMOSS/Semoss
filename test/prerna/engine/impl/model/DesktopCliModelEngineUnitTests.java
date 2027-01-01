@@ -167,6 +167,23 @@ class DesktopCliModelEngineUnitTests {
 	}
 
 	@Test
+	void anAnswerThatFollowsTheCallsSchemaIsTheWholeText() throws Exception {
+		Map<String, Object> schema = Map.of("type", "object");
+		ask(open("claude", "sonnet"), Map.of("schema", schema));
+		Map<String, Object> step = startNextStep();
+		assertEquals(schema, step.get("responseSchema"));
+		// fields with the names a tool answer uses are part of the caller's own object
+		String reply = "{\"message\":\"\",\"tool_calls\":[]}";
+		DesktopStepRegistry.get().progress(this.client, (String) step.get("stepId"), 0, reply.substring(0, 10));
+		assertEquals(List.of(chunk("content", Map.of("content", reply.substring(0, 10)))), streamed());
+
+		answer(step, answerText(reply));
+
+		assertEquals(reply, this.call.get().getStringResponse());
+		assertEquals(chunk("content", Map.of("content", reply.substring(10))), streamed().get(0));
+	}
+
+	@Test
 	void aCallThatTurnsStreamingOffStreamsNothing() throws Exception {
 		ask(open("claude", "sonnet"), Map.of("stream", false));
 		Map<String, Object> step = startNextStep();
@@ -191,6 +208,40 @@ class DesktopCliModelEngineUnitTests {
 
 		assertEquals("There are 12 rows.", this.call.get().getStringResponse());
 		assertEquals(200, this.call.get().getNumberOfTokensInPrompt());
+	}
+
+	@Test
+	void anAnswerThatIgnoresTheCallsSchemaIsAskedForOnceMore() throws Exception {
+		ask(open("claude", "sonnet"), Map.of("schema", Map.of("type", "object")));
+		answer(startNextStep(), answerText("There are 12 rows."));
+
+		Map<String, Object> second = startNextStep();
+		assertTrue(second.get("messages").toString()
+				.contains("could not be read: the final answer is not one JSON object that matches its schema"));
+		answer(second, answerText("Sorry, here it is: {\"rows\":12}"));
+
+		assertEquals("{\"rows\":12}", this.call.get().getStringResponse());
+	}
+
+	@Test
+	void aSchemaIsForTheFinalAnswerAndNotForAToolCall() throws Exception {
+		ask(open("ollama", "gemma4"), Map.of("tools", List.of(READ_TABLE), "schema", Map.of("type", "object")));
+
+		answer(startNextStep(), new DesktopStepAnswer("Looking it up.", 75, 15, 0, 0, 0,
+				List.of(new DesktopParsedAnswer.ToolCall("ReadTable", Map.of("table", "SALES")))));
+
+		assertEquals(AskModelEngineResponse.TOOL, this.call.get().getMessageType());
+	}
+
+	@Test
+	void aSecondAnswerThatIgnoresTheSchemaFailsTheCall() throws Exception {
+		ask(open("ollama", "gemma4"), Map.of("tools", List.of(READ_TABLE), "schema", Map.of("type", "object")));
+		answer(startNextStep(), answerText("There are 12 rows."));
+		answer(startNextStep(), answerText("There are 12 rows."));
+
+		assertEquals(
+				"The answer of Ollama could not be read: the final answer is not one JSON object that matches its schema",
+				failure().getMessage());
 	}
 
 	@Test

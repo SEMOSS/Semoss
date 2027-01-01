@@ -59,7 +59,6 @@ import prerna.engine.api.IEngine;
 import prerna.forms.UpdateFormReactor;
 import prerna.io.connector.surveymonkey.SurveyMonkeyListSurveysReactor;
 import prerna.om.Insight;
-import prerna.poi.main.helper.excel.GetExcelFormReactor;
 import prerna.query.querystruct.delete.DeleteReactor;
 import prerna.query.querystruct.update.reactors.UpdateReactor;
 import prerna.reactor.algorithms.CreateNLPVizReactor;
@@ -600,9 +599,6 @@ public class ReactorFactory {
 		reactorHash.put("ParseMetamodel", ParseMetamodelReactor.class);
 		reactorHash.put("ExtractAppMeta", ExtractDatabaseMetaReactor.class);
 		reactorHash.put("NLPInstanceCache", NLPInstanceCacheReactor.class);
-
-		// Excel Data validation
-		reactorHash.put("GetExcelForm", GetExcelFormReactor.class);
 
 		// Database Uploading
 		reactorHash.put("ExternalJdbcSchema", ExternalJdbcSchemaReactor.class);

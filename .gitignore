@@ -75,6 +75,8 @@ social.properties
 /vector/**
 *.mv.db
 *.trace.db
+# The location database is added on each server, so it stays out of git
+/GeoIp2Artifacts/
 # The InsightCache folder must exist but ships empty, so only its .gitkeep is tracked
 InsightCache/*
 !InsightCache/.gitkeep

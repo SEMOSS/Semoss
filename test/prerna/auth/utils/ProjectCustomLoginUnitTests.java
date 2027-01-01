@@ -39,29 +39,23 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.google.gson.JsonObject;
 
 import prerna.auth.User;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.usertracking.AuditEventType;
 import prerna.usertracking.UserAuditTrailUtils;
-import prerna.util.SystemEngineRegistry;
 
 /**
  * Tests a project's custom login flag: a project has no login page of its own
  * until one of its owners, or an admin, says it does, each change is audited,
  * and project lists carry the flag.
  */
-class ProjectCustomLoginUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+class ProjectCustomLoginUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	private static final String PROJECT_ID = "loginproject";
-
-	private IRDBMSEngine securityDb;
-	private List<String> tables = new ArrayList<>();
 
 	private User admin;
 	private User owner;
@@ -69,21 +63,12 @@ class ProjectCustomLoginUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	@BeforeEach
 	void setup() throws Exception {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-
 		admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		owner = UnitTestSecurityAuthUtils.createUser("owner", false);
 		editor = UnitTestSecurityAuthUtils.createUser("editor", false);
 
 		UnitTestSecurityAuthUtils.createProject(PROJECT_ID, PROJECT_ID, owner);
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(owner, PROJECT_ID, "editorid", "EDIT");
-	}
-
-	@AfterEach
-	void cleanup() throws Exception {
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	@Test

@@ -27,19 +27,14 @@
  *******************************************************************************/
 package prerna.reactor.export;
 
-import java.io.File;
-import java.io.IOException;
-import java.io.StringWriter;
-import java.nio.file.Files;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
 import java.util.Vector;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
-import org.apache.commons.io.FileUtils;
-import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.algorithm.api.ITableDataFrame;
@@ -59,52 +54,40 @@ import prerna.sablecc2.om.task.BasicIteratorTask;
 import prerna.sablecc2.om.task.ConstantDataTask;
 import prerna.util.Utility;
 
+/**
+ * Draws a ggplot2 chart in R from the data of a task and returns it as an
+ * embedded image. A frame that is not in R is converted to an R frame first.
+ * The data is {@code plotterframe} in the plot expression, and an
+ * {@code animate} step gives an animated GIF.
+ */
 public class CollectGGPlotReactor extends TaskBuilderReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(CollectGGPlotReactor.class);
-
-	/**
-	 * This class is responsible for collecting data from a task and returning it
-	 */
+	// an animate step with the plus before it, and its arguments, which can hold
+	// calls of their own such as animate(renderer = gifski_renderer())
+	private static final Pattern ANIMATE_STEP = Pattern
+			.compile("\\+\\s*animate\\b(?:\\s*\\((?:[^()]++|\\([^()]*+\\))*+\\))?");
 
 	private int limit = 0;
 
 	public CollectGGPlotReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.GGPLOT.getKey(), ReactorKeysEnum.FORMAT.getKey() };
+		this.keyRequired = new int[] { 1, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
 
-		AbstractRJavaTranslator rJavaTranslator = this.insight
-				.getRJavaTranslator(this.getLogger(this.getClass().getName()));
+		Logger logger = this.getLogger(this.getClass().getName());
+		AbstractRJavaTranslator rJavaTranslator = this.insight.getRJavaTranslator(logger);
 		rJavaTranslator.startR();
 
-		String ggplotCommand = keyValue.get(keysToGet[0]) + "";
+		// the animate step says how to save the plot, so it is taken out of the
+		// expression and the other steps stay as they are
+		Matcher animateStep = ANIMATE_STEP.matcher(keyValue.get(keysToGet[0]));
+		boolean animate = animateStep.find();
+		String ggplotCommand = animateStep.replaceAll("");
 
-		String[] comTokens = ggplotCommand.split("\\+");
-		StringBuilder newCommand = new StringBuilder();
-
-		boolean animate = false;
-
-		for (int tokenIndex = 0; tokenIndex < comTokens.length; tokenIndex++) {
-			String command = comTokens[tokenIndex];
-			String nextCommand = null;
-			if (tokenIndex + 1 < comTokens.length) {
-				nextCommand = comTokens[tokenIndex + 1];
-			}
-			if (!command.contains("animate")) {
-				newCommand.append(command);
-				if (nextCommand != null && !nextCommand.contains("animate")) {
-					newCommand.append(" + ");
-				}
-			} else {
-				animate = true;
-			}
-		}
-
-		ggplotCommand = newCommand.toString();
 		String format = "jpeg";
 		if (animate) {
 			format = "gif";
@@ -114,6 +97,9 @@ public class CollectGGPlotReactor extends TaskBuilderReactor {
 			format = keyValue.get(keysToGet[1]);
 		}
 		this.task = getTask();
+		if (!(task instanceof BasicIteratorTask)) {
+			throw new IllegalArgumentException("A ggplot needs a task that reads its data from a frame");
+		}
 
 		// I neeed to get the basic iterator and then get types from there
 		// need to do a check to see if the frame is in R if not convert to R
@@ -124,7 +110,7 @@ public class CollectGGPlotReactor extends TaskBuilderReactor {
 		// need to also check if it is already there
 		// obviously the issue of synchronization comes but for now
 
-		if (!type.equalsIgnoreCase("R") && !insight.getVarStore().containsKey("R_SYNCHRONIZED")) {
+		if (!type.equalsIgnoreCase("R")) {
 			// move this to R
 			ConvertReactor cr = new ConvertReactor();
 			GenRowStruct grs = new GenRowStruct();
@@ -139,14 +125,6 @@ public class CollectGGPlotReactor extends TaskBuilderReactor {
 			cr.setNounStore(getNounStore());
 			cr.setInsight(this.insight);
 			cr.execute();
-
-			// we shouldn't be auto doing this
-			// use case is i have a python frame and i want to paint a ggplot
-			// insight.getVarStore().put("R_SYNCHRONIZED", new NounMetadata(true,
-			// PixelDataType.BOOLEAN));
-			// // need replace to the frame back
-			// insight.getVarStore().put(Insight.CUR_FRAME_KEY, new NounMetadata(thisFrame,
-			// PixelDataType.FRAME));
 		}
 
 		// I can avoid all this to make a selector
@@ -163,18 +141,12 @@ public class CollectGGPlotReactor extends TaskBuilderReactor {
 
 		// run the ggplot with this frame as the data
 		// we will refer to it as the plotterframe
-		// StringBuilder ggplotter = new StringBuilder("plotterframe <- " + fileName +
-		// ";");
 		StringBuilder ggplotter = new StringBuilder("plotterframe <- " + subDataTable + ";");
 
-		ggplotter = ggplotter.append("{library(\"ggplot2\");"); // library(\"RCurl\");");
+		ggplotter = ggplotter.append("{library(\"ggplot2\");");
 		if (animate) {
 			ggplotter.append("library(\"gganimate\");");
 		}
-
-		// run the ggplot with this frame as the data
-		// we will refer to it as the plotterframe
-		// ggplotter.append("plotterframe <- " + fileName + ";");
 
 		// now it is just running the ggplotter
 		String plotString = Utility.getRandomString(6);
@@ -198,34 +170,31 @@ public class CollectGGPlotReactor extends TaskBuilderReactor {
 		}
 		ggplotter.append("}");
 
-		// run the ggplotter command
-		rJavaTranslator.runRAndReturnOutput(ggplotter.toString());
-
-		// get file name
-		String retFile = rJavaTranslator.runRAndReturnOutput(ggsaveFile);
-
-		// also try to encode it
-		/*
-		 * String encode = "base64Encode(readBin(" + ggsaveFile +
-		 * " , \"raw\", file.info(" + ggsaveFile + ")[1, \"size\"]), \"txt\")";
-		 * 
-		 * String dataURI = rJavaTranslator.runRAndReturnOutput(encode);
-		 * System.out.println(dataURI);
-		 */
-		String ggremove = "rm(" + ggsaveFile + ", txt);detach(\"package:ggplot2\", unload=FALSE);";
+		String ggremove = "rm(plotterframe, " + plotString + ", " + ggsaveFile
+				+ ");detach(\"package:ggplot2\", unload=FALSE);";
 		if (animate) {
 			ggremove = ggremove + "detach(\"package:gganimate\", unload=FALSE);";
 		}
-		// remove the variable
-		rJavaTranslator.runRAndReturnOutput(ggsaveFile);
 
-		// remove the csv
-		// new File(outputFile).delete();
-		// Need to figure out if I am trying to delete the image and URI encode it at
-		// some point..
+		// run the ggplotter command
+		String plotOutput;
+		String plotImage;
+		try {
+			plotOutput = rJavaTranslator.runRAndReturnOutput(ggplotter.toString());
+			plotImage = takePlotImage(ggsaveFile + "." + format);
+		} finally {
+			// remove the variables and detach the libraries, also when the plot fails
+			try {
+				rJavaTranslator.runRAndReturnOutput(ggremove);
+			} catch (RuntimeException e) {
+				logger.warn("Could not clean up the variables of the ggplot in R", e);
+			}
+		}
+		if (plotImage.isEmpty()) {
+			throw new IllegalArgumentException("R did not save the plot. Output of R: " + plotOutput);
+		}
 
 		ConstantDataTask cdt = new ConstantDataTask();
-		// TaskOptions options = new TaskOptions(optionMap);
 		// need to do all the sets
 		cdt.setFormat("TABLE");
 		cdt.setTaskOptions(task.getTaskOptions());
@@ -238,41 +207,21 @@ public class CollectGGPlotReactor extends TaskBuilderReactor {
 
 		Map<String, Object> outputMap = new HashMap<String, Object>();
 
-		// get the insight folder
-		String IF = insight.getInsightFolder();
-		retFile = retFile.split(" ")[1].replace("\"", "").replace("$IF", IF);
-
-		StringWriter sw = new StringWriter();
-		try {
-			// read the file and populate it
-			byte[] bytes = FileUtils.readFileToByteArray(new File(Utility.normalizePath(retFile)));
-			String encodedString = Base64.getEncoder().encodeToString(bytes);
-			String mimeType = "image/png";
-			mimeType = Files.probeContentType(new File(Utility.normalizePath(retFile)).toPath());
-			sw.write("<img src='data:" + mimeType + ";base64," + encodedString + "'>");
-		} catch (IOException e) {
-			classLogger.error("Failed to read and base64 encode the ggplot output image {}", retFile, e);
-		}
-
 		if (animate) {
 			ggplotCommand = ggplotCommand + " + animate";
 		}
 
 		ggplotCommand = ggplotCommand.replace("\"", "\\\"");
-		// remove the variable
-		rJavaTranslator.runRAndReturnOutput(ggremove);
 
 		outputMap.put("headers", new String[] {});
 		outputMap.put("rawHeaders", new String[] {});
-		outputMap.put("values", new String[] { sw.toString() });
+		outputMap.put("values", new String[] { plotImage });
 		outputMap.put("ggplot", ggplotCommand);
 		outputMap.put("format", format);
 
 		// set the output so it can give it
 		cdt.setOutputData(outputMap);
-		new File(Utility.normalizePath(retFile)).delete();
 
-		// delete the pivot later
 		return new NounMetadata(cdt, PixelDataType.FORMATTED_DATA_SET, PixelOperationType.TASK_DATA,
 				PixelOperationType.FILE);
 	}

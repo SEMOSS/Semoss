@@ -55,6 +55,10 @@ import prerna.util.SystemEngineRegistry;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
+/**
+ * Where the token limits of a model are kept: the ones saved in the security
+ * database win over the ones in its smss file.
+ */
 class SecurityModelMetadataUtilsTokenLimitsUnitTests {
 
 	private Connection connection;

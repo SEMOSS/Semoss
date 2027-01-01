@@ -29,18 +29,31 @@ package prerna.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import prerna.auth.User;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.engine.fs.CopyEngineAssetReactor;
 import prerna.reactor.engine.fs.NewEngineAssetsDirectoryReactor;
@@ -85,6 +98,11 @@ import prerna.reactor.user.fs.SaveUserAssetsReactor;
 import prerna.reactor.user.fs.UnzipUserAssetFileReactor;
 import prerna.util.FileSystemUtil.SavedAsset;
 
+/**
+ * Tests that {@link FileSystemUtil} lists, reads, saves, copies, moves, deletes
+ * and downloads files of the root folder it is given only, and the keys of the
+ * reactors built on it.
+ */
 class FileSystemUtilUnitTests {
 
 	@TempDir
@@ -225,5 +243,203 @@ class FileSystemUtilUnitTests {
 		assertEquals("boolean", override.getString("type"), name);
 		assertEquals(expectedDefault, override.getBoolean("default"), name);
 		assertFalse(required.toList().contains("override"), name);
+	}
+
+	/**
+	 * Makes an assets folder with a file, a folder, and links that lead to a file
+	 * and a folder beside it.
+	 */
+	private Path assetsWithLinksOut() throws Exception {
+		Path assets = Files.createDirectories(tempDir.resolve("assets"));
+		Path outside = Files.createDirectories(tempDir.resolve("outside"));
+		Files.writeString(outside.resolve("secret.txt"), "secret");
+		Files.createDirectories(assets.resolve("docs"));
+		Files.writeString(assets.resolve("docs/notes.md"), "content");
+		Files.createSymbolicLink(assets.resolve("docs/link.txt"), outside.resolve("secret.txt"));
+		Files.createSymbolicLink(assets.resolve("docs/linked"), outside);
+		return assets;
+	}
+
+	@Test
+	void aLinkOutOfTheAssetsIsNotCopied() throws Exception {
+		Path assets = assetsWithLinksOut();
+
+		FileSystemUtil.copyAsset(assets.toString(), "docs", "copy", false);
+
+		assertEquals("content", Files.readString(assets.resolve("copy/notes.md")));
+		assertFalse(Files.exists(assets.resolve("copy/link.txt"), LinkOption.NOFOLLOW_LINKS));
+		assertFalse(Files.exists(assets.resolve("copy/linked"), LinkOption.NOFOLLOW_LINKS));
+	}
+
+	@Test
+	void aCopiedDirectoryKeepsItsTimesOnlyWhenAsked() throws Exception {
+		Path source = Files.createDirectories(tempDir.resolve("source"));
+		FileTime written = FileTime.fromMillis(1_700_000_000_000L);
+		Files.setLastModifiedTime(Files.writeString(source.resolve("notes.md"), "content"), written);
+
+		FileSystemUtil.copyDirectory(source.toFile(), tempDir.resolve("kept").toFile(), source.toString());
+		FileSystemUtil.copyDirectory(source.toFile(), tempDir.resolve("new").toFile(), source.toString(), false);
+
+		assertEquals(written, Files.getLastModifiedTime(tempDir.resolve("kept/notes.md")));
+		assertTrue(Files.getLastModifiedTime(tempDir.resolve("new/notes.md")).compareTo(written) > 0);
+	}
+
+	@Test
+	void aFileOutsideTheAssetsIsNotReadWrittenOrMoved() throws Exception {
+		String assets = assetsWithLinksOut().toString();
+
+		for (String path : new String[] { "../outside/secret.txt", "docs/link.txt", "docs/linked/secret.txt" }) {
+			assertThrows(IllegalArgumentException.class, () -> FileSystemUtil.getAssetAsString(assets, path), path);
+			assertThrows(IllegalArgumentException.class, () -> FileSystemUtil.getAssetAsBase64(assets, path), path);
+			assertThrows(IllegalArgumentException.class,
+					() -> FileSystemUtil.copyAsset(assets, path, "taken.txt", false), path);
+			assertThrows(IllegalArgumentException.class,
+					() -> FileSystemUtil.copyAsset(assets, "docs/notes.md", path, true), path);
+			assertThrows(IllegalArgumentException.class,
+					() -> FileSystemUtil.renameAsset(assets, path, "taken.txt", false), path);
+		}
+		assertEquals("secret", Files.readString(tempDir.resolve("outside/secret.txt")));
+	}
+
+	@Test
+	void deletingALinkKeepsWhatItPointsTo() throws Exception {
+		Path assets = assetsWithLinksOut();
+
+		FileSystemUtil.deleteAssetFiles(assets.toString(), List.of("docs/link.txt", "docs/linked"), new ArrayList<>(),
+				new ArrayList<>());
+
+		assertFalse(Files.exists(assets.resolve("docs/link.txt"), LinkOption.NOFOLLOW_LINKS));
+		assertFalse(Files.exists(assets.resolve("docs/linked"), LinkOption.NOFOLLOW_LINKS));
+		assertEquals("secret", Files.readString(tempDir.resolve("outside/secret.txt")));
+	}
+
+	private static List<Object> paths(List<Map<String, Object>> entries) {
+		return entries.stream().map(entry -> entry.get("path")).toList();
+	}
+
+	private static User userInUtc() {
+		User user = new User();
+		user.setZoneId(ZoneId.of("UTC"));
+		return user;
+	}
+
+	@ParameterizedTest
+	@NullSource
+	@ValueSource(strings = { "", " ", "/", "docs/.." })
+	void aPathThatNamesNothingListsTheRootFolder(String path) throws Exception {
+		Path assets = assetsWithLinksOut();
+
+		assertEquals(List.of("/docs/"), paths(FileSystemUtil.browseFileSystem(userInUtc(), assets.toString(), path)));
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "docs", "/docs/", "\\docs", " docs ", "docs/../docs" })
+	void aFolderIsListedWithoutTheLinksThatLeadOut(String path) throws Exception {
+		String assets = assetsWithLinksOut().toString();
+
+		assertEquals(List.of("/docs/notes.md"), paths(FileSystemUtil.browseFileSystem(userInUtc(), assets, path)));
+		assertEquals(List.of("/docs/notes.md"),
+				paths(FileSystemUtil.search(userInUtc(), assets, path, Pattern.compile("."))));
+	}
+
+	@Test
+	void theRootFolderCanEndWithASlash() throws Exception {
+		String assets = assetsWithLinksOut() + "/";
+
+		assertEquals(List.of("/docs/notes.md"), paths(FileSystemUtil.browseFileSystem(userInUtc(), assets, "docs")));
+		assertEquals(List.of("/docs/notes.md"),
+				paths(FileSystemUtil.search(userInUtc(), assets, null, Pattern.compile("notes"))));
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "report, '', /Report.txt;/my report.md;/reports.csv", "report, case, /my report.md;/reports.csv",
+			"report, word, /Report.txt;/my report.md", "^r.*s, regex, /reports.csv",
+			"^r.*t, 'REGEX,Case', /reports.csv", "t.c, '', ''" })
+	void aSearchReadsItsTermTheWayTheOptionsSay(String term, String options, String found) throws Exception {
+		for (String name : List.of("Report.txt", "my report.md", "reports.csv", "notes.md")) {
+			Files.writeString(tempDir.resolve(name), name);
+		}
+
+		List<Object> paths = paths(
+				FileSystemUtil.search(userInUtc(), tempDir.toString(), null, term, List.of(options.split(","))));
+
+		assertEquals(found, paths.stream().map(String::valueOf).sorted().collect(Collectors.joining(";")));
+	}
+
+	@Test
+	void aSearchRefusesARegularExpressionThatIsNotValid() {
+		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+				() -> FileSystemUtil.search(userInUtc(), tempDir.toString(), null, "(report", List.of("regex")));
+
+		assertTrue(refused.getMessage().startsWith("Invalid search pattern: "), refused.getMessage());
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "../outside", "docs/../../outside", "docs/linked", "docs/linked/.", "..\u00A0" })
+	void aFolderOutsideTheRootFolderIsNotListedSearchedOrDownloaded(String path) throws Exception {
+		String assets = assetsWithLinksOut().toString();
+		String insightFolder = Files.createDirectories(tempDir.resolve("insight")).toString();
+		User user = userInUtc();
+		Pattern everything = Pattern.compile(".");
+
+		assertThrows(IllegalArgumentException.class, () -> FileSystemUtil.browseFileSystem(user, assets, path));
+		assertThrows(IllegalArgumentException.class, () -> FileSystemUtil.search(user, assets, path, everything));
+		assertThrows(IllegalArgumentException.class,
+				() -> FileSystemUtil.prepareAssetForDownload(assets, path, insightFolder));
+	}
+
+	@Test
+	void aFileIsDownloadedAsItIsAndAFolderAsAZipInTheInsight() throws Exception {
+		Path assets = assetsWithLinksOut();
+		Path insightFolder = Files.createDirectories(tempDir.resolve("insight"));
+
+		String file = FileSystemUtil.prepareAssetForDownload(assets.toString(), "docs/notes.md",
+				insightFolder.toString());
+		String zip = FileSystemUtil.prepareAssetForDownload(assets.toString(), "docs", insightFolder.toString());
+
+		assertEquals(assets.resolve("docs/notes.md"), Path.of(file));
+		assertEquals(insightFolder.resolve("docs.zip"), Path.of(zip));
+		assertTrue(Files.isRegularFile(Path.of(zip)));
+	}
+
+	@Test
+	void aMissingPathIsNamedAsTheCallerKnowsIt() throws Exception {
+		String assets = assetsWithLinksOut().toString();
+
+		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+				() -> FileSystemUtil.browseFileSystem(userInUtc(), assets, "missing"));
+
+		assertEquals("The directory /missing does not exist", refused.getMessage());
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "public, /public", "public/, /public", "\\public\\a.txt, /public/a.txt",
+			"docs/../public/a.txt, /public/a.txt", ", /public", "/, /public", "public/.., /public" })
+	void aViewOnlyUserReadsFromThePublicFolder(String path, String readable) {
+		assertEquals(readable, FileSystemUtil.resolveReadableAssetPath(false, path));
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "docs", "public-notes", "public/../docs", "docs/public" })
+	void aViewOnlyUserIsRefusedAnythingElse(String path) {
+		assertThrows(IllegalArgumentException.class, () -> FileSystemUtil.resolveReadableAssetPath(false, path));
+		assertThrows(IllegalArgumentException.class, () -> FileSystemUtil.restrictBrowseToPublicFolder(false, path));
+		assertFalse(FileSystemUtil.isWithinPublicAssetFolder(path));
+	}
+
+	@ParameterizedTest
+	// a non-breaking and a wide space, which tidying turns into plain ones
+	@ValueSource(strings = { "public/..\u00A0", "public/a/../..\u00A0", "public/..\u3000" })
+	void aSpaceAfterTheDotsDoesNotLeadOutOfThePublicFolder(String path) {
+		assertEquals("/public", FileSystemUtil.resolveReadableAssetPath(false, path));
+		assertTrue(FileSystemUtil.restrictBrowseToPublicFolder(false, path));
+		assertFalse(FileSystemUtil.isWithinPublicAssetFolder(path));
+	}
+
+	@Test
+	void anEditorReadsAnyPathOnceItIsCleanedUp() {
+		assertEquals("/docs/a.txt", FileSystemUtil.resolveReadableAssetPath(true, "docs\\b/../a.txt"));
+		assertNull(FileSystemUtil.resolveReadableAssetPath(true, "/"));
+		assertFalse(FileSystemUtil.restrictBrowseToPublicFolder(true, "docs"));
 	}
 }

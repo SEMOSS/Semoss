@@ -38,6 +38,7 @@ import org.javatuples.Pair;
 import prerna.auth.User;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
+import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -52,6 +53,9 @@ public class JiraAttachmentReactor extends AbstractReactor {
 	private static final String FILE_PATH = "filePath";
 	private static final String ATTACHMENT_ID = "attachmentId";
 
+	/** Every action the reactor takes. */
+	private static final List<String> ACTIONS = List.of("get", "add", "delete");
+
 	public JiraAttachmentReactor() {
 		this.keysToGet = new String[] { ACTION, JIRAID, FILE_PATH, ATTACHMENT_ID };
 		this.keyRequired = new int[] { 1, 0, 0, 0 };
@@ -63,7 +67,8 @@ public class JiraAttachmentReactor extends AbstractReactor {
 			this.organizeKeys();
 			String action = this.keyValue.get(ACTION);
 			if (action == null || action.trim().isEmpty()) {
-				throw new SemossPixelException("The action parameter is required. Valid values are: get, add, delete.");
+				throw new SemossPixelException(
+						"The action parameter is required. Valid values are: " + String.join(", ", ACTIONS) + ".");
 			}
 			action = action.trim().toLowerCase();
 
@@ -84,12 +89,9 @@ public class JiraAttachmentReactor extends AbstractReactor {
 				if (filePath == null || filePath.trim().isEmpty()) {
 					throw new SemossPixelException("File path (filePath) is required for the add action.");
 				}
-				String localFilePath = getLocalFilePath(filePath);
-				File localFile = new File(localFilePath);
-				if (!localFile.exists() || !localFile.isFile()) {
-					throw new SemossPixelException("File not found in insight folder: " + new File(filePath).getName());
-				}
-				Map<String, Object> result = JiraHelper.addAttachment(accessToken, baseUrl, issueKey, localFilePath);
+				File file = getInsightFile(filePath);
+				Map<String, Object> result = JiraHelper.addAttachment(accessToken, baseUrl, issueKey,
+						file.getAbsolutePath());
 				return new NounMetadata(result, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 			}
 			case "delete": {
@@ -98,7 +100,8 @@ public class JiraAttachmentReactor extends AbstractReactor {
 				return new NounMetadata(result, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 			}
 			default:
-				throw new SemossPixelException("Invalid action '" + action + "'. Valid values are: get, add, delete.");
+				throw new SemossPixelException(
+						"Invalid action '" + action + "'. Valid values are: " + String.join(", ", ACTIONS) + ".");
 			}
 		} catch (SemossPixelException e) {
 			classLogger.error("Error in JiraAttachmentReactor", e);
@@ -110,23 +113,25 @@ public class JiraAttachmentReactor extends AbstractReactor {
 		}
 	}
 
-	public String getLocalFilePath(String filePath) {
-		String insightFolder = this.insight.getInsightFolder();
-		String audioFileName = new File(filePath).getName();
-		String tempFilePath = insightFolder + File.separator + audioFileName;
-		return new File(tempFilePath).getAbsolutePath();
+	@Override
+	public Map<String, String> getMcpToolMetadata() {
+		// some actions write to Jira and the setting covers the whole
+		// tool, so an agent asks before running it, also to read
+		Map<String, String> meta = super.getMcpToolMetadata();
+		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
+		return meta;
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
 				"Manages file attachments on a Jira issue. Supports listing, uploading, and deleting attachments.")
-				.key(ACTION,
-						"Required operation to perform. Valid values: get - lists all attachments (jiraid required). add - uploads a file attachment (jiraid, filePath required). delete - removes an attachment (attachmentId required).")
+				.key(ACTION, key -> key.allowedValues(ACTIONS).description(
+						"Required operation to perform. Valid values: get - lists all attachments (jiraid required). add - uploads a file attachment (jiraid, filePath required). delete - removes an attachment (attachmentId required)."))
 				.key(JIRAID,
 						"Jira issue key in KEY-NUMBER format (for example, RTJ-123). Required for get and add actions.")
 				.key(FILE_PATH,
-						"Name or path of the file to upload from the insight folder (for example, screenshot.png). Required for add action.")
+						"Path of the file to upload, relative to the insight folder (for example, screenshot.png). Required for add action.")
 				.key(ATTACHMENT_ID, "Numeric attachment id. Required for delete action.");
 	}
 }

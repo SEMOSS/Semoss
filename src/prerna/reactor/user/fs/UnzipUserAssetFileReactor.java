@@ -30,6 +30,7 @@ package prerna.reactor.user.fs;
 import java.io.File;
 import java.io.IOException;
 import java.util.Map;
+import java.util.zip.ZipException;
 
 import org.json.JSONObject;
 
@@ -48,6 +49,12 @@ import prerna.util.Utility;
 import prerna.util.ZipUtils;
 import prerna.util.git.GitRepoUtils;
 
+/**
+ * Extracts a zip file of the signed in user's assets into the folder the zip is
+ * in. The extracted files are committed to the version history of the assets
+ * and pushed to the cloud storage. Returns where each entry at the top of the
+ * zip was saved.
+ */
 public class UnzipUserAssetFileReactor extends AbstractReactor {
 
 	public UnzipUserAssetFileReactor() {
@@ -74,10 +81,9 @@ public class UnzipUserAssetFileReactor extends AbstractReactor {
 		}
 
 		String assetFolder = AssetUtility.getUserAssetFolder(project.getProjectName(), project.getProjectId());
-		String zipFileLocation = assetFolder.replace("\\", "/") + "/" + fileRelativePath;
-
-		File zipFile = new File(zipFileLocation);
-		if (zipFile.exists() && !zipFile.isFile()) {
+		File zipFile = Utility.fileInFolder(assetFolder, fileRelativePath);
+		String zipFileLocation = zipFile.getPath();
+		if (!zipFile.isFile()) {
 			throw new IllegalArgumentException("Cannot find zip file '" + fileRelativePath + "'");
 		}
 
@@ -85,8 +91,11 @@ public class UnzipUserAssetFileReactor extends AbstractReactor {
 		try {
 			extractedNames = ZipUtils.unzip(zipFileLocation, zipFile.getParent(),
 					getBoolean(ReactorKeysEnum.OVERRIDE.getKey(), false));
+		} catch (ZipException e) {
+			// the message says what is wrong with the zip
+			throw new IllegalArgumentException("Unable to unzip '" + fileRelativePath + "': " + e.getMessage(), e);
 		} catch (IOException e) {
-			throw new IllegalArgumentException("Unable to unzip file. Detailed error = " + e.getMessage());
+			throw new IllegalArgumentException("Unable to unzip '" + fileRelativePath + "'", e);
 		}
 
 		// track unzipped files in git
@@ -100,7 +109,8 @@ public class UnzipUserAssetFileReactor extends AbstractReactor {
 		// handle synchronization to the cloud
 		ClusterUtil.pushUserAsset(project.getProjectId());
 
-		return FileSystemUtil.savedAssetsAsNounMetadata(FileSystemUtil.unzippedAssets(fileRelativePath, extractedNames));
+		return FileSystemUtil
+				.savedAssetsAsNounMetadata(FileSystemUtil.unzippedAssets(fileRelativePath, extractedNames));
 	}
 
 	@Override

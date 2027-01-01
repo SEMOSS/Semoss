@@ -27,15 +27,13 @@
  *******************************************************************************/
 package prerna.reactor.database;
 
-import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.util.Arrays;
-import java.util.Enumeration;
-import java.util.HashSet;
-import java.util.Properties;
-import java.util.Set;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.Map;
 import java.util.StringTokenizer;
+import java.util.regex.Pattern;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
@@ -43,25 +41,68 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.engine.api.IEngine;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.CmdExecUtil;
 import prerna.util.Constants;
-import prerna.util.EngineUtility;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.util.git.GitPushUtils;
+import prerna.util.git.GitRepoGuard;
 import prerna.util.git.GitRepoUtils;
 import prerna.util.git.reactors.GitBaseReactor;
+import prerna.util.sandbox.SandboxEnv;
 
+/**
+ * Runs a shell command in the working folder of the insight's context and
+ * returns what it prints. Chroot must be enabled and a context set.
+ *
+ * <p>
+ * The command runs in the user's sandbox as it was typed, and so does git. The
+ * server runs only the git commands that need the user's git login, which stays
+ * out of the sandbox: push and pull, and with GitLab also clone.
+ *
+ * <p>
+ * A version folder is a git repository of its own, and git does not save the
+ * files of a repository inside another one. So what is cloned in there does not
+ * stay a repository: its files become files of the project.
+ */
 public class CommandReactor extends GitBaseReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CommandReactor.class);
 
-	private static final Set<String> APPROVED_PROD_COMMANDS = new HashSet<String>(
-			Arrays.asList("PULL", "CLONE", "RESET", "STATUS"));
+	/** The name of a remote or a branch, typed without quotes or options. */
+	private static final Pattern REMOTE_OR_BRANCH = Pattern.compile("\\w[\\w./-]*");
+
+	/** Shown when a GitLab clone has no address, or an option it does not take. */
+	private static final String CLONE_USAGE = "Give the url of the repository to clone, and a branch when it is not the default one, such as git clone <url> or git clone -b <branch> <url>";
+
+	/** Shown after a clone in a version folder. */
+	private static final String CLONED_INTO_PROJECT = "The cloned files are now part of this project. To connect the project itself to a repository, use git remote add origin <url>";
+
+	/**
+	 * What git says when it cannot make a repository in a folder that the sandbox
+	 * shows through a link, as fakechroot does with every project and insight.
+	 */
+	private static final String FOLDER_IS_A_LINK = "nested symlinks";
+
+	/**
+	 * Runs a typed clone, shows what it prints, and removes the {@code .git} of
+	 * each folder it made. Git names those folders itself, as in
+	 * {@code Cloning into 'tools'...}. It is one command line because a sandbox can
+	 * work on a copy of the files: the server then gets only the result. A sandbox
+	 * has few programs, so besides {@code rm} it uses only the shell itself. The
+	 * two values are the typed command and the message to show, both quoted.
+	 */
+	private static final String CLONE_INTO_PROJECT = """
+			{ export LC_ALL=C; printed=$(eval %s 2>&1); result=$?; echo "$printed"; \
+			echo "$printed" | while IFS= read -r line; do \
+			folder=${line#"Cloning into '"}; folder=${folder%%"'..."}; \
+			if [ "$line" = "Cloning into '$folder'..." ] && [ -e "$folder/.git" ]; then \
+			rm -rf -- "$folder/.git" && echo %s; fi; done; \
+			exit $result; }""";
 
 	public CommandReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.COMMAND.getKey() };
@@ -70,9 +111,7 @@ public class CommandReactor extends GitBaseReactor {
 
 	@Override
 	public NounMetadata execute() {
-		/*
-		 * Due to security, we are only allowing this when there is chroot
-		 */
+		// a command runs only in the user's sandbox
 		if (!Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
 			return NounMetadata.getErrorNounMessage(
 					"Terminal/Shell operations are not allowed if chroot is not enabled on the instance");
@@ -86,334 +125,260 @@ public class CommandReactor extends GitBaseReactor {
 			throw new IllegalArgumentException("Terminal/Shell has been disabled.");
 		}
 
-		String gitProvider = Utility.getDIHelperProperty(Constants.GIT_PROVIDER);
-		if (gitProvider == null) {
-			gitProvider = "";
-		}
-
 		organizeKeys();
 		String command = this.keyValue.get(keysToGet[0]);
-		User user = this.insight.getUser();
 		CmdExecUtil cmdUtil = this.insight.getCmdUtil();
 
 		if (cmdUtil == null) {
 			return getError("No context is set - please use LoadApp(project='<project id>') to set context");
 		}
 
-		// uncomment this line to see it in action. We want to test it for .. etc.
-		// before committing into play.
-		// util = null;
-		String git = "";
-		String gitCommand = null;
-		String preCloneMessage = null;
-		String postCloneMessage = null;
-
-		StringTokenizer commands = new StringTokenizer(command);
-		if (commands.countTokens() >= 2) {
-			git = commands.nextToken().trim();
-			gitCommand = commands.nextToken().trim();
+		// the program, and for git its command, such as push
+		StringTokenizer words = new StringTokenizer(command);
+		String program = words.hasMoreTokens() ? words.nextToken() : "";
+		String gitCommand = "";
+		if (program.equalsIgnoreCase("git") && words.hasMoreTokens()) {
+			gitCommand = ValueUtils.lowerCaseTrimToEmpty(words.nextToken());
 		}
 
-		////////////////////////////////////////// PRE PROCESSING
-		////////////////////////////////////////// //////////////////////////////////////////////
-
-		// process push
-		// try to see if this is a push
-		if (git != null && git.equalsIgnoreCase("git") && gitCommand != null && gitCommand.equalsIgnoreCase("push")) {
-			NounMetadata pushOutput = processPush(command, cmdUtil.getWorkingDir());
-			if (pushOutput != null) {
-				return pushOutput;
-			}
-		}
-
-		// pre processing for clone
-		Boolean isCloneAllowed = null;
-		if (git != null && git.equalsIgnoreCase("git") && gitCommand != null && gitCommand.equalsIgnoreCase("clone")) {
-			isCloneAllowed = preProcessClone(command, cmdUtil.getWorkingDir());
-
-			// allow it but basically say we will blow your git folder away
-			if (isCloneAllowed != null && !isCloneAllowed) {
-				preCloneMessage = "You are cloning into a folder that is already part of git. Tracking at this level will be disabled";
-			}
-		}
-
-		// pre-processing for cd
-		// basically we try to see if the cd dir being done exists
-		// if so no issue ootherwise need to gitclone from the repository
-		if (git != null && git.equalsIgnoreCase("cd") && gitCommand != null) {
-			File file = new File(Utility.normalizePath(cmdUtil.getWorkingDir()) + "/" + gitCommand);
-			if (!file.exists()) {
-				// clone the git repository
-				cloneRepo(gitCommand, cmdUtil.getWorkingDir());
-			}
-		}
-
-		// pre-process mkdir to say you cannot create folders at main level
-		if (git.equalsIgnoreCase("mkdir") && cmdUtil.getWorkingDir().endsWith("app_root")) {
+		// folders are made in the version folder, not at the app root above it
+		if (program.equalsIgnoreCase("mkdir") && cmdUtil.getWorkingDir().endsWith("app_root")) {
 			return NounMetadata.getErrorNounMessage("You cannot make directory in app root folder");
 		}
 
-		// pre process commit
-		// add user name and email
-		if (git != null && git.equalsIgnoreCase("git") && gitCommand.equalsIgnoreCase("commit")) {
-			// add the user name
-			// git config user.name
-			// git confir user.email
-			// and user email
-			String[] userEmail = user.getUserCredential(AuthProvider.GITHUB);
-			if (userEmail[0] == null) {
-				// get it from the email
-				userEmail[0] = userEmail[1].substring(0, userEmail[1].indexOf("@"));
-			}
-			cmdUtil.executeCommand("git config user.name " + userEmail[0]);
-			cmdUtil.executeCommand("git config user.email " + userEmail[1]);
-		}
-
-		// check that it is only git pull or git clone in prod for CFG
-		// for this, trusted repo and default branch must be limited
-		if (git != null && git.equalsIgnoreCase("git")
-				&& gitProvider.equalsIgnoreCase(AuthProvider.GITLAB.toString())) {
-			String trustedRepo = Utility.getDIHelperProperty(Constants.GIT_TRUSTED_REPO);
-			String defaultBranch = Utility.getDIHelperProperty(Constants.GIT_DEFAULT_BRANCH);
-
-			if (trustedRepo != null && !trustedRepo.isEmpty()) {
-				if (defaultBranch != null && !defaultBranch.isEmpty()) {
-					if (!APPROVED_PROD_COMMANDS.contains(gitCommand.toUpperCase())) {
-						return NounMetadata.getErrorNounMessage(
-								"Only git clone, pull, status, reset are allowed in this environment");
-					}
-				}
+		if (!gitCommand.isEmpty()) {
+			NounMetadata answer = runGitOnServer(gitCommand, words, cmdUtil);
+			if (answer != null) {
+				return answer;
 			}
 		}
 
-		if (git != null && git.equalsIgnoreCase("git") && gitCommand.equalsIgnoreCase("pull")
-				&& gitProvider.equalsIgnoreCase(AuthProvider.GITLAB.toString())) {
-			String token = getToken();
-			return GitPushUtils.pull(cmdUtil.getWorkingDir(), token, AuthProvider.GITLAB);
+		boolean isClone = gitCommand.equals("clone");
+		if (isClone && isInVersionFolder(cmdUtil.getWorkingDir())) {
+			command = CLONE_INTO_PROJECT.formatted(CmdExecUtil.quoteArgument(command),
+					CmdExecUtil.quoteArgument(CLONED_INTO_PROJECT));
 		}
-
-		if (git != null && git.equalsIgnoreCase("git") && gitCommand.equalsIgnoreCase("checkout")
-				&& gitProvider.equalsIgnoreCase(AuthProvider.GITLAB.toString())) {
-			String token = getToken();
-			String branch = commands.nextToken();
-
-			return GitPushUtils.checkout(cmdUtil.getWorkingDir(), branch, token, AuthProvider.GITLAB);
-		}
-
-		if (git != null && git.equalsIgnoreCase("git") && gitCommand.equalsIgnoreCase("clone")
-				&& gitProvider.equalsIgnoreCase(AuthProvider.GITLAB.toString())) {
-			String token = getToken();
-			String repo = commands.nextToken();
-
-			return GitPushUtils.clone(cmdUtil.getWorkingDir(), repo, token, AuthProvider.GITLAB);
-		}
-
 		String output = cmdUtil.executeCommand(command);
-
-		//////////////////////////////////////////
-		// POST PROCESSING
-		//////////////////////////////////////////
-
-		// post processing
-		if (git != null && git.equalsIgnoreCase("git") && gitCommand != null && gitCommand.equalsIgnoreCase("clone")) {
-			// try to see if this is a clone if so add it to the clone properties
-			postProcessClone(command, cmdUtil.getWorkingDir(), isCloneAllowed);
-			postCloneMessage = "If this is a java project, please make sure to adjust the target directory (XML Element build/directory) to ${classesDir}";
+		if (isClone && output.contains(FOLDER_IS_A_LINK)) {
+			output += "\n" + describeCloneElsewhere(cmdUtil.getWorkingDir());
+		} else if (isClone) {
+			output += "\nIf this is a java project, please make sure to adjust the target directory (XML Element build/directory) to ${classesDir}";
 		}
-
-		if ((command.startsWith("dir") || command.startsWith("ls"))) {
-			// try to see if this is a clone if so add it to the clone properties
-			String dir = cmdUtil.getWorkingDir();
-			// if(gitCommand != null) - this will break for ls -l
-			// dir = gitCommand;
-			output = postProcessDir(command, dir, output);
-		}
-		if (preCloneMessage != null) {
-			output = preCloneMessage + "\n" + output;
-		}
-
-		if (postCloneMessage != null) {
-			output = output + "\n" + postCloneMessage;
-		}
-
 		return new NounMetadata(output, PixelDataType.CONST_STRING);
 	}
 
 	/**
-	 * @param command
-	 * @param workingDir
-	 * @return
+	 * Runs a git command on the server when it needs the user's git login.
+	 *
+	 * @param gitCommand the git command in lower case, such as push
+	 * @param arguments  what was typed after it
+	 * @param cmdUtil    the terminal
+	 * @return the answer to show, or null when the command is the sandbox's
 	 */
-	private NounMetadata processPush(String command, String workingDir) {
-		StringTokenizer commands = new StringTokenizer(command);
-		if (commands.countTokens() >= 2) {
-			String gitCommand = commands.nextToken().trim();
-			String push = commands.nextToken().trim();
-
-			if (gitCommand.equalsIgnoreCase("git") && push.equalsIgnoreCase("push")) {
-
-				// TODO Kunal - This is where I can add the limitations on where you can push to
-				// check should be if its not master, its probably okay
-
-				String remoteName = "origin";
-				if (commands.hasMoreTokens()) {
-					remoteName = commands.nextToken();
-				}
-
-				String branch = "master";
-				if (commands.hasMoreTokens()) {
-					branch = commands.nextToken();
-				}
-
-				// need to process this further
-				// typically git push origin master
-
-				// get the oauth token
-				String token = getToken();
-
-				// do a quick check to see if the remote is
-				String url = GitRepoUtils.getConfigRemoteURL(workingDir, remoteName);
-				// && url.contains("github")
-				if (url != null) // need something to say these are Oauth2'able
-				{
-					GitPushUtils.push(workingDir, remoteName, branch, token);
-					return new NounMetadata("Pushing Git", PixelDataType.CONST_STRING, PixelOperationType.HELP);
-				}
-			}
+	private NounMetadata runGitOnServer(String gitCommand, StringTokenizer arguments, CmdExecUtil cmdUtil) {
+		if (gitCommand.equals("push")) {
+			return push(arguments, findServerFolder(cmdUtil));
+		}
+		if (gitCommand.equals("pull")) {
+			return pull(arguments, findServerFolder(cmdUtil));
+		}
+		if (gitCommand.equals("clone") && isGitLabInstance()) {
+			return cloneFromGitLab(arguments, findServerFolder(cmdUtil));
 		}
 		return null;
 	}
 
-	/**
-	 * @param command
-	 * @param workingDir
-	 * @param cloneAllowed
-	 */
-	private void postProcessClone(String command, String workingDir, boolean cloneAllowed) {
-		StringTokenizer commands = new StringTokenizer(command);
-		if (commands.countTokens() >= 2) {
-			String gitCommand = commands.nextToken().trim();
-			String gitOperation = commands.nextToken().trim();
-
-			if (gitCommand.equalsIgnoreCase("git") && gitOperation.equalsIgnoreCase("clone")) {
-				String repoURL = null;
-				if (commands.hasMoreTokens()) {
-					repoURL = commands.nextToken();
-				}
-
-				String dirName = Utility.getInstanceName(repoURL);
-
-				// see if this directory exists in base folder
-				String appBaseFolder = Utility.normalizePath(workingDir);
-				if (cloneAllowed && appBaseFolder.endsWith("app_root") && new File(appBaseFolder + "/version").exists()
-						&& new File(appBaseFolder + "/" + dirName).exists()) {
-					// we are in the right location process now
-					// add this to the properties
-					// get the root
-					File repoFile = new File(appBaseFolder + "/version/repoList.txt");
-					if (!repoFile.exists()) {
-						try {
-							repoFile.createNewFile();
-						} catch (IOException e) {
-							classLogger.error(Constants.STACKTRACE, e);
-						}
-					}
-					Properties prop = Utility.loadProperties(repoFile);
-					try (FileOutputStream fos = new FileOutputStream(repoFile)) {
-						prop.put(dirName, repoURL);
-						prop.store(fos, "Updating");
-
-						// need to commit this file
-						// cd into the version
-						// git add *
-						// git commit -m "adding repos"
-
-						this.insight.getCmdUtil().executeCommand("cd version");
-						this.insight.getCmdUtil().executeCommand("git add *");
-						this.insight.getCmdUtil().executeCommand("git commit -m \"adding repos\" "); // dont know if we
-						// need to add
-						// the author
-						// here else it
-						// complains on
-						// config
-					} catch (IOException e) {
-						classLogger.error(Constants.STACKTRACE, e);
-					}
-				}
-
-				else if (!cloneAllowed) {
-					File gitFolder = new File(
-							Utility.normalizePath(workingDir) + File.separator + dirName + File.separator + ".git");
-					if (gitFolder.exists()) {
-						try {
-							FileUtils.deleteDirectory(gitFolder);
-						} catch (IOException e) {
-							classLogger.error(Constants.STACKTRACE, e);
-						}
-					}
-				}
-			}
-		}
+	/** Whether the git server of this instance is a GitLab server. */
+	private static boolean isGitLabInstance() {
+		return AuthProvider.GITLAB.toString().equalsIgnoreCase(Utility.getDIHelperProperty(Constants.GIT_PROVIDER));
 	}
 
 	/**
-	 * @param command
-	 * @param workingDir
-	 * @return
+	 * Finds whose login a remote takes. GitHub is known by its address. Any other
+	 * git server can have any address, so the instance names the one it uses.
+	 *
+	 * @param address the address of the remote, or null when it is not known
+	 * @return the provider of the login, or null when the remote gets no login
 	 */
-	private Boolean preProcessClone(String command, String workingDir) {
-		StringTokenizer commands = new StringTokenizer(command);
-		if (commands.countTokens() >= 2) {
-			String gitCommand = commands.nextToken().trim();
-			String gitOperation = commands.nextToken().trim();
-			if (gitCommand.equalsIgnoreCase("git") && gitOperation.equalsIgnoreCase("clone")) {
-				// are you part of a version folder ?
-				if (workingDir.startsWith(EngineUtility.getLocalEngineBaseDirectory(IEngine.CATALOG_TYPE.PROJECT))
-						&& workingDir.contains("/version")) {
-					return false;
-				}
-				return true;
-			}
+	private static AuthProvider findLoginProvider(String address) {
+		if (GitRepoGuard.isGitHubAddress(address)) {
+			return AuthProvider.GITHUB;
 		}
-		return null;
+		return isGitLabInstance() ? AuthProvider.GITLAB : null;
 	}
 
 	/**
-	 * @param repoName
-	 * @param workingDir
+	 * Says how to clone in the sandbox's own folder for temporary files and move
+	 * the result to where it was wanted. {@code mv} does not replace a folder that
+	 * has files. In a version folder only the files are moved, because a repository
+	 * in there is not saved with the project.
+	 *
+	 * @param folder the folder the clone was typed in
+	 * @return the sentence and the command line to show
 	 */
-	private void cloneRepo(String repoName, String workingDir) {
-		File repoFile = new File(Utility.normalizePath(workingDir) + "/version/repoList.txt");
-		if (repoFile.exists()) {
-			Properties prop = Utility.loadProperties(repoFile);
-			String url = prop.getProperty(repoName);
-			insight.getCmdUtil().executeCommand("git clone " + url);
-		}
+	private static String describeCloneElsewhere(String folder) {
+		String removeRepository = isInVersionFolder(folder) ? "rm -rf <name>/.git && " : "";
+		return "Git cannot clone into this folder. Clone in /tmp and move the files here instead, with your own <url> and <name>:\n"
+				+ "cd /tmp && git clone <url> <name> && " + removeRepository + "mv <name> "
+				+ CmdExecUtil.quoteArgument(folder);
+	}
+
+	/** Whether a folder is a version folder or inside one. */
+	private static boolean isInVersionFolder(String folder) {
+		return (Utility.normalizePath(folder) + "/")
+				.contains("/" + Constants.APP_ROOT_FOLDER + "/" + Constants.VERSION_FOLDER + "/");
 	}
 
 	/**
-	 * @param repoName
-	 * @param workingDir
-	 * @param output
-	 * @return
+	 * Finds the terminal's working folder among the server's own files.
+	 *
+	 * @param cmdUtil the terminal
+	 * @return the folder, or null when the user may not change it on the server
 	 */
-	private String postProcessDir(String repoName, String workingDir, String output) {
-		String newOutput = output;
-		File repoFile = new File(Utility.normalizePath(workingDir) + "/version/repoList.txt");
-		if (repoFile.exists()) {
-			Properties prop = Utility.loadProperties(repoFile);
-			String repos = "While the directories are not shown, Following Repos are available:";
-			Enumeration<Object> keys = prop.keys();
-			while (keys.hasMoreElements()) {
-				repos = repos + "   " + keys.nextElement();
-			}
+	private Path findServerFolder(CmdExecUtil cmdUtil) {
+		return cmdUtil.findEditableServerFolder(this.insight.getUser(), this.insight.getInsightFolder());
+	}
 
-			repos = repos + "\n"
-					+ "You can cd into any of these dirs and when you do the git clone will be invoked at this level automatically ";
-			repos = repos + "\n\n" + "Version is SEMOSS's default git repository.";
-			newOutput = newOutput + "\n" + repos;
+	/**
+	 * Pushes with the user's git login, when the server can do that for the working
+	 * folder.
+	 *
+	 * @param arguments    the remote, origin when it is not typed, and the branch,
+	 *                     the current one when it is not typed
+	 * @param serverFolder the working folder on the server, or null when the user
+	 *                     may not change it there
+	 * @return the outcome to show, or null when the push is the sandbox's
+	 */
+	private NounMetadata push(StringTokenizer arguments, Path serverFolder) {
+		if (serverFolder == null) {
+			return null;
 		}
-		return newOutput;
+
+		// TODO Kunal - This is where I can add the limitations on where you can push to
+		// check should be if its not master, its probably okay
+		String remoteName = arguments.hasMoreTokens() ? arguments.nextToken() : "origin";
+		String branch = arguments.hasMoreTokens() ? arguments.nextToken() : null;
+
+		// the login is only for a remote on the network; a remote that is a folder is
+		// the sandbox's
+		String folder = serverFolder.toString();
+		String address = GitRepoUtils.getConfigRemoteURL(folder, remoteName);
+		AuthProvider provider = findLoginProvider(address);
+		if (provider == null || !GitRepoGuard.isNetworkAddress(address)) {
+			return null;
+		}
+		return GitPushUtils.push(folder, remoteName, branch, getToken(provider), provider);
+	}
+
+	/**
+	 * Pulls with the user's git login, when the remote takes one. From GitHub that
+	 * is a pull without options, by a user who has a GitHub login; GitHub lets
+	 * everyone read a public repository, so the sandbox runs the others.
+	 *
+	 * @param arguments    the remote and its branch; git uses the ones the current
+	 *                     branch tracks when they are not typed
+	 * @param serverFolder the working folder on the server, or null when the user
+	 *                     may not change it there
+	 * @return the outcome to show, or null when the pull is the sandbox's
+	 */
+	private NounMetadata pull(StringTokenizer arguments, Path serverFolder) {
+		String remote = arguments.hasMoreTokens() ? arguments.nextToken() : null;
+		String branch = arguments.hasMoreTokens() ? arguments.nextToken() : null;
+		boolean hasOnlyNames = !arguments.hasMoreTokens() && isRemoteOrBranch(remote) && isRemoteOrBranch(branch);
+		// a GitLab pull with options is a plain pull
+		if (!hasOnlyNames) {
+			remote = null;
+			branch = null;
+		}
+
+		User user = this.insight.getUser();
+		String address = serverFolder == null ? null : GitRepoUtils.getConfigRemoteURL(serverFolder.toString(), remote);
+		AuthProvider provider = findLoginProvider(address);
+		if (provider == null) {
+			return null;
+		}
+		if (provider == AuthProvider.GITHUB && (!hasOnlyNames || user.getAccessToken(provider) == null)) {
+			return null;
+		}
+		if (serverFolder == null) {
+			return needsServerFolder("pull");
+		}
+
+		// a merge commit gets the name of the user
+		Map<String, String> identity = SandboxEnv.gitIdentity(user);
+		return GitPushUtils.pull(serverFolder.toString(), remote, branch, getToken(provider), provider,
+				identity.get("GIT_COMMITTER_NAME"), identity.get("GIT_COMMITTER_EMAIL"));
+	}
+
+	/** Whether what was typed is a plain name, or was not typed. */
+	private static boolean isRemoteOrBranch(String typed) {
+		return typed == null || REMOTE_OR_BRANCH.matcher(typed).matches();
+	}
+
+	/** The error for a git command in a folder the user may not change. */
+	private static NounMetadata needsServerFolder(String gitCommand) {
+		return NounMetadata.getErrorNounMessage(
+				"git " + gitCommand + " only works in a folder of a project you can edit, or of this insight");
+	}
+
+	/**
+	 * Clones with the user's GitLab login.
+	 *
+	 * @param arguments    the address of the repository, and the branch to start on
+	 *                     as {@code -b dev}, {@code --branch dev} or
+	 *                     {@code --branch=dev}
+	 * @param serverFolder the working folder on the server, or null when the user
+	 *                     may not change it there
+	 * @return the outcome to show
+	 */
+	private NounMetadata cloneFromGitLab(StringTokenizer arguments, Path serverFolder) {
+		if (serverFolder == null) {
+			return needsServerFolder("clone");
+		}
+		String address = null;
+		String branch = null;
+		while (arguments.hasMoreTokens()) {
+			String argument = arguments.nextToken();
+			if (argument.equals("-b") || argument.equals("--branch")) {
+				// a missing name is refused like one that is not a name
+				branch = arguments.hasMoreTokens() ? arguments.nextToken() : "";
+			} else if (argument.startsWith("--branch=")) {
+				branch = argument.substring("--branch=".length());
+			} else if (argument.startsWith("-")) {
+				return NounMetadata.getErrorNounMessage(CLONE_USAGE);
+			} else if (address == null) {
+				address = argument;
+			}
+		}
+		if (address == null || !isRemoteOrBranch(branch)) {
+			return NounMetadata.getErrorNounMessage(CLONE_USAGE);
+		}
+		NounMetadata answer = GitPushUtils.clone(serverFolder.toString(), address, branch,
+				getToken(AuthProvider.GITLAB), AuthProvider.GITLAB);
+		if (answer.getNounType() == PixelDataType.ERROR || !isInVersionFolder(serverFolder.toString())) {
+			return answer;
+		}
+
+		String folderName = GitPushUtils.getCloneFolderName(address);
+		try {
+			removeRepository(serverFolder.resolve(folderName));
+		} catch (IOException e) {
+			classLogger.error("Unable to remove the .git folder of the clone {}", Utility.cleanLogString(folderName),
+					e);
+			return NounMetadata
+					.getErrorNounMessage("The clone is made, but its .git folder could not be removed. Delete "
+							+ folderName + "/.git so that the project can save the cloned files");
+		}
+		return new NounMetadata(answer.getValue() + "\n" + CLONED_INTO_PROJECT, PixelDataType.CONST_STRING,
+				PixelOperationType.HELP);
+	}
+
+	/** Removes the .git folder of a clone. A link is not followed. */
+	private static void removeRepository(Path clone) throws IOException {
+		Path gitFolder = clone.resolve(".git");
+		if (!Files.isSymbolicLink(clone) && Files.isDirectory(gitFolder, LinkOption.NOFOLLOW_LINKS)) {
+			FileUtils.deleteDirectory(gitFolder.toFile());
+		}
 	}
 
 }

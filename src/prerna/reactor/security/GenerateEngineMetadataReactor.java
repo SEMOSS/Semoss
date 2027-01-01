@@ -159,7 +159,7 @@ public class GenerateEngineMetadataReactor extends AbstractReactor {
 			Map<String, Object> llmParams = new HashMap<>();
 			llmParams.put("temperature", 0.3);
 			llmParams.put("max_completion_tokens", 4000);
-			llmParams.put("response_format", buildResponseSchema(targetFields));
+			llmParams.put("schema", buildResponseSchema(targetFields));
 
 			Map<String, Object> response = modelEngine.ask(prompt, null, insight, llmParams).toMap();
 
@@ -937,9 +937,12 @@ public class GenerateEngineMetadataReactor extends AbstractReactor {
 	}
 
 	/**
-	 * 
-	 * @param targetFields
-	 * @return
+	 * Builds the JSON schema of the model's answer: a list of texts for
+	 * {@code tags}, a text for any other field, and an {@code explanation}, all
+	 * required. Each model client puts it in the form its provider takes.
+	 *
+	 * @param targetFields the metadata fields the model writes
+	 * @return the schema, for the {@code schema} parameter of the model call
 	 */
 	private Map<String, Object> buildResponseSchema(Set<String> targetFields) {
 		Map<String, Object> properties = new LinkedHashMap<>();
@@ -973,16 +976,7 @@ public class GenerateEngineMetadataReactor extends AbstractReactor {
 		schema.put("properties", properties);
 		schema.put("required", required);
 		schema.put("additionalProperties", false);
-
-		Map<String, Object> jsonSchema = new LinkedHashMap<>();
-		jsonSchema.put("name", "engine_metadata_output");
-		jsonSchema.put("schema", schema);
-		jsonSchema.put("strict", true);
-
-		Map<String, Object> responseFormat = new LinkedHashMap<>();
-		responseFormat.put("type", "json_schema");
-		responseFormat.put("json_schema", jsonSchema);
-		return responseFormat;
+		return schema;
 	}
 
 	/**

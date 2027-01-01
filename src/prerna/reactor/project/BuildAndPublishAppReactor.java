@@ -270,7 +270,9 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 	private void zipDirectory(Path dir, Path destZip) throws IOException {
 		try (ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(destZip)))) {
 			try (Stream<Path> stream = Files.walk(dir)) {
-				stream.filter(p -> !Files.isDirectory(p)).forEach(p -> {
+				// a link that leads out of the folder is left out, so the build service only
+				// gets files of the project
+				stream.filter(p -> !Files.isDirectory(p) && !Utility.isLinkOutOfFolder(dir, p)).forEach(p -> {
 					String entryName = dir.relativize(p).toString().replace('\\', '/');
 					try {
 						zos.putNextEntry(new ZipEntry(entryName));
@@ -301,11 +303,7 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 				if (name.startsWith(prefix)) {
 					name = name.substring(prefix.length());
 				}
-				Path target = destDir.resolve(name).normalize();
-				// Zip-slip guard
-				if (!target.startsWith(destDir)) {
-					throw new IOException("Zip slip detected: " + entry.getName());
-				}
+				Path target = Utility.resolveWithin(destDir, name);
 				Files.createDirectories(target.getParent());
 				Files.copy(zis, target, StandardCopyOption.REPLACE_EXISTING);
 				zis.closeEntry();

@@ -123,8 +123,12 @@ NODE_ENV_DIR C:\\workspace\\Semoss\\js\\node_env
 # User processes, chroot and sandbox
 # ------------------------------------------------------------
 ULIMIT_PROCESS
-CHROOT_DIR
+# On/off switch for every jail, whatever SANDBOX_MODE is. When on, files opened by project reactors
+# also stay inside the user's folder.
 CHROOT_ENABLE	false
+# Parent folder for each user's folder. Used by every mode.
+CHROOT_DIR
+# For the fakechroot jail. Comma-separated host paths linked into each user's folder.
 CHROOT_SYMLINK_PATHS
 # Python user-process sandbox mode: FAKECHROOT (the default, and what any other value means),
 # NAMESPACE (the Linux namespace jail), NONO (a Landlock process jail per user; needs the nono CLI
@@ -182,7 +186,8 @@ OPENSHELL_WORKER_MAX_CLIENTS
 NONO_CLI
 # Base folder for per-user nono workspaces; keep it short (default <user chroot folder>/.nono-sandbox)
 NONO_ROOT_DIR
-# Short parent folder for per-worker io sockets (default <NONO_ROOT_DIR>/<user>/io)
+# Short parent folder for per-worker io sockets, such as /tmp/nono-io. The default,
+# <NONO_ROOT_DIR>/<user>/io, includes the login id, and Linux limits a socket path to 107 characters.
 NONO_IO_DIR
 # true gives workers unrestricted outbound network and ignores NONO_ALLOW_DOMAINS (default false)
 NONO_ALLOW_ALL_NETWORK
@@ -204,6 +209,15 @@ DISABLE_TERMINAL
 DISABLE_R_TERMINAL
 DISABLE_PY_TERMINAL
 DISABLE_GIT_TERMINAL
+# Git server whose login the terminal uses for git clone, pull and push: gitlab, or blank.
+# GitHub remotes use the user's GitHub login either way
+GIT_PROVIDER
+# Address that projects and GitLab users clone from, with everything below it: with
+# https://gitlab.example.com/team they can clone every project of team and of its subgroups. Blank is any address
+GIT_TRUSTED_REPO
+# Branch those clones start on when none is named. When this is blank, or the repository does not have
+# the branch, they start on the repository's own default
+GIT_DEFAULT_BRANCH
 
 # Library packages a project's custom reactors share with the platform, comma separated,
 # on top of the built-in list. The sandbox block list still applies to them.
@@ -620,5 +634,4 @@ PROBHIBITED_HEADERS	ALL,CHECK,CONSTRAINT,CROSS,CURRENT_DATE,CURRENT_TIME,CURRENT
 # ------------------------------------------------------------
 PIPELINE_LANDING_FILTER
 PIPELINE_SOURCE_FILTER
-SHARED_FILE_PATH
 WIDGET_TAB_SHARE_EXPORT_LIST

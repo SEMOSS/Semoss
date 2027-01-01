@@ -39,8 +39,8 @@ import java.util.Vector;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.openrdf.query.QueryEvaluationException;
-import org.openrdf.query.TupleQueryResult;
+import org.eclipse.rdf4j.query.QueryEvaluationException;
+import org.eclipse.rdf4j.query.TupleQueryResult;
 
 import prerna.algorithm.api.ITableDataFrame;
 import prerna.algorithm.api.SemossDataType;
@@ -51,6 +51,7 @@ import prerna.ds.util.flatfile.CsvFileIterator;
 import prerna.ds.util.flatfile.ParquetFileIterator;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IHeadersDataRow;
+import prerna.engine.api.IRDFDatabase;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
 import prerna.om.HeadersException;
@@ -68,26 +69,50 @@ import prerna.query.querystruct.joins.IRelation;
 import prerna.query.querystruct.selectors.IQuerySelector;
 import prerna.query.querystruct.selectors.IQuerySelector.SELECTOR_TYPE;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
-import prerna.rdf.engine.wrappers.RawSesameSelectWrapper;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.om.Join;
 import prerna.sablecc2.om.task.BasicIteratorTask;
 import prerna.util.Utility;
 import prerna.util.gson.GsonUtility;
 
+/**
+ * Runs the query whose data is loaded into a frame, and builds the metadata of
+ * the frame from that query. A frame is a table or a graph that an insight
+ * works with. A query struct is the description of a query, and each of its
+ * selectors is one column of the result. The metadata of a frame tells for each
+ * column where it comes from, its data type and its alias.
+ * <p>
+ * The methods for a flat table describe a frame with one table, such as an R,
+ * pandas or SQL frame. The table is a vertex with the name of the frame, and
+ * each column is a property with the unique name {@code frame__alias}. The
+ * methods for a graph describe a frame where every column is a vertex, and the
+ * links between the columns are relationships. The method for a native frame
+ * describes a frame that leaves the data in its database.
+ */
 public class ImportUtility {
 
 	private static final Logger classLogger = LogManager.getLogger(ImportUtility.class);
 
+	/**
+	 * Not used, because every method of this class is static.
+	 */
 	private ImportUtility() {
 
 	}
 
 	/**
-	 * Generates the Iterator from the QS
-	 * 
-	 * @param qs
-	 * @return
+	 * Runs the query of a query struct and gets an iterator over its rows. The
+	 * caller closes the iterator. For a query struct on a frame, the filters of
+	 * that frame are added to the query struct.
+	 *
+	 * @param qs    the query struct to run
+	 * @param frame the frame that receives the data, which is also the frame to
+	 *              query when the query struct is for a frame but does not hold one
+	 * @return the iterator over the rows
+	 * @throws IllegalArgumentException if the type of the query struct is not
+	 *                                  supported
+	 * @throws Exception                if the query fails or the file cannot be
+	 *                                  read
 	 */
 	public static IRawSelectWrapper generateIterator(SelectQueryStruct qs, ITableDataFrame frame) throws Exception {
 		AbstractQueryStruct.QUERY_STRUCT_TYPE qsType = qs.getQsType();
@@ -131,6 +156,7 @@ public class ImportUtility {
 		}
 		// excel file
 		else if (qsType == AbstractQueryStruct.QUERY_STRUCT_TYPE.EXCEL_FILE) {
+			// An R frame reads the sheet with another iterator than the other frames
 			if (frame instanceof RDataTable) {
 				ExcelQueryStruct xlQS = (ExcelQueryStruct) qs;
 				return new ExcelSheetFileIterator(xlQS);
@@ -169,6 +195,20 @@ public class ImportUtility {
 	 * H2 (any rdbms really) and R
 	 */
 
+	/**
+	 * Adds the columns of a query struct to the metadata of a flat table frame. The
+	 * type of the query struct decides which method does the work.
+	 *
+	 * @param dataframe         the frame whose metadata is changed
+	 * @param qs                the query struct with the columns
+	 * @param frameTableName    the name of the table in the frame
+	 * @param it                the iterator over the rows of the query, which can
+	 *                          know the data types of the columns
+	 * @param temporalSelectors true to store each selector with its column, which
+	 *                          is only done for a query on a frame
+	 * @throws IllegalArgumentException if the type of the query struct or of the
+	 *                                  iterator is not supported
+	 */
 	public static void parseQueryStructToFlatTable(ITableDataFrame dataframe, SelectQueryStruct qs,
 			String frameTableName, Iterator<IHeadersDataRow> it, boolean temporalSelectors) {
 		AbstractQueryStruct.QUERY_STRUCT_TYPE qsType = qs.getQsType();
@@ -184,6 +224,7 @@ public class ImportUtility {
 			if (it instanceof IRawSelectWrapper) {
 				parseRawQsToFlatTable(dataframe, qs, frameTableName, (IRawSelectWrapper) it, qs.getEngineId());
 			} else if (it instanceof BasicIteratorTask) {
+				// The task wraps the iterator that knows the headers and the data types
 				try {
 					parseRawQsToFlatTable(dataframe, qs, frameTableName, ((BasicIteratorTask) it).getIterator(),
 							qs.getEngineId());
@@ -229,13 +270,17 @@ public class ImportUtility {
 	}
 
 	/**
-	 * Set the metadata information in the frame based on the QS information as a
-	 * flat table
-	 * 
-	 * @param dataframe
-	 * @param qs
-	 * @param frameTableName
-	 * @param it
+	 * Adds the columns of a query on a database to the metadata of a flat table
+	 * frame. The data type of a computed column comes from the iterator when the
+	 * iterator knows it. The data type of a plain column comes from the master
+	 * database, which is the platform's own catalog of the metadata of its
+	 * databases.
+	 *
+	 * @param dataframe      the frame whose metadata is changed
+	 * @param qs             the query struct with the columns
+	 * @param frameTableName the name of the table in the frame
+	 * @param it             the iterator over the rows of the query, in the same
+	 *                       column order as the query struct
 	 */
 	private static void parseEngineQsToFlatTable(ITableDataFrame dataframe, SelectQueryStruct qs, String frameTableName,
 			Iterator<IHeadersDataRow> it) {
@@ -283,6 +328,8 @@ public class ImportUtility {
 					QueryColumnSelector cSelect = (QueryColumnSelector) selector;
 					String table = cSelect.getTable();
 					String column = cSelect.getColumn();
+					// The selector names only the concept, so the type is looked up by the name of
+					// the concept
 					if (column.equals(SelectQueryStruct.PRIM_KEY_PLACEHOLDER)) {
 						String type = MasterDatabaseUtility.getBasicDataType(engineName, table, null);
 						String adtlType = MasterDatabaseUtility.getAdditionalDataType(engineName, table, null);
@@ -306,10 +353,24 @@ public class ImportUtility {
 		}
 	}
 
+	/**
+	 * Adds the columns of a query that is written by hand to the metadata of a flat
+	 * table frame. The names and data types of the columns come from the result of
+	 * the query. Every column is marked as derived, since the query is not split
+	 * into its parts.
+	 *
+	 * @param dataframe      the frame whose metadata is changed
+	 * @param qs             the query struct, which this method does not read
+	 * @param frameTableName the name of the table in the frame
+	 * @param it             the result of the query
+	 * @param source         the source of the columns, such as the id of the
+	 *                       database
+	 */
 	private static void parseRawQsToFlatTable(ITableDataFrame dataframe, SelectQueryStruct qs, String frameTableName,
 			IRawSelectWrapper it, String source) {
 		SemossDataType[] types = it.getTypes();
 		String[] columns = it.getHeaders();
+		// Clean the headers, so that they can be used as column names
 		columns = HeadersException.getInstance().getCleanHeaders(columns);
 		// define the frame table name as a primary key within the meta
 		OwlTemporalEngineMeta metaData = dataframe.getMetaData();
@@ -333,12 +394,15 @@ public class ImportUtility {
 	}
 
 	/**
-	 * Set the metadata information in the frame based on the QS information as a
-	 * flat table
-	 * 
-	 * @param dataframe
-	 * @param qs
-	 * @param frameTableName
+	 * Adds the columns of a query on a frame to the metadata of a flat table frame.
+	 * When a selector does not know its data type, the type is looked up in the
+	 * queried frame first, and then in the frame that receives the data. Every
+	 * column is marked as derived.
+	 *
+	 * @param dataframe         the frame whose metadata is changed
+	 * @param qs                the query struct with the columns
+	 * @param frameTableName    the name of the table in the frame
+	 * @param temporalSelectors true to store each selector with its column
 	 */
 	private static void parseFrameQsToFlatTable(ITableDataFrame dataframe, SelectQueryStruct qs, String frameTableName,
 			boolean temporalSelectors) {
@@ -365,6 +429,7 @@ public class ImportUtility {
 				// is from the same frame as the frame we are adding this data to
 				if (qs.getFrame() != null) {
 					OwlTemporalEngineMeta meta = qs.getFrame().getMetaData();
+					// The name in the query can be a unique name or an alias, so both are tried
 					dataType = meta.getHeaderTypeAsString(selector.getQueryStructName());
 					String uniqueName = meta.getUniqueNameFromAlias(selector.getQueryStructName());
 					if (dataType == null) {
@@ -398,6 +463,8 @@ public class ImportUtility {
 			// all values from a frame are considered derived
 			metaData.setDerivedToProperty(uniqueHeader, true);
 
+			// Store the whole selector as JSON, so that the column can be used by its alias
+			// later
 			if (temporalSelectors) {
 				metaData.setSelectorComplexToProperty(uniqueHeader, true);
 				metaData.setSelectorTypeToProperty(uniqueHeader, selector.getSelectorType());
@@ -406,10 +473,21 @@ public class ImportUtility {
 		}
 	}
 
+	/**
+	 * Adds the columns of a delimited file, such as a CSV file, to the metadata of
+	 * a flat table frame. The data types come from the query struct. The source of
+	 * the columns is the name of the file, without its extension and without
+	 * special characters.
+	 *
+	 * @param dataframe      the frame whose metadata is changed
+	 * @param qs             the query struct with the file, its columns and their
+	 *                       data types
+	 * @param frameTableName the name of the table in the frame
+	 */
 	private static void parseCsvFileQsToFlatTable(ITableDataFrame dataframe, CsvQueryStruct qs, String frameTableName) {
 		List<IQuerySelector> selectors = qs.getSelectors();
 		String csvFileName = FilenameUtils.getBaseName(qs.getFilePath());
-		// remove the ugly stuff we add to make this unique
+		// Cut off the suffix that makes the name of an uploaded file unique
 		if (csvFileName.contains("_____UNIQUE")) {
 			csvFileName = csvFileName.substring(0, csvFileName.indexOf("_____UNIQUE"));
 		}
@@ -464,6 +542,15 @@ public class ImportUtility {
 		}
 	}
 
+	/**
+	 * Adds the columns that a routine of the platform made, such as an algorithm,
+	 * to the metadata of a flat table frame. The data types come from the query
+	 * struct, and the source of the columns is {@code LAMBDA}.
+	 *
+	 * @param dataframe      the frame whose metadata is changed
+	 * @param qs             the query struct with the columns and their data types
+	 * @param frameTableName the name of the table in the frame
+	 */
 	private static void parseLambdaQsToFlatTable(ITableDataFrame dataframe, LambdaQueryStruct qs,
 			String frameTableName) {
 		List<IQuerySelector> selectors = qs.getSelectors();
@@ -494,11 +581,21 @@ public class ImportUtility {
 		}
 	}
 
+	/**
+	 * Adds the columns of an Excel sheet to the metadata of a flat table frame. The
+	 * data types come from the query struct. The source of the columns is the name
+	 * of the file, without its extension and without special characters.
+	 *
+	 * @param dataframe      the frame whose metadata is changed
+	 * @param qs             the query struct with the file, its columns and their
+	 *                       data types
+	 * @param frameTableName the name of the table in the frame
+	 */
 	private static void parseExcelFileQsToFlatTable(ITableDataFrame dataframe, ExcelQueryStruct qs,
 			String frameTableName) {
 		List<IQuerySelector> selectors = qs.getSelectors();
 		String excelFileName = FilenameUtils.getBaseName(qs.getFilePath());
-		// remove the ugly stuff we add to make this unique
+		// Cut off the suffix that makes the name of an uploaded file unique
 		if (excelFileName.contains("_____UNIQUE")) {
 			excelFileName = excelFileName.substring(0, excelFileName.indexOf("_____UNIQUE"));
 		}
@@ -553,11 +650,21 @@ public class ImportUtility {
 		}
 	}
 
+	/**
+	 * Adds the columns of a Parquet file to the metadata of a flat table frame. The
+	 * data types come from the query struct. The source of the columns is the name
+	 * of the file, without its extension and without special characters.
+	 *
+	 * @param dataframe      the frame whose metadata is changed
+	 * @param qs             the query struct with the file, its columns and their
+	 *                       data types
+	 * @param frameTableName the name of the table in the frame
+	 */
 	private static void parseParquetFileQsToFlatTable(ITableDataFrame dataframe, ParquetQueryStruct qs,
 			String frameTableName) {
 		List<IQuerySelector> selectors = qs.getSelectors();
 		String parquetFileName = FilenameUtils.getBaseName(qs.getFilePath());
-		// remove the ugly stuff we add to make this unique
+		// Cut off the suffix that makes the name of an uploaded file unique
 		if (parquetFileName.contains("_____UNIQUE")) {
 			parquetFileName = parquetFileName.substring(0, parquetFileName.indexOf("_____UNIQUE"));
 		}
@@ -613,37 +720,39 @@ public class ImportUtility {
 	}
 
 	/**
-	 * When we are generating information programmatically without a standard data
-	 * source We can create a new meta using the column names, types, and the table
-	 * name
-	 * 
-	 * Example use: Pivot/Unpivot in R which drastically modifies the table
-	 * 
-	 * @param metaData
-	 * @param columns
-	 * @param types
-	 * @param frameTableName
+	 * Adds columns with the given names and data types to the metadata of a flat
+	 * table frame. This is for a table that code makes and not a query, such as the
+	 * result of a pivot in R. The source of the table and its columns is set to
+	 * {@code UNKNOWN}.
+	 *
+	 * @param metaData       the metadata to change
+	 * @param columns        the names of the columns
+	 * @param types          the data types of the columns, in the same order
+	 * @param frameTableName the name of the table in the frame
 	 */
 	public static void parseTableColumnsAndTypesToFlatTable(OwlTemporalEngineMeta metaData, String[] columns,
 			String[] types, String frameTableName) {
-		// define the frame table name as a primary key within the meta
 		parseTableColumnsAndTypesToFlatTable(metaData, columns, types, frameTableName, null, null, null);
 	}
 
 	/**
-	 * When we are generating information programmatically without a standard data
-	 * source We can create a new meta using the column names, types, and the table
-	 * name
-	 * 
-	 * Example use: Pivot/Unpivot in R which drastically modifies the table
-	 * 
-	 * @param metaData
-	 * @param columns
-	 * @param types
-	 * @param frameTableName
-	 * @param adtlDAtaTypes
-	 * @param sourcesMap
-	 * @param complexSelectors
+	 * Adds columns with the given names and data types to the metadata of a flat
+	 * table frame, and keeps what is already known about them. This is for a table
+	 * that code makes and not a query, such as the result of a pivot in R. A table
+	 * or column without a known source gets the source {@code UNKNOWN}.
+	 *
+	 * @param metaData         the metadata to change
+	 * @param columns          the names of the columns
+	 * @param types            the data types of the columns, in the same order
+	 * @param frameTableName   the name of the table in the frame
+	 * @param adtlDAtaTypes    the additional data types by the unique name of the
+	 *                         table or column, or null
+	 * @param sourcesMap       the sources by the unique name of the table or
+	 *                         column, each as {@code source:::name}, or null
+	 * @param complexSelectors the computed columns, or null. Each value is an array
+	 *                         with the alias, the data type, the source, the type
+	 *                         of the selector and the selector as JSON, in this
+	 *                         order
 	 */
 	public static void parseTableColumnsAndTypesToFlatTable(OwlTemporalEngineMeta metaData, String[] columns,
 			String[] types, String frameTableName, Map<String, String> adtlDAtaTypes,
@@ -660,6 +769,7 @@ public class ImportUtility {
 		if (sourcesMap != null && sourcesMap.containsKey(frameTableName) && !sourcesMap.get(frameTableName).isEmpty()) {
 			List<String> sources = sourcesMap.get(frameTableName);
 			for (String s : sources) {
+				// A source is stored as source:::name, and only the first separator splits it
 				String[] split = s.split(":::", 2);
 				metaData.setQueryStructNameToVertex(frameTableName, split[0], split[1]);
 			}
@@ -720,10 +830,13 @@ public class ImportUtility {
 	}
 
 	/**
-	 * Merge additional data types into the metadata assuming the headers exist
-	 * 
-	 * @param metaData
-	 * @param adtlDataTypes
+	 * Adds additional data types to the tables and columns that are already in the
+	 * metadata. A name that is not in the metadata is left out. Nothing happens
+	 * when the map is null or empty.
+	 *
+	 * @param metaData      the metadata to change
+	 * @param adtlDataTypes the additional data types by the unique name of the
+	 *                      table or column
 	 */
 	public static void mergeFlatTableAdditionalDataTypes(OwlTemporalEngineMeta metaData,
 			Map<String, String> adtlDataTypes) {
@@ -735,6 +848,7 @@ public class ImportUtility {
 		for (String name : uNames) {
 			if (adtlDataTypes.containsKey(name)) {
 				String adtlDataType = adtlDataTypes.get(name);
+				// The unique name of a column is table__column, and any other name is a table
 				if (name.contains("__")) {
 					metaData.setAddtlDataTypeToProperty(name, adtlDataType);
 				} else {
@@ -745,10 +859,13 @@ public class ImportUtility {
 	}
 
 	/**
-	 * Merge additional data types into the metadata assuming the headers exist
-	 * 
-	 * @param metaData
-	 * @param sourcesMap
+	 * Adds sources to the tables and columns that are already in the metadata. A
+	 * name that is not in the metadata is left out. Nothing happens when the map is
+	 * null or empty.
+	 *
+	 * @param metaData   the metadata to change
+	 * @param sourcesMap the sources by the unique name of the table or column, each
+	 *                   as {@code source:::name}
 	 */
 	public static void mergeFlatTableSources(OwlTemporalEngineMeta metaData, Map<String, List<String>> sourcesMap) {
 		if (sourcesMap == null || sourcesMap.isEmpty()) {
@@ -759,6 +876,7 @@ public class ImportUtility {
 			if (sourcesMap.containsKey(name)) {
 				List<String> sources = sourcesMap.get(name);
 				for (String s : sources) {
+					// A source is stored as source:::name, and only the first separator splits it
 					String[] split = s.split(":::", 2);
 					if (name.contains("__")) {
 						metaData.setQueryStructNameToProperty(name, split[0], split[1]);
@@ -787,30 +905,54 @@ public class ImportUtility {
 	 */
 
 	/**
-	 * Set the metadata information in the frame based on the QS information as a
-	 * full graph
-	 * 
-	 * @param dataframe
-	 * @param qs
-	 * @param edgeHash
-	 * @param frameTableName
+	 * Adds the columns and the relationships of a query on a database to the
+	 * metadata of a graph frame. Every column becomes a vertex with its alias as
+	 * the name. The relationships come from the query struct and from the edge
+	 * hash.
+	 *
+	 * @param dataframe the frame whose metadata is changed
+	 * @param qs        the query struct with the columns and relationships
+	 * @param edgeHash  the links between the columns, as the children of each
+	 *                  parent, see {@link #getGraphEdgeHash(SelectQueryStruct)}
 	 */
 	public static void parseQueryStructAsGraph(ITableDataFrame dataframe, SelectQueryStruct qs,
 			Map<String, Set<String>> edgeHash) {
 		parseQueryStructAsGraph(dataframe, qs, edgeHash, true);
 	}
 
+	/**
+	 * Adds the columns of a query on a database with tables to the metadata of a
+	 * graph frame. Every column becomes a vertex with its alias as the name. The
+	 * relationships come only from the edge hash, because the relationships of the
+	 * query struct join tables and not columns of the result.
+	 *
+	 * @param dataframe the frame whose metadata is changed
+	 * @param qs        the query struct with the columns
+	 * @param edgeHash  the links between the columns, as the children of each
+	 *                  parent, see
+	 *                  {@link #getFlatEngineEdgeHash(SelectQueryStruct)}
+	 */
 	public static void parseFlatEdgeHashAsGraph(TinkerFrame dataframe, SelectQueryStruct qs,
 			Map<String, Set<String>> edgeHash) {
 		parseQueryStructAsGraph(dataframe, qs, edgeHash, false);
 	}
 
+	/**
+	 * Adds the columns of a query on a database to the metadata of a graph frame,
+	 * with the links between them.
+	 *
+	 * @param dataframe the frame whose metadata is changed
+	 * @param qs        the query struct with the columns and relationships
+	 * @param edgeHash  the links between the columns, as the children of each
+	 *                  parent
+	 * @param addRels   true to also add the relationships of the query struct, with
+	 *                  their own join types
+	 */
 	private static void parseQueryStructAsGraph(ITableDataFrame dataframe, SelectQueryStruct qs,
 			Map<String, Set<String>> edgeHash, boolean addRels) {
 		List<IQuerySelector> selectors = qs.getSelectors();
 		String engineName = qs.getEngineId();
 
-		// define the frame table name as a primary key within the meta
 		OwlTemporalEngineMeta metaData = dataframe.getMetaData();
 
 		Map<String, String> aliasMap = new HashMap<String, String>();
@@ -859,6 +1001,8 @@ public class ImportUtility {
 			}
 		}
 
+		// The relationships of the query struct, which are not added a second time from
+		// the edge hash
 		List<String> addedRels = new Vector<String>();
 		if (addRels) {
 			// now add the relationships
@@ -908,20 +1052,21 @@ public class ImportUtility {
 	}
 
 	/**
-	 * Set the metadata information in the frame based on the QS information as a
-	 * full graph
-	 * 
-	 * @param dataframe
-	 * @param qs
-	 * @param edgeHash
-	 * @param frameTableName
+	 * Adds the columns of a file to the metadata of a graph frame. Every column
+	 * becomes a vertex with its alias as the name. Each parent in the edge hash,
+	 * such as the row id of the file, also becomes a vertex, and is linked to its
+	 * children.
+	 *
+	 * @param dataframe the frame whose metadata is changed
+	 * @param qs        the query struct with the columns
+	 * @param edgeHash  the links between the columns, as the children of each
+	 *                  parent
 	 */
 	public static void parseFileQueryStructAsGraph(ITableDataFrame dataframe, SelectQueryStruct qs,
 			Map<String, Set<String>> edgeHash) {
 		List<IQuerySelector> selectors = qs.getSelectors();
 		String engineName = qs.getEngineId();
 
-		// define the frame table name as a primary key within the meta
 		OwlTemporalEngineMeta metaData = dataframe.getMetaData();
 
 		Map<String, String> aliasMap = new HashMap<String, String>();
@@ -995,10 +1140,16 @@ public class ImportUtility {
 	}
 
 	/**
-	 * Get the edge hash corresponding to the relationships defined within the qs
-	 * 
-	 * @param qs
-	 * @return
+	 * Works out how the columns of a query on a database with tables are linked in
+	 * a graph frame. Such a query only joins tables, so one column of each table
+	 * becomes the parent of the other columns of that table. The parent is the join
+	 * column of the table, or else its first column in the query. Only plain
+	 * columns are linked, and a computed column is left out.
+	 *
+	 * @param qs the query struct with the columns and relationships
+	 * @return the links, as the children of each parent. A child is the alias of a
+	 *         column. A parent is an alias too, or a name from the query when the
+	 *         join column is not one of the columns
 	 */
 	public static Map<String, Set<String>> getFlatEngineEdgeHash(SelectQueryStruct qs) {
 		Map<String, Set<String>> edgeHash = new HashMap<String, Set<String>>();
@@ -1007,7 +1158,9 @@ public class ImportUtility {
 		// non graph db
 		List<IQuerySelector> selectors = qs.getSelectors();
 		Map<String, String> aliasMapping = flushOutAliases(selectors);
+		// For each table, the column that is the parent of its other columns
 		Map<String, String> parent = new HashMap<String, String>();
+		// The join columns, which are already linked by their relationship
 		List<String> ignoreSelector = new ArrayList<String>();
 		// add all relationships
 		Set<IRelation> relations = qs.getRelations();
@@ -1030,7 +1183,8 @@ public class ImportUtility {
 					String downVertexAlias = aliasMapping.get(downQs);
 
 					if (upVertexAlias == null || downVertexAlias == null) {
-						// this is a pass through
+						// A join column is not one of the columns of the query, so these two cannot be
+						// linked
 						continue;
 					}
 
@@ -1064,10 +1218,7 @@ public class ImportUtility {
 		int numSelectors = selectors.size();
 		for (int i = 0; i < numSelectors; i++) {
 			IQuerySelector selector = selectors.get(i);
-			// TODO: doing base case first cause Davy said so
-			// TODO: doing base case first cause Davy said so
-			// TODO: doing base case first cause Davy said so
-			// TODO: doing base case first cause Davy said so
+			// Only a plain column belongs to a table, so a computed column is not linked
 			if (selector.getSelectorType() != IQuerySelector.SELECTOR_TYPE.COLUMN) {
 				continue;
 			}
@@ -1079,9 +1230,11 @@ public class ImportUtility {
 				continue;
 			}
 
+			// Without a relationship, the first column of the table is the parent of its
+			// other columns
 			if (!parent.containsKey(table)) {
 				parent.put(table, aliasMapping.get(querySelector));
-				// put alias yuck!!!
+				// Also map the name of the table to its parent column
 				aliasMapping.put(table, aliasMapping.get(querySelector));
 			}
 
@@ -1131,10 +1284,15 @@ public class ImportUtility {
 	}
 
 	/**
-	 * Get the edge hash corresponding to the relationships defined within the qs
-	 * 
-	 * @param qs
-	 * @return
+	 * Works out how the columns of a query on a graph database are linked in a
+	 * graph frame. A property is the child of its concept, and a relationship links
+	 * two concepts. Only plain columns are linked, and a computed column is left
+	 * out.
+	 *
+	 * @param qs the query struct with the columns and relationships
+	 * @return the links by alias, as the children of each parent. A concept that is
+	 *         in a relationship but is not one of the columns has no alias, and is
+	 *         null here
 	 */
 	public static Map<String, Set<String>> getGraphEdgeHash(SelectQueryStruct qs) {
 		Map<String, Set<String>> edgeHash = new HashMap<String, Set<String>>();
@@ -1149,10 +1307,8 @@ public class ImportUtility {
 
 		for (int i = 0; i < numSelectors; i++) {
 			IQuerySelector selector = selectors.get(i);
-			// TODO: doing base case first cause Davy said so
-			// TODO: doing base case first cause Davy said so
-			// TODO: doing base case first cause Davy said so
-			// TODO: doing base case first cause Davy said so
+			// Only a plain column is a concept or a property, so a computed column is not
+			// linked
 			if (selector.getSelectorType() != IQuerySelector.SELECTOR_TYPE.COLUMN) {
 				continue;
 			}
@@ -1213,6 +1369,12 @@ public class ImportUtility {
 		return edgeHash;
 	}
 
+	/**
+	 * Maps the name of each selector in the query to its alias.
+	 *
+	 * @param selectors the selectors of the query
+	 * @return the aliases, by the name of the selector
+	 */
 	private static Map<String, String> flushOutAliases(List<IQuerySelector> selectors) {
 		Map<String, String> aliasMapping = new HashMap<String, String>();
 		for (IQuerySelector selector : selectors) {
@@ -1223,6 +1385,20 @@ public class ImportUtility {
 		return aliasMapping;
 	}
 
+	/**
+	 * Finds the columns that join two tables. When both names have a column, as in
+	 * {@code TABLE__COLUMN}, those columns are used. Otherwise the columns are read
+	 * from the name of the relationship in the OWL, which is looked for in both
+	 * directions. The order in the result is then the order in the OWL, which can
+	 * be the reverse of the arguments.
+	 *
+	 * @param engine     the database with the tables
+	 * @param fromString the table or column that the relationship starts from
+	 * @param toString   the table or column that the relationship points to
+	 * @return an array with the from table, from column, to table and to column, or
+	 *         null when no relationship is found or the OWL cannot be read. A part
+	 *         that the name of the relationship does not give can be null
+	 */
 	private static String[] getJoinInformation(IDatabaseEngine engine, String fromString, String toString) {
 		String fromTable = null;
 		String fromCol = null;
@@ -1259,6 +1435,7 @@ public class ImportUtility {
 			if (res.hasNext()) {
 				predURI = res.next().getBinding(res.getBindingNames().get(0)).getValue().toString();
 			} else {
+				// Nothing was found, so look for a relationship in the other direction
 				query = "SELECT ?relationship WHERE {<" + toURI + "> ?relationship <" + fromURI
 						+ "> } ORDER BY DESC(?relationship)";
 				res = (TupleQueryResult) engine.execOntoSelectQuery(query);
@@ -1274,6 +1451,7 @@ public class ImportUtility {
 			return null;
 		}
 
+		// The name of a relationship is fromTable.fromColumn.toTable.toColumn
 		String[] predPieces = Utility.getInstanceName(predURI).split("[.]");
 		if (predPieces.length == 4) {
 			fromTable = predPieces[0];
@@ -1306,12 +1484,18 @@ public class ImportUtility {
 	/////////////////////////////////////////////////////////////////////////////////////
 
 	/**
-	 * Set the metadata information in the frame based on the QS information as a
-	 * full graph
-	 * 
-	 * @param dataframe
-	 * @param qs
-	 * @param frameTableName
+	 * Adds the columns and relationships of a query on a database to the metadata
+	 * of a native frame, which leaves the data in the database. A plain column
+	 * keeps its table and name from the query. A computed column becomes a vertex
+	 * with its alias as the name, and its selector is stored with it.
+	 *
+	 * @param dataframe         the frame whose metadata is changed
+	 * @param qs                the query struct with the columns and relationships
+	 * @param ignore            true when a table has no data of its own, as in a
+	 *                          relational database. The table is then added
+	 *                          together with its columns
+	 * @param selectorDataTypes the data types of the selectors, in the same order,
+	 *                          or null when they are not known
 	 */
 	public static void parseNativeQueryStructIntoMeta(ITableDataFrame dataframe, SelectQueryStruct qs, boolean ignore,
 			SemossDataType[] selectorDataTypes) {
@@ -1413,6 +1597,7 @@ public class ImportUtility {
 				String upKey = upVertex;
 				String downKey = downVertex;
 
+				// A side of the relationship that is not one of the columns is added as a table
 				if (!addedQsNames.contains(upVertex)) {
 					if (upKey.contains("__")) {
 						upKey = upKey.split("__")[0];
@@ -1457,6 +1642,15 @@ public class ImportUtility {
 //		}
 	}
 
+	/**
+	 * Adds columns with the given names and data types to the metadata of a flat
+	 * table frame. The source of every column is set to {@code unknown}.
+	 *
+	 * @param dataframe      the frame whose metadata is changed
+	 * @param headers        the names of the columns
+	 * @param types          the data types of the columns, in the same order
+	 * @param frameTableName the name of the table in the frame
+	 */
 	public static void parseHeadersAndTypeIntoMeta(ITableDataFrame dataframe, String[] headers, String[] types,
 			String frameTableName) {
 		// define the frame table name as a primary key within the meta
@@ -1491,8 +1685,17 @@ public class ImportUtility {
 	/////////////////////////////////////////////////////////
 	/////////////////////////////////////////////////////////
 
-	// get the data types based on the QueryStruct
-
+	/**
+	 * Gets the data types of the columns of a query struct. No metadata is changed.
+	 * The type of the query struct decides where the data types come from.
+	 *
+	 * @param qs the query struct with the columns
+	 * @param it the iterator over the rows of the query. For a query that is
+	 *           written by hand it has to be an {@link IRawSelectWrapper}
+	 * @return the data types, by the alias or the name of the column
+	 * @throws IllegalArgumentException if the type of the query struct is not
+	 *                                  supported
+	 */
 	public static Map<String, SemossDataType> getTypesFromQs(SelectQueryStruct qs, Iterator<IHeadersDataRow> it) {
 		AbstractQueryStruct.QUERY_STRUCT_TYPE qsType = qs.getQsType();
 		if (qsType == AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE) {
@@ -1509,6 +1712,8 @@ public class ImportUtility {
 			return getMetaDataFromLambdaQs((LambdaQueryStruct) qs);
 		} else if (qsType == AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY
 				|| qsType == AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_JDBC_ENGINE_QUERY) {
+			// A query that is written by hand has no selectors, so only its result knows
+			// the columns
 			return getMetaDataFromQuery((IRawSelectWrapper) it);
 		} else if (qsType == AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_FRAME_QUERY) {
 			return getMetaDataFromQuery((IRawSelectWrapper) it);
@@ -1517,6 +1722,12 @@ public class ImportUtility {
 		}
 	}
 
+	/**
+	 * Gets the data types of the columns from the result of a query.
+	 *
+	 * @param wrapper the result of the query
+	 * @return the data types, by the cleaned header of the column
+	 */
 	private static Map<String, SemossDataType> getMetaDataFromQuery(IRawSelectWrapper wrapper) {
 		Map<String, SemossDataType> metaData = new HashMap<String, SemossDataType>();
 
@@ -1529,6 +1740,12 @@ public class ImportUtility {
 		return metaData;
 	}
 
+	/**
+	 * Gets the data types of the columns that a routine of the platform made.
+	 *
+	 * @param qs the query struct with the data types of the columns
+	 * @return the data types, by the name of the column without its table
+	 */
 	private static Map<String, SemossDataType> getMetaDataFromLambdaQs(LambdaQueryStruct qs) {
 		Map<String, SemossDataType> metaData = new HashMap<String, SemossDataType>();
 		Map<String, String> dataTypes = qs.getColumnTypes();
@@ -1542,12 +1759,33 @@ public class ImportUtility {
 		return metaData;
 	}
 
+	/**
+	 * Checks whether the types of the columns can be read from a query result.
+	 *
+	 * @param wrapper the query result
+	 * @return false for an RDF database, whose results only tell a number from text
+	 */
+	private static boolean resultKnowsColumnTypes(IRawSelectWrapper wrapper) {
+		IDatabaseEngine engine = wrapper.getEngine();
+		return engine == null || !IRDFDatabase.isRDFDbType(engine.getDatabaseType());
+	}
+
+	/**
+	 * Gets the data types of the columns of a query on a database. They come from
+	 * the result when it knows them. Otherwise they come from the selectors, or
+	 * from the master database for a plain column.
+	 *
+	 * @param qs the query struct with the columns
+	 * @param it the iterator over the rows of the query
+	 * @return the data types, by alias, or by the cleaned header when they come
+	 *         from the result
+	 */
 	private static Map<String, SemossDataType> getMetaDataFromEngineQs(SelectQueryStruct qs,
 			Iterator<IHeadersDataRow> it) {
-		// do not have a good way of grabbing the types from sesame
-		// so pull from the engine itself
-		if (it instanceof IRawSelectWrapper && !(it instanceof RawSesameSelectWrapper)) {
-			return getMetaDataFromQuery((IRawSelectWrapper) it);
+		// the result of an RDF database does not have the types of the columns, so they
+		// come from the selectors or the master database
+		if (it instanceof IRawSelectWrapper wrapper && resultKnowsColumnTypes(wrapper)) {
+			return getMetaDataFromQuery(wrapper);
 		}
 		Map<String, SemossDataType> metaData = new HashMap<String, SemossDataType>();
 		List<IQuerySelector> selectors = qs.getSelectors();
@@ -1576,10 +1814,20 @@ public class ImportUtility {
 		return metaData;
 	}
 
+	/**
+	 * Gets the data types of the columns of a query on a frame. They come from the
+	 * result when it knows them. Otherwise they come from the selectors, or from
+	 * the metadata of the queried frame for a plain column.
+	 *
+	 * @param qs the query struct with the columns and the frame that is queried
+	 * @param it the iterator over the rows of the query
+	 * @return the data types, by alias, or by the cleaned header when they come
+	 *         from the result
+	 */
 	private static Map<String, SemossDataType> getMetaDataFromFrameQs(SelectQueryStruct qs,
 			Iterator<IHeadersDataRow> it) {
-		if (it instanceof IRawSelectWrapper && !(it instanceof RawSesameSelectWrapper)) {
-			return getMetaDataFromQuery((IRawSelectWrapper) it);
+		if (it instanceof IRawSelectWrapper wrapper && resultKnowsColumnTypes(wrapper)) {
+			return getMetaDataFromQuery(wrapper);
 		}
 		Map<String, SemossDataType> metaData = new HashMap<String, SemossDataType>();
 		OwlTemporalEngineMeta owlMeta = qs.getFrame().getMetaData();
@@ -1593,6 +1841,8 @@ public class ImportUtility {
 			if (dataType == null) {
 				QueryColumnSelector cSelect = (QueryColumnSelector) selector;
 				String qsName = cSelect.getQueryStructName();
+				// The name in the query can be an alias, while the metadata is stored by unique
+				// name
 				String uniqueName = owlMeta.getUniqueNameFromAlias(qsName);
 				if (uniqueName == null) {
 					uniqueName = qsName;
@@ -1605,6 +1855,12 @@ public class ImportUtility {
 		return metaData;
 	}
 
+	/**
+	 * Gets the data types of the columns of a delimited file, such as a CSV file.
+	 *
+	 * @param qs the query struct with the columns and their data types
+	 * @return the data types, by alias
+	 */
 	private static Map<String, SemossDataType> getMetaDataFromCsvQs(CsvQueryStruct qs) {
 		Map<String, SemossDataType> metaData = new HashMap<String, SemossDataType>();
 		List<IQuerySelector> selectors = qs.getSelectors();
@@ -1633,6 +1889,12 @@ public class ImportUtility {
 		return metaData;
 	}
 
+	/**
+	 * Gets the data types of the columns of an Excel sheet.
+	 *
+	 * @param qs the query struct with the columns and their data types
+	 * @return the data types, by alias
+	 */
 	private static Map<String, SemossDataType> getMetaDataFromExcelQs(ExcelQueryStruct qs) {
 		Map<String, SemossDataType> metaData = new HashMap<String, SemossDataType>();
 		List<IQuerySelector> selectors = qs.getSelectors();
@@ -1661,6 +1923,12 @@ public class ImportUtility {
 		return metaData;
 	}
 
+	/**
+	 * Gets the data types of the columns of a Parquet file.
+	 *
+	 * @param qs the query struct with the columns and their data types
+	 * @return the data types, by alias
+	 */
 	private static Map<String, SemossDataType> getMetaDataFromParquetQs(ParquetQueryStruct qs) {
 		Map<String, SemossDataType> metaData = new HashMap<String, SemossDataType>();
 		List<IQuerySelector> selectors = qs.getSelectors();
@@ -1700,6 +1968,20 @@ public class ImportUtility {
 	/////////////////////////////////////////////////////////////////////////////////////
 	/////////////////////////////////////////////////////////////////////////////////////
 
+	/**
+	 * Adds the new columns of a query to the metadata of a flat table frame, when
+	 * the result of the query is joined to the data that the frame already has. The
+	 * join columns of the query are left out, because the frame has them already.
+	 *
+	 * @param dataframe the frame whose metadata is changed
+	 * @param qs        the query struct with the columns
+	 * @param tableName the name of the table in the frame
+	 * @param it        the iterator over the rows of the query. For a query that is
+	 *                  written by hand it has to be an {@link IRawSelectWrapper}
+	 * @param joins     the joins, each with a column of the frame on the left and a
+	 *                  column of the query on the right
+	 * @throws IllegalArgumentException if the query has none of the join columns
+	 */
 	public static void parseQueryStructToFlatTableWithJoin(ITableDataFrame dataframe, SelectQueryStruct qs,
 			String tableName, Iterator<IHeadersDataRow> it, List<Join> joins) {
 		AbstractQueryStruct.QUERY_STRUCT_TYPE qsType = qs.getQsType();
@@ -1713,6 +1995,18 @@ public class ImportUtility {
 		}
 	}
 
+	/**
+	 * Adds the columns of a query struct to the metadata of a flat table frame,
+	 * without its join columns.
+	 *
+	 * @param dataframe the frame whose metadata is changed
+	 * @param qs        the query struct with the columns, which is not changed
+	 * @param tableName the name of the table in the frame
+	 * @param it        the iterator over the rows of the query
+	 * @param joins     the joins, each with a column of the frame on the left and a
+	 *                  column of the query on the right
+	 * @throws IllegalArgumentException if the query has none of the join columns
+	 */
 	private static void parseQsToFlatTableWithJoin(ITableDataFrame dataframe, SelectQueryStruct qs, String tableName,
 			Iterator<IHeadersDataRow> it, List<Join> joins) {
 		// this will get a new QS with the base details copied for the original qs
@@ -1732,6 +2026,8 @@ public class ImportUtility {
 			String alias = newSelector.getAlias();
 
 			String qsName = newSelector.getQueryStructName();
+			// A selector that matches the right column of a join is left out of the new
+			// query struct
 			JOIN_LOOP: for (int jIdx = 0; jIdx < numJoins; jIdx++) {
 				if (indexIncluded.size() == numJoins) {
 					// all joins have been accounted for
@@ -1782,6 +2078,21 @@ public class ImportUtility {
 		parseQueryStructToFlatTable(dataframe, updatedQsForJoins, tableName, it, false);
 	}
 
+	/**
+	 * Adds the columns of a query that is written by hand to the metadata of a flat
+	 * table frame, without its join columns.
+	 *
+	 * @param dataframe      the frame whose metadata is changed
+	 * @param frameTableName the name of the table in the frame
+	 * @param it             the result of the query
+	 * @param joins          the joins, each with a column of the frame on the left
+	 *                       and a column of the query on the right
+	 * @param source         the source of the columns, such as the id of the
+	 *                       database
+	 * @throws IllegalArgumentException if the query has none of the join columns.
+	 *                                  The columns that were added until then stay
+	 *                                  in the metadata
+	 */
 	private static void parseRawQsToFlatTableWithJoin(ITableDataFrame dataframe, String frameTableName,
 			IRawSelectWrapper it, List<Join> joins, String source) {
 		SemossDataType[] types = it.getTypes();

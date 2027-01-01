@@ -69,6 +69,10 @@ import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 import prerna.util.gson.GsonUtility;
 
+/**
+ * Tests that creating, saving and cloning an app writes one audit event when it
+ * succeeds and none when it fails.
+ */
 class AppCreationAuditTest {
 
 	@TempDir
@@ -341,7 +345,9 @@ class AppCreationAuditTest {
 			utility.when(() -> Utility.validateName(anyString())).thenCallRealMethod();
 			helper.when(() -> ProjectHelper.generateNewProject(eq("Cloned app"), eq(IProject.PROJECT_TYPE.BLOCKS),
 					eq(false), isNull(), isNull(), eq(user), any(Logger.class))).thenReturn(project);
-			assets.when(() -> AssetUtility.getProjectAssetsFolder(anyString())).thenReturn(directory.toString());
+			assets.when(() -> AssetUtility.getProjectAssetsFolder("template")).thenReturn(directory.toString());
+			assets.when(() -> AssetUtility.getProjectAssetsFolder("clone"))
+					.thenReturn(directory.resolve("clone").toString());
 			assets.when(() -> AssetUtility.getProjectVersionFolder(anyString(), anyString()))
 					.thenReturn(directory.toString());
 			uploads.when(() -> UploadUtilities.getProjectReturnData(user, "clone")).thenReturn(Map.of());

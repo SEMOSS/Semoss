@@ -37,8 +37,12 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.FileSystemUtil;
-import prerna.util.Utility;
 
+/**
+ * Lists the files and folders directly in one folder of a room, or in the
+ * room's folder itself when no path is given. Folders come first, and hidden
+ * ones such as {@code .git} are left out.
+ */
 public class BrowseRoomAssetsReactor extends AbstractRoomAssetsReactor {
 
 	public BrowseRoomAssetsReactor() {
@@ -53,24 +57,8 @@ public class BrowseRoomAssetsReactor extends AbstractRoomAssetsReactor {
 		String roomFolder = getRoomFolder(user);
 
 		String relativeFilePath = this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
-		if (relativeFilePath != null) {
-			relativeFilePath = Utility.normalizePath(relativeFilePath.trim());
-			if (!relativeFilePath.isEmpty()) {
-				relativeFilePath = relativeFilePath.replace('\\', '/');
-				if (!relativeFilePath.startsWith("/")) {
-					relativeFilePath = "/" + relativeFilePath;
-				}
-			}
-		}
 
-		String filePath = roomFolder;
-		int pathSubstringIndex = filePath.length();
-		if (relativeFilePath != null && !relativeFilePath.isEmpty()) {
-			filePath += relativeFilePath;
-		}
-
-		List<Map<String, Object>> retObj = FileSystemUtil.browseFileSystem(user, filePath, relativeFilePath,
-				pathSubstringIndex);
+		List<Map<String, Object>> retObj = FileSystemUtil.browseFileSystem(user, roomFolder, relativeFilePath);
 		return new NounMetadata(retObj, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 	}
 

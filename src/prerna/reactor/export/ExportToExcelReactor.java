@@ -28,10 +28,9 @@
 package prerna.reactor.export;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -42,8 +41,6 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
-import org.apache.commons.io.FileUtils;
-import org.apache.commons.io.IOUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.poi.ss.usermodel.Cell;
@@ -100,6 +97,7 @@ import prerna.auth.utils.SecurityQueryUtils;
 import prerna.date.SemossDate;
 import prerna.engine.api.IHeadersDataRow;
 import prerna.om.ColorByValueRule;
+import prerna.om.Insight;
 import prerna.om.InsightFile;
 import prerna.om.InsightPanel;
 import prerna.om.InsightSheet;
@@ -118,6 +116,7 @@ import prerna.sablecc2.om.task.ConstantDataTask;
 import prerna.sablecc2.om.task.ITask;
 import prerna.sablecc2.om.task.options.TaskOptions;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.util.insight.InsightUtility;
 
 public class ExportToExcelReactor extends TableToXLSXReactor {
@@ -156,6 +155,8 @@ public class ExportToExcelReactor extends TableToXLSXReactor {
 
 	// sheet alias
 	private Map<String, String> sheetAlias = new HashMap<>();
+	/** The panels that are exported as a picture, when none can be taken. */
+	private final List<String> panelsLeftOut = new ArrayList<>();
 
 	public ExportToExcelReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FILE_NAME.getKey(), ReactorKeysEnum.FILE_PATH.getKey(),
@@ -190,8 +191,12 @@ public class ExportToExcelReactor extends TableToXLSXReactor {
 		// get a random file name
 		String prefixName = Utility.normalizePath(exportMap.get("FILE_NAME") + "");
 		String exportName = AbstractExportTxtReactor.getExportFileName(user, prefixName, "xlsx");
-		// grab file path to write the file
-		String fileLocation = Utility.normalizePath(this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey()));
+		// a file saved in a folder the caller asked for is kept when the insight closes
+		String folder = this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
+		String fileLocation = getExportFile(folder, exportName).getPath();
+		insightFile.setDeleteOnInsightClose(ValueUtils.isBlank(folder));
+		insightFile.setFilePath(fileLocation);
+		exportMap.put("FILE_LOCATION", fileLocation);
 
 		boolean exportAudit = false;
 		// check if the export audit has been selected for export
@@ -199,19 +204,6 @@ public class ExportToExcelReactor extends TableToXLSXReactor {
 			String auditParam = keyValue.get(ReactorKeysEnum.EXPORT_AUDIT.getKey());
 			exportAudit = auditParam.equalsIgnoreCase("yes") || auditParam.equalsIgnoreCase("true");
 		}
-
-		// if the file location is not defined generate a random path and set
-		// location so that the front end will download
-		if (fileLocation == null) {
-			String insightFolder = this.insight.getInsightFolder();
-			fileLocation = insightFolder + DIR_SEPARATOR + exportName;
-			insightFile.setDeleteOnInsightClose(true);
-		} else {
-			fileLocation += DIR_SEPARATOR + exportName;
-			insightFile.setDeleteOnInsightClose(false);
-		}
-		insightFile.setFilePath(fileLocation);
-		exportMap.put("FILE_LOCATION", fileLocation);
 
 		// Grab number of rows to export to know how many rows to iterate
 		// through
@@ -245,131 +237,144 @@ public class ExportToExcelReactor extends TableToXLSXReactor {
 		// Use in-memory XSSF workbook to be able to plot charts
 
 		// this should take care of templates too
-		XSSFWorkbook workbook = getWorkBook();
-		// create each sheet
-		// this is purely for positioning where we put the panel
-		for (String sheetId : sheetMap.keySet()) {
-			InsightSheet sheet = sheetMap.get(sheetId);
-			if (sheet == null) {
-				continue;
+		try (XSSFWorkbook workbook = getWorkBook()) {
+			// create each sheet
+			// this is purely for positioning where we put the panel
+			for (String sheetId : sheetMap.keySet()) {
+				InsightSheet sheet = sheetMap.get(sheetId);
+				if (sheet == null) {
+					continue;
+				}
+				String sheetName = sheet.getSheetLabel();
+				if (sheetName == null) {
+					// since we are 0 based, add 1
+					try {
+						sheetName = "Sheet" + (Integer.parseInt(sheetId) + 1);
+					} catch (Exception ignore) {
+						sheetName = "Sheet " + sheetId;
+					}
+				}
+				// this is where the alias is being kept
+				sheetAlias.put(sheetId, sheetName);
+				Map<String, Object> sheetChartMap = new HashMap<>();
+				sheetChartMap.put("colIndex", 0);
+				sheetChartMap.put("rowIndex", 0);
+				sheetChartMap.put("chartIndex", 1);
+				this.chartPanelLayout.put(sheetId, sheetChartMap);
 			}
-			String sheetName = sheet.getSheetLabel();
-			if (sheetName == null) {
-				// since we are 0 based, add 1
-				try {
-					sheetName = "Sheet" + (Integer.parseInt(sheetId) + 1);
-				} catch (Exception ignore) {
-					sheetName = "Sheet " + sheetId;
+
+			// iterate through panel map to figure out layout
+			for (String panelId : orderOfPanels) {
+				InsightPanel panel = panelMap.get(panelId);
+				String sheetId = panel.getSheetId();
+				// for each panel get the task and task options
+				SelectQueryStruct qs = panel.getLastQs();
+				TaskOptions taskOptions = panel.getLastTaskOptions();
+				if (qs == null || taskOptions == null) {
+					continue;
+				}
+				qs.setLimit(numRowsToExport);
+				IQuerySelector firstSelector = qs.getSelectors().get(0);
+				if (firstSelector.getSelectorType() == SELECTOR_TYPE.COLUMN) {
+					qs.addOrderBy(firstSelector.getQueryStructName(), "ASC");
+				} else {
+					qs.addOrderBy(firstSelector.getAlias(), null, "ASC");
+				}
+				Map<String, Object> panelChartMap = new HashMap<>();
+				setChartLayout(panelChartMap, taskOptions, panelId);
+				this.chartPanelLayout.get(sheetId).put(panelId, panelChartMap);
+				String plotType = taskOptions.getLayout(panelId);
+				// condition for stack bar chart its expecting different data format for stack
+				boolean categoryData = plotType != null && (plotType.equals("Stack") || plotType.equals("MultiLine"));
+				try (ITask task = InsightUtility.constructTaskFromQs(this.insight, qs)) {
+					task.setLogger(this.getLogger(ExportToExcelReactor.class.getName()));
+					task.setTaskOptions(taskOptions);
+					if (categoryData) {
+						writeChartCategoryData(workbook, task, sheetId, panelId, panel.getPanelFormatValues());
+					} else {
+						writeData(workbook, task, sheetId, panelId, panel.getPanelFormatValues());
+					}
 				}
 			}
-			// this is where the alias is being kept
-			sheetAlias.put(sheetId, sheetName);
-			Map<String, Object> sheetChartMap = new HashMap<>();
-			sheetChartMap.put("colIndex", 0);
-			sheetChartMap.put("rowIndex", 0);
-			sheetChartMap.put("chartIndex", 1);
-			this.chartPanelLayout.put(sheetId, sheetChartMap);
-		}
 
-		// iterate through panel map to figure out layout
-		for (String panelId : orderOfPanels) {
-			InsightPanel panel = panelMap.get(panelId);
-			String sheetId = panel.getSheetId();
-			// for each panel get the task and task options
-			SelectQueryStruct qs = panel.getLastQs();
-			TaskOptions taskOptions = panel.getLastTaskOptions();
-			if (qs == null || taskOptions == null) {
-				continue;
+			// now build charts
+			for (String panelId : orderOfPanels) {
+				InsightPanel panel = panelMap.get(panelId);
+				// for each panel get the task and task options
+				SelectQueryStruct qs = panel.getLastQs();
+				TaskOptions taskOptions = panel.getLastTaskOptions();
+				if (qs == null || taskOptions == null) {
+					continue;
+				}
+				try (ITask task = InsightUtility.constructTaskFromQs(this.insight, qs)) {
+					task.setLogger(this.getLogger(ExportToExcelReactor.class.getName()));
+					task.setTaskOptions(taskOptions);
+					// add chart
+					processTask(user, workbook, task, panel);
+				}
 			}
-			qs.setLimit(numRowsToExport);
-			IQuerySelector firstSelector = qs.getSelectors().get(0);
-			if (firstSelector.getSelectorType() == SELECTOR_TYPE.COLUMN) {
-				qs.addOrderBy(firstSelector.getQueryStructName(), "ASC");
+
+			// fill the headers
+			String para1 = null;
+			String para2 = null;
+
+			if (exportMap.containsKey("para1")) {
+				para1 = (String) exportMap.get("para1");
+			}
+			if (exportMap.containsKey("para2")) {
+				para2 = (String) exportMap.get("para2");
+			}
+
+			// process and apply the audit param sheet if the export Audit has been opted
+			// exportMap stores all the export related properties
+			if (exportAudit) {
+				makeParamSheet(workbook, this.insight, true, exportMap);
+			}
+			// moved the footer and header logic under export audit to apply headers and
+			// disclaimers
+			if (para1 != null || para2 != null) {
+				fillHeader(workbook, exportMap, para1, para2);
+			}
+
+			// fill the footers
+			if (exportMap.containsKey("footer")) {
+				fillFooter(workbook, exportMap, (String) exportMap.get("footer"));
+			}
+
+			// fill the place holders
+			if (exportMap.containsKey("placeholders") && null != exportMap.get("placeholders")) {
+				fillPlaceholders(workbook, exportMap, (Map<String, List<String>>) exportMap.get("placeholders"));
+			}
+
+			// remove the sheets after processing from the resulted export file
+			removeSheet(workbook);
+
+			// write / encrypt file
+			String password = this.keyValue.get(ReactorKeysEnum.PASSWORD.getKey());
+			if (password != null) {
+				ExcelUtility.encrypt(workbook, fileLocation, password);
 			} else {
-				qs.addOrderBy(firstSelector.getAlias(), null, "ASC");
+				ExcelUtility.writeToFile(workbook, fileLocation);
 			}
-			ITask task = InsightUtility.constructTaskFromQs(this.insight, qs);
-			task.setLogger(this.getLogger(ExportToExcelReactor.class.getName()));
-			task.setTaskOptions(taskOptions);
-			Map<String, Object> panelChartMap = new HashMap<>();
-			setChartLayout(panelChartMap, taskOptions, panelId);
-			this.chartPanelLayout.get(sheetId).put(panelId, panelChartMap);
-			String plotType = taskOptions.getLayout(panelId);
-			// condition for stack bar chart its expecting different data format for stack
-			if (plotType != null && (plotType.equals("Stack") || plotType.equals("MultiLine"))) {
-				writeChartCategoryData(workbook, task, sheetId, panelId, panel.getPanelFormatValues());
-			} else {
-				writeData(workbook, task, sheetId, panelId, panel.getPanelFormatValues());
-			}
-		}
-
-		// now build charts
-		for (String panelId : orderOfPanels) {
-			InsightPanel panel = panelMap.get(panelId);
-			// for each panel get the task and task options
-			SelectQueryStruct qs = panel.getLastQs();
-			TaskOptions taskOptions = panel.getLastTaskOptions();
-			if (qs == null || taskOptions == null) {
-				continue;
-			}
-			ITask task = InsightUtility.constructTaskFromQs(this.insight, qs);
-			task.setLogger(this.getLogger(ExportToExcelReactor.class.getName()));
-			task.setTaskOptions(taskOptions);
-			// add chart
-			processTask(user, workbook, task, panel);
-		}
-
-		// fill the headers
-		String para1 = null;
-		String para2 = null;
-
-		if (exportMap.containsKey("para1")) {
-			para1 = (String) exportMap.get("para1");
-		}
-		if (exportMap.containsKey("para2")) {
-			para2 = (String) exportMap.get("para2");
-		}
-
-		// process and apply the audit param sheet if the export Audit has been opted
-		// exportMap stores all the export related properties
-		if (exportAudit) {
-			makeParamSheet(workbook, this.insight, true, exportMap);
-		}
-		// moved the footer and header logic under export audit to apply headers and
-		// disclaimers
-		if (para1 != null || para2 != null) {
-			fillHeader(workbook, exportMap, para1, para2);
-		}
-
-		// fill the footers
-		if (exportMap.containsKey("footer")) {
-			fillFooter(workbook, exportMap, (String) exportMap.get("footer"));
-		}
-
-		// fill the place holders
-		if (exportMap.containsKey("placeholders") && null != exportMap.get("placeholders")) {
-			fillPlaceholders(workbook, exportMap, (Map<String, List<String>>) exportMap.get("placeholders"));
-		}
-
-		// remove the sheets after processing from the resulted export file
-		removeSheet(workbook);
-
-		// close the driver
-		insight.getChromeDriver().quit(driver);
-
-		// write / encrypt file
-		String password = this.keyValue.get(ReactorKeysEnum.PASSWORD.getKey());
-		if (password != null) {
-			ExcelUtility.encrypt(workbook, fileLocation, password);
-		} else {
-			ExcelUtility.writeToFile(workbook, fileLocation);
+		} catch (IOException e) {
+			classLogger.error("Failed to generate the excel file {}", fileLocation, e);
+			throw new IllegalStateException("Could not write the Excel file", e);
+		} finally {
+			// close the driver
+			insight.getChromeDriver().quit(driver);
 		}
 
 		// store the insight file
 		// in the insight so the FE can download it
 		// only from the given insight
 		this.insight.addExportFile(downloadKey, insightFile);
-		return new NounMetadata(downloadKey, PixelDataType.CONST_STRING, PixelOperationType.FILE_DOWNLOAD);
+		NounMetadata retNoun = new NounMetadata(downloadKey, PixelDataType.CONST_STRING,
+				PixelOperationType.FILE_DOWNLOAD);
+		if (!this.panelsLeftOut.isEmpty()) {
+			retNoun.addAdditionalReturn(NounMetadata.getWarningNounMessage("The export does not show these panels: "
+					+ String.join(", ", this.panelsLeftOut) + ". " + Insight.NO_WEB_ADDRESS));
+		}
+		return retNoun;
 	}
 
 	@Override
@@ -396,11 +401,10 @@ public class ExportToExcelReactor extends TableToXLSXReactor {
 				// Load image
 				byte[] picture = null;
 				try {
-					picture = IOUtils.toByteArray(new FileInputStream(semossLogoPath));
-				} catch (FileNotFoundException e) {
-					logger.error("Failed to find the SEMOSS logo file to load for export at {}", semossLogoPath, e);
-				} catch (IOException ioe) {
-					logger.error("Failed to read the SEMOSS logo file bytes for export from {}", semossLogoPath, ioe);
+					picture = Files.readAllBytes(logo.toPath());
+				} catch (IOException e) {
+					classLogger.error("Failed to read the logo {}, so it is left out of the export", logo, e);
+					return;
 				}
 
 				// Insert image into workbook
@@ -512,7 +516,12 @@ public class ExportToExcelReactor extends TableToXLSXReactor {
 				// do it only for non grid.. for
 				// grid we still need to do
 				// something else
-				insertImage(workbook, user, sheet, sheetId, panelId);
+				// the picture is taken of the page of the insight
+				if (this.insight.getBaseURL() == null) {
+					this.panelsLeftOut.add(panelId);
+				} else {
+					insertImage(workbook, user, sheet, sheetId, panelId);
+				}
 			} else if (plotType.equals("Grid")) {
 				insertGrid(sheet.getSheetName(), task, panel);
 			} else if (plotType.equals("PivotTable")) {
@@ -527,6 +536,9 @@ public class ExportToExcelReactor extends TableToXLSXReactor {
 					List<Object> rowObject = tOptions.getCollectStore().getGenRowStruct(cpr.keysToGet[0])
 							.getAllValues();
 					insertPivot2(sheet.getSheetName(), cpr, rowObject);
+				} else if (this.insight.getBaseURL() == null) {
+					// the old routine reads the pivot from the page of the insight
+					this.panelsLeftOut.add(panelId);
 				} else { // old routine
 					insertPivot(user, sheet.getSheetName(), panelId, sheetId);
 				}
@@ -618,7 +630,7 @@ public class ExportToExcelReactor extends TableToXLSXReactor {
 					stylingArr[i] = POIExportUtility.getCurrentStyle(workbook, additionalDataTypeArr[i],
 							panelFormatting.get(headers[i]));
 				} catch (Exception e) {
-					// ignore
+					classLogger.warn("Column {} is exported without its own format", headers[i], e);
 				}
 				if (stylingArr[i] == null) {
 					if (typesArr[i] == SemossDataType.DATE) {
@@ -1336,7 +1348,7 @@ public class ExportToExcelReactor extends TableToXLSXReactor {
 		String sessionId = ThreadStore.getSessionId();
 		String htmlUrl = baseUrl + "html?insightId=" + insight.getInsightId() + "&sheet=" + sheetId + "&panel="
 				+ panelId;
-		logger.info("Generating pivot at " + htmlUrl);
+		logger.info("Generating pivot at {}", htmlUrl);
 		if (driver == null) {
 			driver = insight.getChromeDriver().makeChromeDriver(baseUrl, htmlUrl, 800, 600);
 		}
@@ -1443,7 +1455,7 @@ public class ExportToExcelReactor extends TableToXLSXReactor {
 
 		String prefixName = Utility.getRandomString(8);
 		String exportName = AbstractExportTxtReactor.getExportFileName(user, prefixName, "png");
-		String imageLocation = this.insight.getInsightFolder() + DIR_SEPARATOR + exportName;
+		String imageLocation = getExportFile(exportName).getPath();
 
 		if (driver == null) {
 			driver = this.insight.getChromeDriver().makeChromeDriver(baseUrl, imageUrl + sheetAppender + panelAppender,
@@ -1462,17 +1474,13 @@ public class ExportToExcelReactor extends TableToXLSXReactor {
 			sheetLastRow = Integer.parseInt(exportMap.get(targetSheet.getSheetName() + "ROW_COUNT") + "");
 		}
 
-		// FileInputStream obtains input bytes from the image file
 		try {
-			InputStream inputStream = new FileInputStream(Utility.normalizePath(imageLocation));
-			// Get the contents of an InputStream as a byte[].
-			byte[] bytes = IOUtils.toByteArray(inputStream);
+			Path image = Path.of(Utility.normalizePath(imageLocation));
+			byte[] bytes = Files.readAllBytes(image);
 			// Adds a picture to the workbook
 			int pictureIdx = wb.addPicture(bytes, Workbook.PICTURE_TYPE_PNG);
-			// close the input stream
-			inputStream.close();
 
-			FileUtils.forceDelete(new File(Utility.normalizePath(imageLocation)));
+			Files.delete(image);
 
 			// Returns an object that handles instantiating concrete classes
 			CreationHelper helper = wb.getCreationHelper();
@@ -1495,7 +1503,7 @@ public class ExportToExcelReactor extends TableToXLSXReactor {
 			// Create the Cell B3
 			Cell cell = targetSheet.createRow(2).createCell(1);
 		} catch (IOException e) {
-			logger.error("Failed to insert image into the Excel sheet from {}", imageLocation, e);
+			classLogger.error("Failed to insert the image {} of panel {} into its sheet", imageLocation, panelId, e);
 		}
 
 		sheetLastRow = sheetLastRow + height + rowGutter;
@@ -1707,7 +1715,7 @@ public class ExportToExcelReactor extends TableToXLSXReactor {
 					stylingArr[i] = POIExportUtility.getCurrentStyle(workbook, additionalDataTypeArr[i],
 							panelFormatting.get(headers[i]));
 				} catch (Exception e) {
-					// ignore
+					classLogger.warn("Column {} is exported without its own format", headers[i], e);
 				}
 				if (stylingArr[i] == null) {
 					if (typesArr[i] == SemossDataType.DATE) {

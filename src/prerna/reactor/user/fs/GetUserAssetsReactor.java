@@ -37,8 +37,11 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
 import prerna.util.FileSystemUtil;
-import prerna.util.Utility;
 
+/**
+ * Returns the content of a file of the signed in user's assets as text, read as
+ * UTF-8.
+ */
 public class GetUserAssetsReactor extends AbstractReactor {
 
 	public GetUserAssetsReactor() {
@@ -60,11 +63,6 @@ public class GetUserAssetsReactor extends AbstractReactor {
 		if (filePath == null || (filePath = filePath.trim()).isEmpty()) {
 			throw new IllegalArgumentException("Must pass a filePath for the file to retrieve");
 		}
-		filePath = filePath.replace("\\", "/");
-		if (!filePath.startsWith("/")) {
-			filePath = "/" + filePath;
-		}
-		filePath = Utility.normalizePath(filePath);
 
 		String assetFolder = AssetUtility.getUserAssetFolder(project.getProjectName(), project.getProjectId());
 

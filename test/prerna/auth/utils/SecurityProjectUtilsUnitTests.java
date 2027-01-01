@@ -47,11 +47,11 @@ import static org.mockito.Mockito.when;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.sql.Connection;
-import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -59,10 +59,10 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
@@ -81,7 +81,6 @@ import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
 import prerna.query.querystruct.SelectQueryStruct;
-import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.DIHelperTestUtils;
 import prerna.util.EmailUtility;
@@ -89,39 +88,27 @@ import prerna.util.InsightsRDBMSUtils;
 import prerna.util.InternalUtility;
 import prerna.util.NotificationConstants;
 import prerna.util.QueryExecutionUtility;
-import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
-public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
-
-	private IRDBMSEngine securityDb;
-
-	private List<String> tables = new ArrayList<>();
+/**
+ * Projects in the security database: adding, changing and deleting them, who
+ * can see and change them, and access requests.
+ */
+class SecurityProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	/** The projects a test put in DIHelper, taken out again after it */
 	private List<String> stagedProjects = new ArrayList<>();
 
-	@BeforeEach
-	void setup() {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		// The tables are emptied after each test, so this makes sure the security
-		// database in use is the junit copy
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		assertNotNull(this.securityDb);
-	}
-
 	@AfterEach
-	void cleanup() throws SQLException {
+	void cleanup() throws Exception {
 		for (String projectId : stagedProjects) {
 			DIHelperTestUtils.removeLoadedProject(projectId);
 			DIHelperTestUtils.removeProjectSmssPath(projectId);
 		}
 		stagedProjects.clear();
 		ThreadStore.remove();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	///
@@ -129,13 +116,13 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testProjectExists_false() {
+	void projectExists_isFalseForAnUnknownId() {
 		boolean exists = SecurityProjectUtils.projectExists("nonExistentProjectId");
 		assertFalse(exists);
 	}
 
 	@Test
-	void testProjectExists_true() {
+	void projectExists_isTrueForAProjectThatWasAdded() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -148,7 +135,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testProjectIsGlobal_notGlobal() {
+	void projectIsGlobal_isFalseForANewProject() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -157,7 +144,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testProjectIsGlobal_true() throws IllegalAccessException {
+	void projectIsGlobal_isTrueOnceTheProjectIsMadeGlobal() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		SecurityProjectUtils.setProjectGlobal(user, "testProjectId", true);
@@ -171,7 +158,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testProjectIsDiscoverable_false() {
+	void projectIsDiscoverable_isFalseForANewProject() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -180,7 +167,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testProjectIsDiscoverable_true() throws IllegalAccessException {
+	void projectIsDiscoverable_isTrueOnceTheProjectIsMadeDiscoverable() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		SecurityProjectUtils.setProjectDiscoverable(user, "testProjectId", true);
@@ -194,7 +181,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUserIsOwner_true() {
+	void userIsOwner_isTrueForTheCreatorOfTheProject() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -203,7 +190,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testUserIsOwner_false() {
+	void userIsOwner_isFalseForSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -217,7 +204,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUserCanViewProject_owner() {
+	void userCanViewProject_isTrueForTheOwner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -226,7 +213,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testUserCanViewProject_noAccess() {
+	void userCanViewProject_isFalseForSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -236,7 +223,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testUserCanViewProject_globalProject() throws IllegalAccessException {
+	void userCanViewProject_isTrueForAnyoneWhenTheProjectIsGlobal() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -251,7 +238,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUserCanEditProject_owner() {
+	void userCanEditProject_isTrueForTheOwner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -260,7 +247,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testUserCanEditProject_noAccess() {
+	void userCanEditProject_isFalseForSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -270,7 +257,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testUserCanEditProject_editor() throws IllegalAccessException {
+	void userCanEditProject_isTrueForAnEditor() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -285,13 +272,13 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetProjectAliasForId_notFound() {
+	void getProjectAliasForId_isNullForAnUnknownId() {
 		String alias = SecurityProjectUtils.getProjectAliasForId("nonExistentId");
 		assertNull(alias);
 	}
 
 	@Test
-	void testGetProjectAliasForId() {
+	void getProjectAliasForId_returnsTheProjectName() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -304,14 +291,14 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetAllProjectIds_empty() {
+	void getAllProjectIds_isEmptyWithNoProjects() {
 		List<String> ids = SecurityProjectUtils.getAllProjectIds();
 		assertNotNull(ids);
 		assertTrue(ids.isEmpty());
 	}
 
 	@Test
-	void testGetAllProjectIds() {
+	void getAllProjectIds_returnsEveryProject() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", user);
 		UnitTestSecurityAuthUtils.createProject("project2", "Project Two", user);
@@ -328,7 +315,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetAllProjectIds_filter() {
+	void getAllProjectIds_keepsOnlyTheTypesGiven() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		SecurityProjectUtils.addProject("agent1", "Agent One", "WORKSPACE", null, false, user);
 		SecurityProjectUtils.addProject("blocks1", "Blocks One", "BLOCKS", null, false, user);
@@ -350,7 +337,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetGlobalProjectIds_empty() {
+	void getGlobalProjectIds_isEmptyWhenNoProjectIsGlobal() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -360,7 +347,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetGlobalProjectIds() throws IllegalAccessException {
+	void getGlobalProjectIds_returnsOnlyTheGlobalProject() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", user);
 		UnitTestSecurityAuthUtils.createProject("project2", "Project Two", user);
@@ -377,7 +364,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetUserProjectPermission_noPermission() {
+	void getUserProjectPermission_isNullForAnUnknownPerson() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -386,7 +373,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetUserProjectPermission_owner() {
+	void getUserProjectPermission_isOwnerForTheCreatorOfTheProject() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -400,7 +387,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetUserProjectPermissions_empty() {
+	void getUserProjectPermissions_isEmptyForUnknownPeople() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -413,7 +400,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetUserProjectPermissions_multipleUsers() throws IllegalAccessException {
+	void getUserProjectPermissions_returnsTheLevelOfEachPerson() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -435,7 +422,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetUserProjectPermissionsWrapper() throws Exception {
+	void getUserProjectPermissionsWrapper_hasARowForAPersonWithAccess() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -454,7 +441,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetCurrentUserProjectLevel_owner() {
+	void getCurrentUserProjectLevel_isOwnerForTheCreatorOfTheProject() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -463,7 +450,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetCurrentUserProjectLevel_noAccess() {
+	void getCurrentUserProjectLevel_isNullForSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -472,7 +459,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetCurrentUserProjectLevel_editor() throws IllegalAccessException {
+	void getCurrentUserProjectLevel_isEditForAnEditor() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -483,7 +470,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetCurrentUserProjectLevel_theHigherOfOwnAndTeam() throws Exception {
+	void getCurrentUserProjectLevel_isTheHigherOfOwnAndTeamAccess() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -508,7 +495,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	 * project gives a person no level of their own.
 	 */
 	@Test
-	void testGetCurrentProjectLevelOfPerson_ownGrantAndCustomTeams() throws Exception {
+	void getCurrentProjectLevelOfPerson_countsOwnAndTeamAccessButNotGlobal() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -534,7 +521,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testAddProjectUser_notOwner() {
+	void addProjectUser_refusesACallerWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -546,7 +533,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAddProjectUser() throws IllegalAccessException {
+	void addProjectUser_letsTheAddedPersonViewTheProject() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -561,7 +548,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testEditProjectUserPermission_notOwner() {
+	void editProjectUserPermission_refusesACallerWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -573,7 +560,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testEditProjectUserPermission() throws IllegalAccessException {
+	void editProjectUserPermission_makesAReadOnlyPersonAnEditor() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -591,7 +578,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testEditProjectUserPermissions_notOwner() {
+	void editProjectUserPermissions_refusesACallerWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -605,7 +592,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testEditProjectUserPermissions() throws IllegalAccessException {
+	void editProjectUserPermissions_makesEachReadOnlyPersonAnEditor() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		User user3 = UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -633,7 +620,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testRemoveProjectUser_notOwner() {
+	void removeProjectUser_refusesACallerWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -645,7 +632,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testRemoveProjectUser() throws IllegalAccessException {
+	void removeProjectUser_takesThePersonsAccessAway() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -663,7 +650,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testRemoveProjectUsers_notOwner() {
+	void removeProjectUsers_refusesACallerWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -675,7 +662,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testRemoveProjectUsers() throws IllegalAccessException {
+	void removeProjectUsers_takesEachPersonsAccessAway() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		User user3 = UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -698,7 +685,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testAddProjectUserPermissions_notOwner() {
+	void addProjectUserPermissions_refusesACallerWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -712,7 +699,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAddProjectUserPermissions() throws IllegalAccessException {
+	void addProjectUserPermissions_givesEachPersonTheirAccess() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		User user3 = UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -738,7 +725,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testSetProjectGlobal_notOwner() {
+	void setProjectGlobal_refusesACallerWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -751,7 +738,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testSetProjectGlobal() throws IllegalAccessException {
+	void setProjectGlobal_makesTheProjectGlobal() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -767,7 +754,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testSetProjectDiscoverable_notOwner() {
+	void setProjectDiscoverable_refusesACallerWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -780,7 +767,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testSetProjectDiscoverable() throws IllegalAccessException {
+	void setProjectDiscoverable_makesTheProjectDiscoverable() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -796,7 +783,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testSetProjectName_notOwner() {
+	void setProjectName_refusesACallerWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -809,7 +796,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testSetProjectName() throws IllegalAccessException {
+	void setProjectName_renamesTheProject() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -825,14 +812,14 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetProjectOwners_empty() {
+	void getProjectOwners_isEmptyForAnUnknownProject() {
 		List<String> owners = SecurityProjectUtils.getProjectOwners("nonExistentProject");
 		assertNotNull(owners);
 		assertTrue(owners.isEmpty());
 	}
 
 	@Test
-	void testGetProjectOwners() {
+	void getProjectOwners_returnsTheEmailOfTheOwner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -843,7 +830,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetProjectOwners_leavesOutAnOwnerWithNoEmail() throws Exception {
+	void getProjectOwners_leavesOutAnOwnerWithNoEmail() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -861,7 +848,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetProjectUsers_noAccess() {
+	void getProjectUsers_refusesACallerWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -872,7 +859,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetProjectUsers() throws IllegalAccessException {
+	void getProjectUsers_hasARowForEachPersonWithAccess() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -889,7 +876,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetProjectUsersCount_noAccess() {
+	void getProjectUsersCount_refusesACallerWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -900,7 +887,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetProjectUsersCount() throws IllegalAccessException {
+	void getProjectUsersCount_countsEachPersonWithAccess() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -915,7 +902,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetProjectUsersNoCredentials_noAccess() {
+	void getProjectUsersNoCredentials_refusesACallerWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -926,14 +913,15 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetProjectUsersNoCredentials() throws IllegalAccessException {
+	void getProjectUsersNoCredentials_listsOnlyThePeopleWithNoAccess() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		UnitTestSecurityAuthUtils.createUser("user2", false);
 
 		List<Map<String, Object>> users = SecurityProjectUtils.getProjectUsersNoCredentials(user, "testProjectId", null,
 				10, 0);
-		assertNotNull(users);
+
+		assertEquals(List.of("user2id"), users.stream().map(row -> row.get("id")).toList());
 	}
 
 	///
@@ -941,7 +929,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetUserProjectList_noProjects() {
+	void getUserProjectList_isEmptyForSomeoneWithNoProjects() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 
 		List<Map<String, Object>> projects = SecurityProjectUtils.getUserProjectList(user, null);
@@ -950,7 +938,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetUserProjectList() {
+	void getUserProjectList_hasARowForEachProjectThePersonOwns() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", user);
 		UnitTestSecurityAuthUtils.createProject("project2", "Project Two", user);
@@ -965,7 +953,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetUserProjectIdList_empty() {
+	void getUserProjectIdList_isEmptyForSomeoneWithNoProjects() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 
 		// Use includeExplicitUser=true to get only projects where user has explicit
@@ -976,7 +964,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetUserProjectIdList() {
+	void getUserProjectIdList_hasAnIdForEachProjectThePersonOwns() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", user);
 		UnitTestSecurityAuthUtils.createProject("project2", "Project Two", user);
@@ -991,7 +979,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetFullUserProjectIds_empty() {
+	void getFullUserProjectIds_isEmptyForSomeoneWithNoProjects() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 
 		List<String> ids = SecurityProjectUtils.getFullUserProjectIds(user);
@@ -1000,7 +988,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetFullUserProjectIds() {
+	void getFullUserProjectIds_returnsTheProjectThePersonOwns() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", user);
 
@@ -1015,7 +1003,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testDeleteProject() {
+	void deleteProject_removesTheProject() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -1032,7 +1020,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	 * project, and another project keeps its own.
 	 */
 	@Test
-	void testDeleteProject_removesEveryRowOfTheProject() throws Exception {
+	void deleteProject_removesEveryRowOfThatProjectOnly() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User requester = UnitTestSecurityAuthUtils.createUser("requester", false);
 		for (String projectId : List.of("testProjectId", "otherProjectId")) {
@@ -1083,7 +1071,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	 * Counts a project's rows in each table its delete clears beyond the project's
 	 * own row, by the table's name.
 	 */
-	private Map<String, Long> rowsOfProject(String projectId) throws SQLException {
+	private Map<String, Long> rowsOfProject(String projectId) throws Exception {
 		Map<String, String> projectColumnByTable = new LinkedHashMap<>();
 		for (String table : List.of("PROJECTPERMISSION", "GROUPPROJECTPERMISSION", "INSIGHT", "USERINSIGHTPERMISSION",
 				"GROUPINSIGHTPERMISSION", "USERPROJECTPREFERENCE", "USERINSIGHTPREFERENCE", "INSIGHTMETA",
@@ -1094,9 +1082,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		Map<String, Long> rows = new LinkedHashMap<>();
 		for (Map.Entry<String, String> entry : projectColumnByTable.entrySet()) {
 			rows.put(entry.getKey(),
-					((Number) UnitTestGroupTables.queryValue(securityDb,
-							"SELECT COUNT(*) FROM " + entry.getKey() + " WHERE " + entry.getValue() + "=?", projectId))
-							.longValue());
+					count("SELECT COUNT(*) FROM " + entry.getKey() + " WHERE " + entry.getValue() + "=?", projectId));
 		}
 		return rows;
 	}
@@ -1106,7 +1092,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testSetProjectFavorite_noAccess() {
+	void setProjectFavorite_refusesACallerWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1117,18 +1103,24 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testSetProjectFavorite() throws Exception {
+	void setProjectFavorite_addsTheProjectToTheFavoritesAndTakesItOut() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		UnitTestSecurityAuthUtils.createProject("project1", "Project One", user);
+		UnitTestSecurityAuthUtils.createProject("project2", "Project Two", user);
 
-		// Just verify no exception is thrown - we can't easily verify the favorite
-		// status
-		SecurityProjectUtils.setProjectFavorite(user, "testProjectId", true);
-		assertTrue(SecurityProjectUtils.userIsOwner(user, "testProjectId"));
+		SecurityProjectUtils.setProjectFavorite(user, "project1", true);
+		assertEquals(List.of("project1"), favorites(user).stream().map(row -> row.get("project_id")).toList());
+
+		SecurityProjectUtils.setProjectFavorite(user, "project1", false);
+		assertTrue(favorites(user).isEmpty());
+	}
+
+	private static List<Map<String, Object>> favorites(User user) {
+		return SecurityProjectUtils.getUserProjectList(user, null, null, true, null, null, null, null, null);
 	}
 
 	@Test
-	void testSetProjectFavorite_publicProjectWithoutAccess() throws Exception {
+	void setProjectFavorite_onAGlobalProjectNeedsAndAddsNoAccess() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		SecurityProjectUtils.setProjectGlobal(user, "testProjectId", true);
@@ -1144,10 +1136,8 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		assertEquals("1", SecurityProjectUtils.getUserProjectList(user2, "testProjectId").getFirst()
 				.get("project_favorite").toString());
 		// the favorite is kept apart from the permissions, so no access row is added
-		assertEquals(0L,
-				((Number) UnitTestGroupTables.queryValue(securityDb,
-						"SELECT COUNT(*) FROM PROJECTPERMISSION WHERE USERID=? AND PROJECTID=?", user2Id,
-						"testProjectId")).longValue());
+		assertEquals(0L, count("SELECT COUNT(*) FROM PROJECTPERMISSION WHERE USERID=? AND PROJECTID=?", user2Id,
+				"testProjectId"));
 
 		SecurityProjectUtils.setProjectFavorite(user2, "testProjectId", false);
 		assertTrue(SecurityProjectUtils.getUserProjectList(user2, null, null, true, null, null, null, null, null)
@@ -1161,7 +1151,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testSetProjectVisibility_noAccess() {
+	void setProjectVisibility_refusesACallerWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1172,17 +1162,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testSetProjectVisibility() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-
-		// Just verify no exception is thrown
-		SecurityProjectUtils.setProjectVisibility(user, "testProjectId", true);
-		assertTrue(SecurityProjectUtils.userIsOwner(user, "testProjectId"));
-	}
-
-	@Test
-	void testSetProjectVisibility_onlyChangesThatProject() throws Exception {
+	void setProjectVisibility_hidesAndShowsOnlyThatProject() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createProject("testProjectId2", "testProjectName2", user);
@@ -1204,10 +1184,21 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetAllMetakeys() {
-		List<String> metakeys = SecurityProjectUtils.getAllMetakeys();
-		assertNotNull(metakeys);
-		// The PROJECTMETAKEYS table may be empty in test environment
+	void getAllMetakeys_listsEveryKeySaved() {
+		SecurityProjectUtils.updateMetakeyOptions(List.of(metakey("description", 1), metakey("domain", 2)));
+
+		assertEquals(Set.of("description", "domain"), Set.copyOf(SecurityProjectUtils.getAllMetakeys()));
+	}
+
+	/** A metadata key as the front end sends it. */
+	private static Map<String, Object> metakey(String name, int order) {
+		return Map.of("metakey", name, "singlemulti", "single", "order", order, "displayoptions", "input");
+	}
+
+	/** Reads a list of values and how often each is used into one map. */
+	private static Map<Object, Long> counts(List<Map<String, Object>> rows, String column) {
+		return rows.stream()
+				.collect(Collectors.toMap(row -> row.get(column), row -> ((Number) row.get("count")).longValue()));
 	}
 
 	///
@@ -1215,9 +1206,15 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetMetakeyOptions() {
+	void getMetakeyOptions_returnsOnlyTheKeyAskedFor() {
+		SecurityProjectUtils.updateMetakeyOptions(List.of(metakey("description", 1), metakey("domain", 2)));
+
 		List<Map<String, Object>> options = SecurityProjectUtils.getMetakeyOptions("description");
-		assertNotNull(options);
+
+		assertEquals(1, options.size());
+		assertEquals("description", options.getFirst().get("metakey"));
+		assertEquals("single", options.getFirst().get("single_multi"));
+		assertEquals("input", options.getFirst().get("display_options"));
 	}
 
 	///
@@ -1225,7 +1222,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUpdateMetakeyOptions() {
+	void updateMetakeyOptions_savesTheKeyGiven() {
 		Map<String, Object> option1 = new HashMap<>();
 		option1.put("metakey", "description");
 		option1.put("singlemulti", "single");
@@ -1246,13 +1243,18 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetAvailableMetaValues() {
+	void getAvailableMetaValues_countsTheProjectsWithEachValue() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		UnitTestSecurityAuthUtils.createProject("project1", "Project One", user);
+		UnitTestSecurityAuthUtils.createProject("project2", "Project Two", user);
+		SecurityProjectUtils.updateProjectMetadata(user, "project1", Map.of("domain", "Sales"));
+		SecurityProjectUtils.updateProjectMetadata(user, "project2", Map.of("domain", List.of("Sales", "Finance")));
 
-		List<String> metaKeys = List.of("description");
-		List<Map<String, Object>> values = SecurityProjectUtils.getAvailableMetaValues(null, metaKeys);
-		assertNotNull(values);
+		List<String> keys = List.of("domain");
+		assertEquals(Map.of("Sales", 2L, "Finance", 1L),
+				counts(SecurityProjectUtils.getAvailableMetaValues(null, keys), "METAVALUE"));
+		assertEquals(Map.of("Sales", 1L),
+				counts(SecurityProjectUtils.getAvailableMetaValues(List.of("project1"), keys), "METAVALUE"));
 	}
 
 	///
@@ -1260,17 +1262,16 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUpdateProjectMetadata() {
+	void updateProjectMetadata_replacesOnlyTheKeysGiven() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		SecurityProjectUtils.updateProjectMetadata(user, "testProjectId",
+				Map.of("description", "First description", "domain", "Sales"));
 
-		Map<String, Object> metadata = new HashMap<>();
-		metadata.put("description", "Test description");
+		SecurityProjectUtils.updateProjectMetadata(user, "testProjectId", Map.of("description", "Second description"));
 
-		SecurityProjectUtils.updateProjectMetadata(user, "testProjectId", metadata);
-
-		// Verify project still exists after update
-		assertTrue(SecurityProjectUtils.projectExists("testProjectId"));
+		assertEquals(Map.of("description", "Second description", "domain", "Sales"), SecurityProjectUtils
+				.getAggregateProjectMetadata("testProjectId", List.of("description", "domain"), false));
 	}
 
 	///
@@ -1278,14 +1279,18 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetProjectMetadataWrapper() throws Exception {
+	void getProjectMetadataWrapper_readsOnlyTheKeysAskedFor() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		SecurityProjectUtils.updateProjectMetadata(user, "testProjectId",
+				Map.of("description", "Test description", "domain", "Sales"));
 
-		List<String> projectIds = List.of("testProjectId");
-		List<String> metaKeys = List.of("description");
-		try (IRawSelectWrapper wrapper = SecurityProjectUtils.getProjectMetadataWrapper(projectIds, metaKeys, false)) {
-			assertNotNull(wrapper);
+		try (IRawSelectWrapper wrapper = SecurityProjectUtils.getProjectMetadataWrapper(List.of("testProjectId"),
+				List.of("description"), false)) {
+			assertTrue(wrapper.hasNext());
+			Object[] row = wrapper.next().getValues();
+			assertEquals(List.of("testProjectId", "description", "Test description"), List.of(row[0], row[1], row[2]));
+			assertFalse(wrapper.hasNext());
 		}
 	}
 
@@ -1297,7 +1302,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	 * Values come back by their saved order, not by the order of the rows.
 	 */
 	@Test
-	void testGetAggregateProjectMetadata_valuesInTheirSavedOrder() throws Exception {
+	void getAggregateProjectMetadata_returnsValuesInTheirSavedOrder() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		SecurityProjectUtils.updateProjectMetadata(user, "testProjectId", Map.of("tag", List.of("a", "b", "c")));
@@ -1311,14 +1316,12 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetAggregateProjectMetadata() {
+	void getAggregateProjectMetadata_isEmptyForAProjectWithNoMetadata() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
-		List<String> metaKeys = List.of("description");
-		Map<String, Object> metadata = SecurityProjectUtils.getAggregateProjectMetadata("testProjectId", metaKeys,
-				false);
-		assertNotNull(metadata);
+		assertTrue(SecurityProjectUtils.getAggregateProjectMetadata("testProjectId", List.of("description"), false)
+				.isEmpty());
 	}
 
 	///
@@ -1326,7 +1329,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testCheckUserHasAccessToProject_noAccess() throws Exception {
+	void checkUserHasAccessToProject_isFalseForAnUnknownPerson() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -1336,7 +1339,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testCheckUserHasAccessToProject() throws Exception {
+	void checkUserHasAccessToProject_isTrueForTheOwner() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -1349,7 +1352,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetProjectsUserHasExplicitAccess_empty() {
+	void getProjectsUserHasExplicitAccess_isEmptyForSomeoneWithNoProjects() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 
 		Set<String> projects = SecurityProjectUtils.getProjectsUserHasExplicitAccess(user);
@@ -1358,7 +1361,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetProjectsUserHasExplicitAccess() {
+	void getProjectsUserHasExplicitAccess_returnsTheProjectThePersonOwns() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -1373,7 +1376,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUserHasExplicitAccess_false() {
+	void userHasExplicitAccess_isFalseForSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1383,7 +1386,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testUserHasExplicitAccess_true() {
+	void userHasExplicitAccess_isTrueForTheOwner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -1392,38 +1395,11 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	///
-	/// getProjectInfo
-	///
-
-	@Test
-	void testGetProjectInfo() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-
-		List<Map<String, Object>> info = SecurityProjectUtils.getProjectInfo(List.of("testProjectId"));
-		assertNotNull(info);
-	}
-
-	///
-	/// getUserRequestableProjects
-	///
-
-	@Test
-	void testGetUserRequestableProjects() throws IllegalAccessException {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		SecurityProjectUtils.setProjectDiscoverable(user, "testProjectId", true);
-
-		List<Map<String, Object>> projects = SecurityProjectUtils.getUserRequestableProjects(List.of());
-		assertNotNull(projects);
-	}
-
-	///
 	/// canRequestProject
 	///
 
 	@Test
-	void testCanRequestProject_notDiscoverable() {
+	void canRequestProject_isFalseWhenTheProjectIsNotDiscoverable() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -1432,7 +1408,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testCanRequestProject_discoverable() throws IllegalAccessException {
+	void canRequestProject_isTrueWhenTheProjectIsDiscoverable() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		SecurityProjectUtils.setProjectDiscoverable(user, "testProjectId", true);
@@ -1446,7 +1422,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testSetUserAccessRequest() {
+	void setUserAccessRequest_addsARequestToTheProject() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1463,7 +1439,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetUserPendingAccessRequest_noRequest() {
+	void getUserPendingAccessRequest_isMinusOneWithNoRequest() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -1472,7 +1448,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetUserPendingAccessRequest_aWithdrawnRequestNoLongerWaits() {
+	void getUserPendingAccessRequest_aWithdrawnRequestNoLongerWaits() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User secondUser = UnitTestSecurityAuthUtils.createUser("second", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1491,7 +1467,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetUserAccessRequestsByProject_noRequests() {
+	void getUserAccessRequestsByProject_isEmptyWithNoRequests() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -1505,7 +1481,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetUserAccessRequestProjectPermission_noRequest() {
+	void getUserAccessRequestProjectPermission_isNullWithNoRequest() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -1519,7 +1495,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	 * no login type matches the id alone.
 	 */
 	@Test
-	void testGetUserAccessRequestProjectPermission_isOfTheLoginTypeAsked() {
+	void getUserAccessRequestProjectPermission_matchesTheLoginTypeWhenOneIsGiven() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1539,7 +1515,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetDiscoverableProjectList_empty() {
+	void getDiscoverableProjectList_isEmptyWhenNoProjectIsDiscoverable() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -1549,7 +1525,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetDiscoverableProjectList() throws IllegalAccessException {
+	void getDiscoverableProjectList_listsADiscoverableProject() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		SecurityProjectUtils.setProjectDiscoverable(user, "testProjectId", true);
@@ -1564,7 +1540,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testSetProjectGlobalAndDiscoverable_aSaveThatFailsIsAnError() throws Exception {
+	void aFailedSaveOfGlobalOrDiscoverableIsAnErrorAndChangesNothing() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		SecurityProjectUtils.setProjectGlobal(user, "testProjectId", false);
@@ -1589,13 +1565,13 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetProjectMarkdown_noAccess() {
+	void getProjectMarkdown_isNullForSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		SecurityProjectUtils.updateProjectMetadata(user, "testProjectId", Map.of(Constants.MARKDOWN, "# Title"));
 
-		String markdown = SecurityProjectUtils.getProjectMarkdown(user2, "testProjectId");
-		assertNull(markdown);
+		assertNull(SecurityProjectUtils.getProjectMarkdown(user2, "testProjectId"));
 	}
 
 	/**
@@ -1603,7 +1579,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	 * once the project is public or discoverable, by everyone.
 	 */
 	@Test
-	void testGetProjectMarkdown_teamPublicAndDiscoverable() throws Exception {
+	void getProjectMarkdown_isGivenThroughATeamOrWhenGlobalOrDiscoverable() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		User user3 = UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -1638,47 +1614,22 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetProjectMarkdown() {
+	void getProjectMarkdown_returnsTheMarkdownOnceItIsSaved() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
-		String markdown = SecurityProjectUtils.getProjectMarkdown(user, "testProjectId");
-		// Markdown may be null if not set, but method should not throw
+		assertNull(SecurityProjectUtils.getProjectMarkdown(user, "testProjectId"));
+
+		SecurityProjectUtils.updateProjectMetadata(user, "testProjectId", Map.of(Constants.MARKDOWN, "# Title"));
+		assertEquals("# Title", SecurityProjectUtils.getProjectMarkdown(user, "testProjectId"));
 	}
-
-	///
-	/// getAllUserProjectList
-	///
-
-	@Test
-	void testGetAllUserProjectList_empty() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-
-		List<Map<String, Object>> projects = SecurityProjectUtils.getAllUserProjectList(user);
-		assertNotNull(projects);
-		assertTrue(projects.isEmpty());
-	}
-
-	@Test
-	void testGetAllUserProjectList() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("project1", "Project One", user);
-
-		List<Map<String, Object>> projects = SecurityProjectUtils.getAllUserProjectList(user);
-		assertNotNull(projects);
-		assertEquals(1, projects.size());
-	}
-
-	// =========================================================================
-	// ADDITIONAL COVERAGE TESTS - Edge Cases and Code Paths
-	// =========================================================================
 
 	///
 	/// addProjectUser - additional edge cases
 	///
 
 	@Test
-	void testAddProjectUser_userAlreadyHasAccess() throws IllegalAccessException {
+	void addProjectUser_refusesSomeoneWhoAlreadyHasAccess() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1692,7 +1643,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAddProjectUser_editorCannotGrantOwner() throws IllegalAccessException {
+	void addProjectUser_refusesAnEditorWhoAddsAnOwner() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -1707,7 +1658,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAddProjectUser_withEndDate() throws IllegalAccessException {
+	void addProjectUser_givesTheLevelWhenTheEndDateIsInTheFuture() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1722,7 +1673,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAddProjectUser_editorCanGrantReadOnly() throws IllegalAccessException {
+	void addProjectUser_letsAnEditorGiveReadOnlyAccess() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		User user3 = UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -1740,7 +1691,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testEditProjectUserPermission_userDoesNotExist() {
+	void editProjectUserPermission_refusesToChangeSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -1752,7 +1703,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testEditProjectUserPermission_editorCannotEditOwner() throws IllegalAccessException {
+	void editProjectUserPermission_refusesAnEditorWhoChangesAnOwner() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1766,7 +1717,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testEditProjectUserPermission_editorCannotGrantOwner() throws IllegalAccessException {
+	void editProjectUserPermission_refusesAnEditorWhoMakesAnOwner() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		User user3 = UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -1782,7 +1733,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testEditProjectUserPermission_withEndDate() throws IllegalAccessException {
+	void editProjectUserPermission_givesTheLevelWhenTheEndDateIsInTheFuture() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1799,7 +1750,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testEditProjectUserPermissions_userNotInProject() throws IllegalAccessException {
+	void editProjectUserPermissions_refusesToChangeSomeoneWithNoAccess() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1814,7 +1765,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testEditProjectUserPermissions_editorCannotEditOwner() throws IllegalAccessException {
+	void editProjectUserPermissions_refusesAnEditorWhoChangesAnOwner() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1830,7 +1781,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testEditProjectUserPermissions_editorCannotGrantOwner() throws IllegalAccessException {
+	void editProjectUserPermissions_refusesAnEditorWhoMakesAnOwner() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		User user3 = UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -1852,7 +1803,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testRemoveProjectUser_userDoesNotExist() {
+	void removeProjectUser_refusesToRemoveSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -1864,7 +1815,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testRemoveProjectUser_editorCannotRemoveOwner() throws IllegalAccessException {
+	void removeProjectUser_refusesAnEditorWhoRemovesAnOwner() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1877,7 +1828,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testRemoveProjectUser_userRemovesSelf() throws IllegalAccessException {
+	void removeProjectUser_letsAPersonRemoveThemselves() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1896,7 +1847,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testAddProjectUserPermissions_userAlreadyHasAccess() throws IllegalAccessException {
+	void addProjectUserPermissions_refusesSomeoneWhoAlreadyHasAccess() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1912,7 +1863,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAddProjectUserPermissions_editorCannotGrantOwner() throws IllegalAccessException {
+	void addProjectUserPermissions_refusesAnEditorWhoAddsAnOwner() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -1933,7 +1884,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUpdateProject() {
+	void updateProject_changesTheName() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -1943,7 +1894,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testUpdateProject_setGlobal() {
+	void updateProject_makesTheProjectGlobal() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -1959,13 +1910,17 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUpdateProjectLastEditedDate() {
+	void updateProjectLastEditedDate_setsTheDateToNow() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		Timestamp longAgo = Timestamp.valueOf("2020-01-01 00:00:00");
+		execute("UPDATE PROJECT SET DATELASTEDITED=? WHERE PROJECTID=?", longAgo, "testProjectId");
 
-		// Just verify no exception is thrown
 		SecurityProjectUtils.updateProjectLastEditedDate("testProjectId");
-		assertTrue(SecurityProjectUtils.projectExists("testProjectId"));
+
+		Object lastEdited = queryValue("SELECT DATELASTEDITED FROM PROJECT WHERE PROJECTID=?", "testProjectId");
+		Timestamp yesterday = Timestamp.valueOf(LocalDateTime.now(ZoneOffset.UTC).minusDays(1));
+		assertTrue(((Timestamp) lastEdited).after(yesterday), String.valueOf(lastEdited));
 	}
 
 	///
@@ -1973,7 +1928,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testSetProjectCompletelyGlobal() {
+	void setProjectCompletelyGlobal_needsAPlatformOperation() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -1995,7 +1950,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testSetPortalPublish() {
+	void setPortalPublish_recordsATimestamp() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -2010,7 +1965,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetPortalPublishedTimestamp_noTimestamp() {
+	void getPortalPublishedTimestamp_isNullBeforeThePortalIsPublished() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -2019,7 +1974,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testInitPortalPublishedTimestamp() {
+	void initPortalPublishedTimestamp_recordsATimestampWhenThereIsNone() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -2031,7 +1986,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testInitPortalPublishedTimestamp_doesNotOverwriteExisting() {
+	void initPortalPublishedTimestamp_keepsATimestampAlreadyRecorded() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -2051,7 +2006,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testSetReactorCompilation() {
+	void setReactorCompilation_recordsATimestamp() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -2066,7 +2021,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetReactorCompilationTimestamp_noTimestamp() {
+	void getReactorCompilationTimestamp_isNullBeforeTheReactorsAreCompiled() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -2079,7 +2034,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testApproveProjectUserAccessRequests_notOwner() {
+	void approveProjectUserAccessRequests_refusesACallerWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -2092,7 +2047,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testDenyProjectUserAccessRequests_notOwner() {
+	void denyProjectUserAccessRequests_refusesACallerWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -2107,7 +2062,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetUserProjectList_withFilter() {
+	void getUserProjectList_returnsOneRowForOneProjectId() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("project1", "Alpha Project", user);
 		UnitTestSecurityAuthUtils.createProject("project2", "Beta Project", user);
@@ -2123,19 +2078,21 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGiveAccessToDependencies_noDependencies() {
+	void giveAccessToDependencies_givesNothingWhenThereAreNoDependencies() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		UnitTestSecurityAuthUtils.createUser("user2", false);
 
-		// Call propagate with no project dependencies - should return empty result maps
 		Map<String, Object> result = SecurityCatalogDependencyUtils.giveAccessToDependencies(user, "testProjectId",
-				"user2id", "user", "READ_ONLY", null);
-		assertNotNull(result);
+				"user2id", "NATIVE", "READ_ONLY", null);
+
+		for (String outcome : List.of("alreadyHaveAccess", "accessGranted", "newRequestAdded", "couldNotAddRequest")) {
+			assertTrue(((Collection<?>) result.get(outcome)).isEmpty(), outcome);
+		}
 	}
 
 	@Test
-	void testGiveAccessToDependencies_leavesAnAdminOnlyDependencyToAdmins() {
+	void giveAccessToDependencies_leavesAnAdminOnlyDependencyToAdmins() {
 		User owner = UnitTestSecurityAuthUtils.createUser("owner", false);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 		Map<String, Object> result = propagateToAModelWhoseAddsAreAdminOnly(owner);
@@ -2145,7 +2102,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGiveAccessToDependencies_letsAnAdminGrantAnAdminOnlyDependency() {
+	void giveAccessToDependencies_letsAnAdminGrantAnAdminOnlyDependency() {
 		User admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 		Map<String, Object> result = propagateToAModelWhoseAddsAreAdminOnly(admin);
@@ -2181,7 +2138,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetProjectDependencies_empty() {
+	void getDependencies_isEmptyForAProjectWithNoDependencies() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -2191,7 +2148,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetProjectDependencyDetails_empty() {
+	void getDependencyDetails_isEmptyForAProjectWithNoDependencies() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -2205,18 +2162,17 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetUserDiscoverableProjectList_empty() {
+	void getUserDiscoverableProjectList_leavesOutAProjectThatIsNotDiscoverable() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 
-		List<Map<String, Object>> projects = SecurityProjectUtils.getUserDiscoverableProjectList(user, null, null, null,
-				null, null, null);
-		assertNotNull(projects);
-		assertTrue(projects.isEmpty());
+		assertTrue(SecurityProjectUtils.getUserDiscoverableProjectList(user2, null, null, null, null, null, null)
+				.isEmpty());
 	}
 
 	@Test
-	void testGetUserDiscoverableProjectList() throws IllegalAccessException {
+	void getUserDiscoverableProjectList_listsADiscoverableProject() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -2233,7 +2189,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	 * again once the team's access has ended.
 	 */
 	@Test
-	void testGetUserDiscoverableProjectList_leavesOutTeamAccess() throws Exception {
+	void getUserDiscoverableProjectList_leavesOutAProjectWhileATeamGivesAccess() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -2257,25 +2213,28 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetUserProjectList_withMultipleFilters() {
+	void getUserProjectList_keepsOnlyTheTypesGivenAndPages() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", user);
 		UnitTestSecurityAuthUtils.createProject("project2", "Project Two", user);
+		UnitTestSecurityAuthUtils.createProjectOfType("project3", "Project Three", "CODE", user);
 
-		List<String> projectTypes = List.of("APP");
-		List<Map<String, Object>> projects = SecurityProjectUtils.getUserProjectList(user, projectTypes, null, false,
-				null, null, null, "10", "0");
-		assertNotNull(projects);
+		List<String> types = List.of("APP");
+		List<Map<String, Object>> projects = SecurityProjectUtils.getUserProjectList(user, types, null, false, null,
+				null, null, "10", "0");
+		assertEquals(Set.of("project1", "project2"),
+				projects.stream().map(row -> row.get("project_id")).collect(Collectors.toSet()));
+
+		assertEquals(1,
+				SecurityProjectUtils.getUserProjectList(user, types, null, false, null, null, null, "10", "1").size());
 	}
 
 	@Test
-	void testGetUserProjectList_favoritesOnly() {
+	void getUserProjectList_favoritesOnlyIsEmptyWhenNoProjectIsAFavorite() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("project1", "Project One", user);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
-		List<Map<String, Object>> projects = SecurityProjectUtils.getUserProjectList(user, null, null, true, null, null,
-				null, "10", "0");
-		assertNotNull(projects);
+		assertTrue(favorites(user).isEmpty());
 	}
 
 	///
@@ -2283,20 +2242,19 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetUserProjectIdList_includeGlobal() throws IllegalAccessException {
+	void getUserProjectIdList_includesAGlobalProjectWhenAsked() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		SecurityProjectUtils.setProjectGlobal(user, "testProjectId", true);
 
-		// includeExistingAccess must be true when includeDiscoverable is false
 		List<String> ids = SecurityProjectUtils.getUserProjectIdList(user2, null, true, true, true);
 		assertNotNull(ids);
 		assertTrue(ids.contains("testProjectId"));
 	}
 
 	@Test
-	void testGetUserProjectIdList_includeDiscoverable() throws IllegalAccessException {
+	void getUserProjectIdList_includesADiscoverableProjectWhenAsked() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -2312,19 +2270,20 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetProjectUsers_withSearch() throws IllegalAccessException {
+	void getProjectUsers_searchKeepsOnlyThePeopleItMatches() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createUser("searchuser", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		UnitTestSecurityAuthUtils.createUser("searchuser", false);
 		SecurityProjectUtils.addProjectUser(user, "searchuserid", null, "testProjectId", "READ_ONLY", null);
 
 		List<Map<String, Object>> users = SecurityProjectUtils.getProjectUsers(user, "testProjectId", "search", null,
 				10, 0);
-		assertNotNull(users);
+
+		assertEquals(List.of("searchuserid"), users.stream().map(row -> row.get("id")).toList());
 	}
 
 	@Test
-	void testGetProjectUsers_withPermissionFilter() throws IllegalAccessException {
+	void getProjectUsers_returnsOneRowForALevelOnePersonHolds() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -2341,7 +2300,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testSetProjectGlobal_toggleOff() throws IllegalAccessException {
+	void setProjectGlobal_turnsGlobalOff() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		SecurityProjectUtils.setProjectGlobal(user, "testProjectId", true);
@@ -2358,7 +2317,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testSetProjectDiscoverable_toggleOff() throws IllegalAccessException {
+	void setProjectDiscoverable_turnsDiscoverableOff() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		SecurityProjectUtils.setProjectDiscoverable(user, "testProjectId", true);
@@ -2375,7 +2334,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testAddProject_registersTheProjectWithItsInsights() throws Exception {
+	void addProject_registersTheProjectWithItsInsights() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		ThreadStore.setUser(user);
 		stageProject("newProject", false, "first", "second");
@@ -2388,7 +2347,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAddProject_aTypeWithoutInsightsOpensNoInsightsDatabase() throws Exception {
+	void addProject_aTypeWithoutInsightsOpensNoInsightsDatabase() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		stageUnloadedProject("blocksProject", IProject.PROJECT_TYPE.BLOCKS);
 
@@ -2405,7 +2364,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAddProject_aFailedInsightCopyKeepsTheProjectRegistered() throws Exception {
+	void addProject_aFailedInsightCopyKeepsTheProjectRegistered() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		ThreadStore.setUser(user);
 		stageProject("newProject", false, "first", "reject");
@@ -2426,7 +2385,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAddProject_aFailedProjectRowCopiesNoInsights() throws Exception {
+	void addProject_aFailedProjectRowCopiesNoInsights() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		ThreadStore.setUser(user);
 		stageProject("newProject", false, "first", "second");
@@ -2443,7 +2402,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAddProject_reloadReplacesTheInsightsAndTheirPermissions() throws Exception {
+	void addProject_aReloadDropsTheInsightThatIsGoneAndItsPermissions() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		ThreadStore.setUser(user);
 		UnitTestSecurityAuthUtils.createUser("second", false);
@@ -2462,7 +2421,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAddProject_aFailedReloadKeepsWhatWasThere() throws Exception {
+	void addProject_aFailedReloadKeepsTheInsightsAndTheirPermissions() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		ThreadStore.setUser(user);
 		UnitTestSecurityAuthUtils.createUser("second", false);
@@ -2503,7 +2462,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testCreateInsightsDatabase_copiesTheInsightsAndTheirMetadata() throws Exception {
+	void createInsightsDatabase_copiesTheInsightsAndTheirMetadata() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		ThreadStore.setUser(user);
 		UnitTestSecurityAuthUtils.createProject("exported", "exportedName", user);
@@ -2528,7 +2487,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testCreateInsightsDatabase_aFailureLeavesNoFile() throws Exception {
+	void createInsightsDatabase_aFailureLeavesNoFile() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		ThreadStore.setUser(user);
 		UnitTestSecurityAuthUtils.createProject("exported", "exportedName", user);
@@ -2624,7 +2583,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testApproveProjectUserAccessRequests_notifiesOnlyAfterTheApprovalIsSaved() throws Exception {
+	void approveProjectUserAccessRequests_notifiesOnlyAfterTheApprovalIsSaved() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User secondUser = UnitTestSecurityAuthUtils.createUser("second", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -2663,7 +2622,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testApproveProjectUserAccessRequests_aFailedApprovalSavesNothingAndTellsNoOne() throws Exception {
+	void approveProjectUserAccessRequests_aFailedApprovalSavesNothingAndTellsNoOne() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User secondUser = UnitTestSecurityAuthUtils.createUser("second", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -2692,7 +2651,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testDenyProjectUserAccessRequests_tellsTheProjectsRequestersOnlyAfterTheDenialIsSaved() throws Exception {
+	void denyProjectUserAccessRequests_tellsTheProjectsRequestersOnlyAfterTheDenialIsSaved() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User secondUser = UnitTestSecurityAuthUtils.createUser("second", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -2729,7 +2688,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testDenyProjectUserAccessRequests_aFailedDenialTellsNoOne() throws Exception {
+	void denyProjectUserAccessRequests_aFailedDenialDeniesNoneAndTellsNoOne() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User secondUser = UnitTestSecurityAuthUtils.createUser("second", true);
 		User thirdUser = UnitTestSecurityAuthUtils.createUser("third", true);
@@ -2759,7 +2718,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAddProjectUserPermissions_notifiesOnlyAfterEveryoneIsSaved() throws Exception {
+	void addProjectUserPermissions_notifiesOnlyAfterEveryoneIsSaved() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("second", false);
 		UnitTestSecurityAuthUtils.createUser("third", false);
@@ -2791,7 +2750,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAddProjectUserPermissions_aFailedSaveAddsNoOneAndTellsNoOne() throws Exception {
+	void addProjectUserPermissions_aFailedSaveAddsNoOneAndTellsNoOne() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("second", false);
 		UnitTestSecurityAuthUtils.createUser("third", false);
@@ -2818,7 +2777,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testEditProjectUserPermissions_notifiesOnlyAfterEveryChangeIsSaved() throws Exception {
+	void editProjectUserPermissions_notifiesOnlyAfterTheChangeIsSaved() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("second", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -2853,7 +2812,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testSetProjectVisibility_savesEveryLoginOrNone() throws Exception {
+	void setProjectVisibility_savesEveryLoginOrNone() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		// A second login, so the visibility is saved as one row per login
@@ -2910,42 +2869,10 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		assertEquals(Map.of(), SecurityProjectUtils.getProjectDisplayNamesByIds(List.of()));
 	}
 
-	private long count(String sql, Object... params) throws SQLException {
-		return ((Number) UnitTestGroupTables.queryValue(securityDb, sql, params)).longValue();
-	}
-
 	private static String pendingRequestId(String projectId) {
 		List<Map<String, Object>> pending = SecurityProjectUtils.getUserAccessRequestsByProject(projectId);
 		assertEquals(1, pending.size());
 		return pending.getFirst().get("ID").toString();
-	}
-
-	/**
-	 * Whether this thread is inside a security database transaction: a write holds
-	 * the engine's connection until it has committed or rolled back.
-	 */
-	private boolean insideSecurityTransaction() throws SQLException {
-		Connection connection = securityDb.getConnection();
-		try {
-			return Thread.holdsLock(connection);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, connection);
-		}
-	}
-
-	/**
-	 * Adds a check to a security table, so a test can fail a later statement of a
-	 * save on purpose; {@link #dropCheck} takes it off again.
-	 */
-	private void addCheck(String name, String table, String condition) throws Exception {
-		QueryExecutionUtility.executeUpdate(securityDb,
-				"ALTER TABLE " + table + " ADD CONSTRAINT " + name + " CHECK (" + condition + ")",
-				QueryExecutionUtility.NO_PARAMETERS);
-	}
-
-	private void dropCheck(String name, String table) throws Exception {
-		QueryExecutionUtility.executeUpdate(securityDb, "ALTER TABLE " + table + " DROP CONSTRAINT " + name,
-				QueryExecutionUtility.NO_PARAMETERS);
 	}
 
 }

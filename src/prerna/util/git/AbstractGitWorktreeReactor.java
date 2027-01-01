@@ -97,7 +97,7 @@ public abstract class AbstractGitWorktreeReactor extends AbstractReactor {
 		if (!gitDir.exists()) {
 			resultMap = getResultWithoutRepo(handle);
 		} else {
-			try (Git thisGit = Git.open(new File(handle.getVersionFolder()))) {
+			try (Git thisGit = GitRepoGuard.open(new File(handle.getVersionFolder()))) {
 				resultMap = runGitOperation(thisGit, handle);
 			} catch (Exception e) {
 				if (e instanceof SemossPixelException) {

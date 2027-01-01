@@ -52,14 +52,16 @@ import prerna.util.Utility;
 import prerna.util.openshell.TransportedRoots;
 
 /**
- * In-container process jail backed by {@code nono} (Landlock LSM + seccomp network lockdown on
- * Linux, Seatbelt on macOS). Runs without root, extra Linux capabilities, or user namespaces.
+ * In-container process jail backed by {@code nono} (Landlock LSM + seccomp
+ * network lockdown on Linux, Seatbelt on macOS). Runs without root, extra Linux
+ * capabilities, or user namespaces.
  *
  * <p>
- * Landlock rulesets are frozen at process start, so mid-session grants are deposited by
- * {@link NonoTransporter} into the user's pre-granted {@code rw/} (editor) or {@code ro/} (viewer)
- * workspace directories. Revoking a grant deletes its deposited copy. One-shot commands
- * ({@link #exec}) are also jailed directly in {@code nono}.
+ * Landlock rulesets are frozen at process start, so mid-session grants are
+ * deposited by {@link NonoTransporter} into the user's pre-granted {@code rw/}
+ * (editor) or {@code ro/} (viewer) workspace directories. Revoking a grant
+ * deletes its deposited copy. One-shot commands ({@link #exec}) are also jailed
+ * directly in {@code nono}.
  */
 public final class NonoSandbox extends AbstractSandbox {
 
@@ -68,11 +70,17 @@ public final class NonoSandbox extends AbstractSandbox {
 	private static final long UDS_WAIT_MS = 30_000L;
 	/** Max bytes buffered in JVM heap per {@link #exec} call (prevents JVM OOM). */
 	static final int MAX_EXEC_CAPTURE_BYTES = 64 * 1024;
-	/** Hard total output byte ceiling per {@link #exec} call before killing a runaway child (e.g. {@code yes}). */
+	/**
+	 * Hard total output byte ceiling per {@link #exec} call before killing a
+	 * runaway child (e.g. {@code yes}).
+	 */
 	static final long MAX_EXEC_TOTAL_BYTES = 10L * 1024 * 1024;
 	private static final AtomicBoolean WARNED_JAVA = new AtomicBoolean(false);
 	private static final AtomicBoolean WARNED_PROXY = new AtomicBoolean(false);
-	/** Scheduled pool so per-user proxy refreshes never block other users while waiting for pass 2. */
+	/**
+	 * Scheduled pool so per-user proxy refreshes never block other users while
+	 * waiting for pass 2.
+	 */
 	private static final ScheduledExecutorService PROXY_REFRESH = Executors.newScheduledThreadPool(4, r -> {
 		Thread t = new Thread(r, "nono-secret-proxy-refresh");
 		t.setDaemon(true);
@@ -134,7 +142,8 @@ public final class NonoSandbox extends AbstractSandbox {
 		NonoWorkspace workspace = createWorkspace(prefix);
 		NonoTransporter transporter = new NonoTransporter(workspace);
 
-		// Place the worker's insight scratch dir inside rw/ so it is writable under Landlock.
+		// Place the worker's insight scratch dir
+		// inside rw/ so it is writable under Landlock.
 		Path serverDirectoryPath = Files.createTempDirectory(workspace.rwRoot(), "a");
 		String serverDirectory = serverDirectoryPath.toString();
 		ClientProcessWrapper.writeLogConfigurationFile(serverDirectory);
@@ -147,7 +156,8 @@ public final class NonoSandbox extends AbstractSandbox {
 		Path udsPath = workspace.ioDir().resolve("w.sock");
 		Path consoleLog = workspace.ioDir().resolve("console.txt");
 
-		// Replay any paths granted before the worker existed into rw/ or ro/ before launching.
+		// Replay any paths granted before the worker
+		// existed into rw/ or ro/ before launching.
 		helper.setTransport(transporter);
 
 		// Project secrets belong to user workers. An engine has its own settings, and
@@ -155,8 +165,10 @@ public final class NonoSandbox extends AbstractSandbox {
 		boolean phantomSecrets = !spec.engineOwned() && SandboxSettings.NONO_PHANTOM_SECRETS.asBoolean();
 		NonoCommandBuilder.Options baseOpts = spec.engineOwned() ? engineOptions() : currentOptions();
 		classLogger.info("nono network: {}", NonoCommandBuilder.describeNetwork(baseOpts));
-		if (!spec.engineOwned() && baseOpts.allowNetwork() && baseOpts.allowDomains() != null && !baseOpts.allowDomains().isEmpty()) {
-			classLogger.warn("NONO_ALLOW_ALL_NETWORK=true, so NONO_ALLOW_DOMAINS {} is ignored", baseOpts.allowDomains());
+		if (!spec.engineOwned() && baseOpts.allowNetwork() && baseOpts.allowDomains() != null
+				&& !baseOpts.allowDomains().isEmpty()) {
+			classLogger.warn("NONO_ALLOW_ALL_NETWORK=true, so NONO_ALLOW_DOMAINS {} is ignored",
+					baseOpts.allowDomains());
 		}
 		NonoSecrets.Bundle secretBundle = null;
 		Path baseProfilePath = null;
@@ -169,11 +181,12 @@ public final class NonoSandbox extends AbstractSandbox {
 			} catch (IOException | RuntimeException e) {
 				FileUtils.deleteQuietly(serverDirectoryPath.toFile());
 				FileUtils.deleteQuietly(workspace.ioDir().toFile());
-				throw new IllegalStateException("nono secret proxy could not start (fail-closed, no fallback): "
-						+ e.getMessage(), e);
+				throw new IllegalStateException(
+						"nono secret proxy could not start (fail-closed, no fallback): " + e.getMessage(), e);
 			}
 			final NonoSecretProxy proxy = secretProxy;
-			// A project loaded after this worker started: bring the proxy up to date, never the worker.
+			// A project loaded after this worker started:
+			// bring the proxy up to date, never the worker.
 			transporter.setProjectListener(projectId -> refreshProxyLater(proxy));
 		} else if (phantomSecrets) {
 			secretBundle = NonoSecrets.prepareForProjects(workspace, prefix, helper.getActiveProjectIds(),
@@ -188,7 +201,8 @@ public final class NonoSandbox extends AbstractSandbox {
 
 		NonoCommandBuilder.Options opts;
 		if (secretProxy != null) {
-			// the proxy, not nono run, owns the network: no network flag besides the proxy port
+			// the proxy, not nono run, owns the network:
+			// no network flag besides the proxy port
 			baseProfilePath = NonoSecrets.writeBaseHardeningProfile(workspace, prefix);
 			opts = new NonoCommandBuilder.Options(baseOpts.nonoCli(), baseOpts.allowNetwork(), baseOpts.allowDomains(),
 					baseOpts.extraReadPaths(), baseProfilePath, true);
@@ -246,14 +260,13 @@ public final class NonoSandbox extends AbstractSandbox {
 				NonoSecrets.cleanup(cleanupBundle);
 				NonoSecrets.cleanupFile(cleanupBaseProfile);
 				NonoSecretProxy.release(cleanupProxy);
-				throw new IllegalStateException(
-						"nono python worker failed to become ready (fail-closed, no fallback)"
-								+ (tail.isEmpty() ? "" : ": " + tail));
+				throw new IllegalStateException("nono python worker failed to become ready (fail-closed, no fallback)"
+						+ (tail.isEmpty() ? "" : ": " + tail));
 			}
 		}
 
-		// Clean up per-worker secret files, generated profile and the user's proxy (when this was its
-		// last worker) when the worker exits.
+		// Clean up per-worker secret files, generated profile and the user's proxy
+		// (when this was its last worker) when the worker exits.
 		process.onExit().thenRun(() -> {
 			NonoSecrets.cleanup(cleanupBundle);
 			NonoSecrets.cleanupFile(cleanupBaseProfile);
@@ -273,8 +286,9 @@ public final class NonoSandbox extends AbstractSandbox {
 			String tag = "sh_" + Utility.getRandomString(5);
 			workspace = createWorkspace(tag);
 
-			// Ensure the transporter exists so any paths already granted in SymlinkHelper are
-			// deposited into rw/ or ro/ even if exec() runs before a Python worker is spawned.
+			// Ensure the transporter exists so any paths already
+			// granted in SymlinkHelper are deposited into rw/ or ro/
+			// even if exec() runs before a Python worker is spawned.
 			if (!(helper.getTransporter() instanceof NonoTransporter)) {
 				helper.setTransport(new NonoTransporter(workspace));
 			}
@@ -283,8 +297,8 @@ public final class NonoSandbox extends AbstractSandbox {
 
 			Path effectiveCwd = resolveExecWorkingDir(workspace, workingDir);
 			if (effectiveCwd == null) {
-				return new ExecResult(false,
-						"Working directory is not granted inside the nono sandbox: " + workingDir, null);
+				return new ExecResult(false, "Working directory is not granted inside the nono sandbox: " + workingDir,
+						null);
 			}
 
 			boolean phantomSecrets = SandboxSettings.NONO_PHANTOM_SECRETS.asBoolean();
@@ -305,6 +319,7 @@ public final class NonoSandbox extends AbstractSandbox {
 			pb.directory(effectiveCwd.toFile());
 			NonoCommandBuilder.configureEnvironment(pb.environment(), workspace,
 					SandboxSettings.NONO_SCRUB_ENV.asBoolean(), SandboxSettings.SANDBOX_PATH.value());
+			pb.environment().putAll(SandboxEnv.gitIdentity(helper.getUser()));
 			if (secretProxy != null) {
 				pb.environment().putAll(secretProxy.workerEnv());
 			}
@@ -347,9 +362,9 @@ public final class NonoSandbox extends AbstractSandbox {
 	}
 
 	/**
-	 * Resolves {@code workingDir} strictly inside the user's deposited {@code rw/} or {@code ro/}
-	 * workspace. Returns {@code null} (fail-closed) if {@code workingDir} is outside the sandbox
-	 * and has no deposited copy.
+	 * Resolves {@code workingDir} strictly inside the user's deposited {@code rw/}
+	 * or {@code ro/} workspace. Returns {@code null} (fail-closed) if
+	 * {@code workingDir} is outside the sandbox and has no deposited copy.
 	 */
 	static Path resolveExecWorkingDir(NonoWorkspace workspace, String workingDir) {
 		if (workingDir == null || workingDir.isBlank()) {
@@ -383,8 +398,9 @@ public final class NonoSandbox extends AbstractSandbox {
 	}
 
 	/**
-	 * Reads a child process's combined stdout/stderr into a strictly bounded buffer so runaway
-	 * commands (e.g. {@code yes}) cannot exhaust JVM heap or burn CPU until the wall-clock timeout.
+	 * Reads a child process's combined stdout/stderr into a strictly bounded buffer
+	 * so runaway commands (e.g. {@code yes}) cannot exhaust JVM heap or burn CPU
+	 * until the wall-clock timeout.
 	 */
 	static final class BoundedOutputCollector implements Runnable {
 		private final Process proc;
@@ -435,8 +451,8 @@ public final class NonoSandbox extends AbstractSandbox {
 		String output() {
 			String text = captured.toString(StandardCharsets.UTF_8);
 			if (floodKilled) {
-				return text + "\n[output truncated; command terminated after exceeding " + (floodKillBytes / (1024 * 1024))
-						+ " MB output limit]";
+				return text + "\n[output truncated; command terminated after exceeding "
+						+ (floodKillBytes / (1024 * 1024)) + " MB output limit]";
 			}
 			if (truncated) {
 				return text + "\n[output truncated at " + (captureLimitBytes / 1024) + " KB]";
@@ -449,8 +465,7 @@ public final class NonoSandbox extends AbstractSandbox {
 		Path userRoot = NonoWorkspace.rootForUser(SandboxSettings.NONO_ROOT_DIR.configured(),
 				helper.getUserChrootFolder());
 		String ioRootStr = SandboxSettings.NONO_IO_DIR.configured();
-		Path ioParent = (ioRootStr != null && !ioRootStr.isBlank())
-				? Paths.get(ioRootStr).toAbsolutePath().normalize()
+		Path ioParent = (ioRootStr != null && !ioRootStr.isBlank()) ? Paths.get(ioRootStr).toAbsolutePath().normalize()
 				: userRoot.resolve("io");
 		String userHash = Integer.toUnsignedString(helper.getUserChrootFolder().hashCode(), 36);
 		Path ioDir = ioParent.resolve(tag + "_" + userHash);
@@ -458,10 +473,11 @@ public final class NonoSandbox extends AbstractSandbox {
 	}
 
 	/**
-	 * Whether this worker uses the standalone secret proxy: it is switched on, phantom secrets are
-	 * on, the platform is Linux (the per-port network rule is Landlock only), and the admin set a
-	 * domain allowlist. Without an allowlist the worker's egress is either blocked or open, and
-	 * cannot be confined to a proxy, so the per-worker path is used instead.
+	 * Whether this worker uses the standalone secret proxy: it is switched on,
+	 * phantom secrets are on, the platform is Linux (the per-port network rule is
+	 * Landlock only), and the admin set a domain allowlist. Without an allowlist
+	 * the worker's egress is either blocked or open, and cannot be confined to a
+	 * proxy, so the per-worker path is used instead.
 	 */
 	static boolean secretProxyApplies(boolean phantomSecrets, NonoCommandBuilder.Options baseOpts) {
 		if (!phantomSecrets || !SandboxSettings.NONO_SECRET_PROXY.asBoolean()) {
@@ -489,9 +505,10 @@ public final class NonoSandbox extends AbstractSandbox {
 	}
 
 	/**
-	 * Brings a user's proxy up to date after a project was loaded. Runs off the loading thread right
-	 * away and once more two seconds later, because the project may not be readable the instant it is
-	 * placed; a second pass that finds nothing new restarts nothing.
+	 * Brings a user's proxy up to date after a project was loaded. Runs off the
+	 * loading thread right away and once more two seconds later, because the
+	 * project may not be readable the instant it is placed; a second pass that
+	 * finds nothing new restarts nothing.
 	 */
 	private void refreshProxyLater(NonoSecretProxy proxy) {
 		Runnable refreshOnce = () -> {
