@@ -45,19 +45,28 @@ import prerna.util.AssetUtility;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 
+/**
+ * Returns an image of a space as an HTML img tag that holds the image itself as
+ * base64 text. The space is the current insight, the user's own assets or a
+ * project. With a version, which is a commit id, the image comes from that
+ * commit.
+ *
+ * @deprecated kept for the BI client. Use {@code GetAppAssetsBase64},
+ *             {@code GetInsightAssetsBase64} or {@code GetUserAssetsBase64}.
+ */
+@Deprecated
 public class GetImageAssetReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(GetImageAssetReactor.class);
 
-	// gets a particular asset in a particular version
-	// if the version is not provided - this gets the head
-
+	@Deprecated
 	public GetImageAssetReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FILE_PATH.getKey(), ReactorKeysEnum.VERSION.getKey(),
 				ReactorKeysEnum.SPACE.getKey() };
 		this.keyRequired = new int[] { 1, 0, 0 };
 	}
 
+	@Deprecated
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();

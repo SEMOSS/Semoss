@@ -37,14 +37,24 @@ import prerna.util.AssetUtility;
 import prerna.util.Utility;
 import prerna.util.git.GitFetchUtils;
 
+/**
+ * Clones a git repository into a folder of a space, which is the current
+ * insight, the user's own assets or a project. The clone gets a folder named
+ * after the last part of the web address.
+ *
+ * @deprecated kept for the BI client.
+ */
+@Deprecated
 public class GitCloneReactor extends AbstractReactor {
 
+	@Deprecated
 	public GitCloneReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.URL.getKey(), ReactorKeysEnum.FILE_PATH.getKey(),
 				ReactorKeysEnum.SPACE.getKey() };
 		this.keyRequired = new int[] { 1 };
 	}
 
+	@Deprecated
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();

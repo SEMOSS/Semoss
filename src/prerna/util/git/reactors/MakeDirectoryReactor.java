@@ -36,13 +36,25 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
 import prerna.util.Utility;
 
+/**
+ * Creates a folder in a space, which is the current insight, the user's own
+ * assets or a project, with the folders above it that do not exist. The name
+ * cannot start with a dot, and a folder that already exists is an error.
+ *
+ * @deprecated kept for the BI client. Use {@code NewAppAssetsDirectory},
+ *             {@code NewInsightAssetsDirectory} or
+ *             {@code NewUserAssetsDirectory}.
+ */
+@Deprecated
 public class MakeDirectoryReactor extends AbstractReactor {
 
+	@Deprecated
 	public MakeDirectoryReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FILE_PATH.getKey(), ReactorKeysEnum.SPACE.getKey() };
 		this.keyRequired = new int[] { 1, 0 };
 	}
 
+	@Deprecated
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();

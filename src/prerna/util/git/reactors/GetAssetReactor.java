@@ -45,17 +45,25 @@ import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 
+/**
+ * Returns the content of a file of a space as text, read as UTF-8. The space is
+ * the current insight, the user's own assets or a project. With a version,
+ * which is a commit id, the content comes from that commit.
+ *
+ * @deprecated kept for the BI client. Use {@code GetAppAssets},
+ *             {@code GetInsightAssets} or {@code GetUserAssets}.
+ */
+@Deprecated
 public class GetAssetReactor extends AbstractReactor {
 
-	// gets a particular asset in a particular version
-	// if the version is not provided - this gets the head
-
+	@Deprecated
 	public GetAssetReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FILE_PATH.getKey(), ReactorKeysEnum.VERSION.getKey(),
 				ReactorKeysEnum.SPACE.getKey() };
 		this.keyRequired = new int[] { 1, 0, 0 };
 	}
 
+	@Deprecated
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();

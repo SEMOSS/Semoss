@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -39,12 +40,25 @@ import prerna.util.AssetUtility;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 
+/**
+ * Lists the commits of one file of a space, which is a saved insight, the
+ * user's own assets or a project: the date, the author, the message and the
+ * start of the id of each. An insight that is not saved has no repository, so a
+ * warning is returned.
+ *
+ * @deprecated kept for the BI client. {@code ProjectCommitDetails} lists the
+ *             commits of a project.
+ */
+@Deprecated
 public class GetAssetCommentReactor extends AbstractReactor {
 
+	@Deprecated
 	public GetAssetCommentReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FILE_PATH.getKey(), ReactorKeysEnum.SPACE.getKey() };
+		this.keyRequired = new int[] { 1, 0 };
 	}
 
+	@Deprecated
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
@@ -67,5 +81,14 @@ public class GetAssetCommentReactor extends AbstractReactor {
 		// get comments
 		List<Map<String, Object>> comments = GitRepoUtils.getCommits(assetFolder, filePath);
 		return new NounMetadata(comments, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
+	}
+
+	@Deprecated
+	@Override
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition()
+				.description("List the comments of the commits that changed a file, with the date, user and version id")
+				.key(ReactorKeysEnum.FILE_PATH, "Path of the file, relative to the space").key(ReactorKeysEnum.SPACE,
+						"The space the file is in: the saved insight (default), the user's assets, or a project id");
 	}
 }
