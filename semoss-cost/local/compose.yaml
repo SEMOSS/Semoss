@@ -1,0 +1,82 @@
+name: semoss-cost-local
+services:
+  semoss:
+    image: ${SEMOSS_LOCAL_IMAGE:?set SEMOSS_LOCAL_IMAGE to a locally available SEMOSS image}
+    pull_policy: never
+    platform: linux/amd64
+    container_name: semoss-cost-local
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 6g
+    cpus: 4
+    pids_limit: 512
+    stop_grace_period: 60s
+    environment:
+      CATALINA_OPTS: "-Xms256m -Xmx3g -Duser.timezone=UTC"
+      TZ: UTC
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev
+      - /opt/tomcat/temp:rw,noexec,nosuid,nodev,uid=10001,gid=10001
+      - /opt/tomcat/work:rw,noexec,nosuid,nodev,uid=10001,gid=10001
+      - /opt/tomcat/logs:rw,noexec,nosuid,nodev,uid=10001,gid=10001
+    volumes:
+      - home:/opt/semosshome
+      - public-home:/opt/tomcat/webapps/Monolith/public_home
+      - tls:/run/secrets:ro
+    healthcheck:
+      test:
+        - CMD
+        - /opt/semoss-python/bin/python
+        - -I
+        - -c
+        - >-
+          import json, ssl, urllib.request;
+          context = ssl.create_default_context(cafile='/run/secrets/readiness-ca.pem');
+          response = urllib.request.urlopen('https://localhost:8443/Monolith/health/ready', context=context, timeout=5);
+          assert response.status == 200 and json.load(response)['startupComplete'] is True
+      interval: 30s
+      timeout: 8s
+      start_period: 180s
+      retries: 3
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+  ingress:
+    image: python:3.12-slim
+    pull_policy: never
+    container_name: semoss-cost-ingress
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    command: [python, -I, /ingress.py]
+    depends_on:
+      semoss:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - ./ingress.py:/ingress.py:ro
+    networks: [default, ingress]
+    logging:
+      driver: local
+      options:
+        max-size: "5m"
+        max-file: "2"
+networks:
+  default:
+    internal: true
+  ingress: {}
+volumes:
+  home: {}
+  public-home: {}
+  tls:
+    external: true
+    name: semoss-cost-local-tls

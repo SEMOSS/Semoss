@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SEMOSS Cost | Administrator console</title>
+  <link rel="stylesheet" href="/demo.css"><link rel="stylesheet" href="/platform.css">
+  <script type="module" src="/platform.js"></script>
+</head>
+<body><main>
+  <header><div><p class="eyebrow">SEMOSS / ADMINISTRATOR CONSOLE</p>
+    <h1>Manage access.<br>Explain every cost.</h1>
+    <p class="muted">Native SEMOSS application grants, real metadata, and managed assumptions.</p>
+  </div><div class="demo-badge">SEMOSS ADMIN REQUIRED<br><span>Not the synthetic demo or a cloud bill</span></div></header>
+  <p id="status" role="status" aria-live="polite">Verifying administrator permission...</p>
+  <p id="error" role="alert" hidden></p>
+  <section id="sign-in" class="panel pricing-section" hidden>
+    <p>Sign in to SEMOSS in this browser, then <a href="/">check again</a>.</p>
+  </section>
+  <div id="workspace" hidden>
+    <nav id="workspace-nav" aria-label="Workspace account">
+      <a href="/my-costs">My personal workspace</a>
+    </nav>
+    <p id="identity" class="note"></p><p id="connection" class="note"></p>
+    <section id="access" class="panel pricing-section" data-page="secure">
+      <h2>Application access</h2>
+      <p class="note">Changes apply to real SEMOSS application permissions, not a separate cost-report role.
+        The user ID and login type always identify one account. Revoking a direct grant does not remove
+        access inherited from a group or a public application. Application access never reveals another
+        person's cost items; all-user financial reporting requires SEMOSS administrator permission.
+        New grants have no expiry. Edit expiring grants in SEMOSS; this page will not reset their expiry.</p>
+      <form id="application-search-form" class="toolbar">
+        <label>Find an application<input id="application-search" maxlength="200" placeholder="Name or ID"></label>
+        <button type="submit">Find applications</button>
+        <button id="applications-next" type="button">More applications</button>
+      </form>
+      <label>Application to manage<select id="grant-application"></select></label>
+      <p id="application-access-note" class="note"></p>
+      <form id="user-search-form" class="toolbar">
+        <label>Find a SEMOSS user<input id="user-search" maxlength="200" placeholder="Name or user ID"></label>
+        <button type="submit">Find users</button><button id="users-next" type="button">More users</button>
+      </form>
+      <form id="grant-form">
+        <div class="form-grid">
+          <label>User and login type<select id="grant-user" required></select></label>
+          <label>Action<select id="grant-action"><option value="add">Add direct grant</option>
+            <option value="edit">Change direct grant</option><option value="remove">Revoke direct grant</option></select></label>
+          <label>Native role<select id="grant-permission"><option value="READ_ONLY">Read only (READ_ONLY)</option>
+            <option value="EDIT">Editor (EDIT)</option><option value="OWNER">Owner / author (OWNER)</option></select></label>
+        </div>
+        <label><input id="grant-confirm" type="checkbox" required>I confirm this change to real SEMOSS application access.</label>
+        <button type="submit">Apply SEMOSS permission</button>
+      </form>
+      <div class="report-table"><table id="members"><caption>Direct SEMOSS application grants</caption></table></div>
+      <div class="toolbar"><button id="members-previous" type="button">Previous grants</button>
+        <button id="members-next" type="button">Next grants</button><span id="members-count"></span></div>
+    </section>
+    <section id="usage" class="panel pricing-section" data-page="explorer">
+      <h2>Usage breakdown</h2>
+      <form id="usage-form">
+        <div class="form-grid">
+          <label>Data access<select id="scope"><option value="personal">My usage only</option>
+            <option value="shared">All users (SEMOSS admin)</option></select></label>
+          <label>Start date<input id="start" type="date" required></label>
+          <label>End date (exclusive)<input id="end" type="date" required></label>
+          <label>Group by<select id="group"><option value="resource">Resource / engine</option>
+            <option value="user">User + login type</option><option value="application">Application</option>
+            <option value="day">Day</option><option value="kind">Resource type</option></select></label>
+          <label>Usage type<select id="kind"><option value="">All imported types</option>
+            <option value="database">Database queries</option><option value="model">Model responses</option></select></label>
+          <label>Filter by<select id="filter-kind"><option value="resource">Resource / model</option>
+            <option value="application">Application</option></select></label>
+          <label>Show only<select id="issue"><option value="">All matching operations</option>
+            <option value="unpriced">Unpriced operations</option><option value="failed">Failed queries</option>
+            <option value="unassigned_application">No application recorded</option></select></label>
+          <label>Resource or application ID (optional)<input id="resource-filter" list="resource-ids" maxlength="512"></label>
+        </div>
+        <div class="toolbar"><button type="submit">Run usage report</button>
+          <button type="button" id="sync-model" data-admin>Sync model metadata</button>
+          <button type="button" id="sync-database" data-admin>Sync query metadata</button>
+          <label data-admin><input id="open-day" type="checkbox" checked>Allow today's provisional metadata</label>
+        </div>
+      </form>
+      <p class="note">Windows are limited to 31 days. No cloud/provider calls, prompts, answers, or SQL text are imported.
+        Live reads and pagination cannot prove completeness.</p>
+      <div id="totals" class="cost-cards"></div>
+      <div class="report-table"><table id="groups"><caption>Run a report to see matching usage.</caption></table></div>
+    </section>
+    <section id="items" class="panel pricing-section" data-page="explorer">
+      <h2>Itemized operations</h2>
+      <p class="note">Choose an operation to inspect its identity, resource, timestamps, quantities,
+        calculation, source-recorded amount or saved pricing version. Known zero and unavailable remain distinct.</p>
+      <div class="report-table itemized-table" role="region" aria-label="Scroll itemized operations" tabindex="0">
+        <table id="events"><caption>Matching operation metadata</caption></table></div>
+      <div class="toolbar"><button id="items-previous" type="button">Previous items</button>
+        <button id="items-next" type="button">Next items</button><span id="pagination"></span></div>
+      <pre id="trace" hidden></pre>
+    </section>
+    <section class="panel pricing-section" data-page="explorer">
+      <h2>Understand database costs</h2>
+      <p>Query count, database ID, user identity, elapsed milliseconds, and failures come from
+        SEMOSS's query tracking. Application IDs and CPU/I/O quantities are unavailable in that source.</p>
+      <p class="note">Elapsed time is not CPU time. A rate per request or elapsed second is an operator-defined
+        estimate. Tracking must be enabled; an empty read does not prove there was no activity.</p>
+    </section>
+    <section id="setup" class="panel pricing-section" data-admin data-page="integrations">
+      <div class="section-heading"><h2>Setup and access</h2>
+        <button type="button" id="setup-refresh">Refresh</button></div>
+      <p class="note">One row for each value this add-on shows: whether it works, why not, and exactly what to
+        change. It is built from what the syncs already did, so a value with no sync yet reads
+        <em>Waiting</em>, not <em>Working</em>. Under <em>What to do</em>, <em>Needs</em> lists the access each value uses, so it can be
+        granted before the first sync.</p>
+      <p id="setup-summary" class="note"></p>
+      <ul id="setup-actions" class="notes"></ul>
+      <div class="report-table"><table id="setup-table"></table></div>
+      <details id="setup-working-box"><summary id="setup-working-summary"></summary>
+        <div class="report-table"><table id="setup-working"></table></div></details>
+    </section>
+    <section id="rates" class="panel pricing-section" data-admin data-page="integrations">
+      <h2>Managed pricing <span id="version"></span></h2>
+      <p class="note">USD only. Rates apply when operations are first imported and are preserved as snapshots.
+        Updating a rate does not silently reprice old operations: use <em>Price past usage again</em> below to
+        preview and, if it looks right, apply the saved rates to operations already imported.
+        Recorded SEMOSS costs take precedence.</p>
+      <form id="rate-form">
+        <div class="form-grid">
+          <label>Resource / model ID<input id="rate-resource" list="resource-ids" required maxlength="512"></label>
+          <label>Resource type<select id="rate-kind"><option value="database">Database</option><option value="model">Model</option></select></label>
+          <label>Rate unit<select id="rate-unit"><option value="request">Per logged operation</option>
+            <option value="query_second">Per elapsed query second</option></select></label>
+          <label id="rate-price-label">USD per unit / million input tokens<input id="rate-price" type="number" min="0" max="1000000" step="0.000001" required></label>
+          <label id="output-price-field" hidden>USD per million output tokens<input id="rate-output" type="number" min="0" max="1000000" step="0.000001"></label>
+          <label>Assumption / rate source<input id="rate-note" required maxlength="512" placeholder="Describe the source and effective assumption"></label>
+        </div><button type="submit">Save resource rate</button>
+      </form>
+      <div class="report-table"><table id="rates-table"><caption>Configured rate snapshots</caption></table></div>
+      <h3>Price past usage again</h3>
+      <p class="note">For the selected dates (at most 31 days), applies the saved rates to operations that were
+        imported before a rate existed. Nothing changes until you apply. <strong>Only unpriced operations</strong>
+        (the default) fills in operations that have no price; <strong>All estimated operations</strong> also
+        refreshes operations that already have an estimate. A cost SEMOSS recorded is never changed, and an
+        operation that has a price never becomes unpriced. The earlier price of each changed operation is kept
+        and the run is recorded with who ran it.</p>
+      <p id="reprice-window" class="note"></p>
+      <form id="reprice-form">
+        <div class="form-grid">
+          <label>Which operations<select id="reprice-mode">
+            <option value="unpriced">Only unpriced operations</option>
+            <option value="all">All estimated operations</option></select></label>
+          <label>Type<select id="reprice-kind"><option value="">Models and databases</option>
+            <option value="model">Models</option><option value="database">Databases</option></select></label>
+        </div>
+        <div class="toolbar">
+          <button type="submit" id="reprice-preview">Preview for the selected dates</button>
+          <button type="button" id="reprice-apply" disabled>Apply what was previewed</button>
+        </div>
+      </form>
+      <p id="reprice-status" class="note"></p>
+      <div class="report-table"><table id="reprice-result"><caption>What repricing would change</caption></table></div>
+      <div class="report-table"><table id="reprice-unpriced"><caption>Resources that still have no rate</caption></table></div>
+      <ul id="reprice-notes" class="notes"></ul>
+      <div class="report-table"><table id="reprice-runs"><caption>Earlier repricing runs</caption></table></div>
+    </section>
+    <section id="cloud" class="panel pricing-section" data-admin data-page="integrations" data-off="true" hidden>
+      <h2>Cloud usage estimates</h2>
+      <p class="note">For cloud accounts where billing and cost tools are not available. Quantities come from
+        resource inventory and usage metrics, priced at list prices. These are estimates, not invoices:
+        discounts, reservations, credits, taxes and support are excluded, and a line with no price is
+        unavailable, not zero. Priced infrastructure totals join the shared-cost allocation. Each cloud
+        stays its own figure; they are never added together.</p>
+      <ul id="cloud-status" class="notes"></ul>
+      <ul id="cloud-details" class="notes"></ul>
+      <div class="toolbar"><button type="button" id="cloud-sync">Sync cloud usage for the selected dates</button></div>
+      <div class="report-table"><table id="cloud-totals"><caption>Estimate by service</caption></table></div>
+      <details id="cloud-lines-box">
+        <summary id="cloud-lines-summary">Estimate lines for the dates</summary>
+        <div class="report-table"><table id="cloud-lines"><caption>Estimate lines for the dates</caption></table></div>
+        <div class="toolbar"><button type="button" id="cloud-more" hidden>Show the next lines</button></div>
+      </details>
+      <ul id="cloud-notes" class="notes"></ul>
+      <div id="aws-extras" hidden>
+      <h3>Bedrock check against SEMOSS</h3>
+      <p class="note">Compares the model cost and tokens SEMOSS recorded with the Bedrock tokens CloudWatch counted
+        for the same dates, per model. Models match by name unless you map them. Bedrock counts every caller in
+        the account, so a model also used outside SEMOSS will show more Bedrock usage. A gap is a prompt to look,
+        not proof of an error. Bedrock is an account-level cross-check and is not allocated.</p>
+      <div class="toolbar">
+        <label>Flag gaps above <input id="bedrock-tolerance" type="number" min="0" max="100" step="1" value="5"> %</label>
+        <button type="button" id="bedrock-refresh">Compare Bedrock with SEMOSS</button>
+      </div>
+      <p id="bedrock-summary" class="note"></p>
+      <div class="report-table"><table id="bedrock-models"><caption>Per model for the dates</caption></table></div>
+      <div class="report-table"><table id="bedrock-days"><caption>Per model per day</caption></table></div>
+      <ul id="bedrock-notes" class="notes"></ul>
+      <div id="bedrock-calls" hidden>
+        <h3>Call by call (Bedrock invocation log)</h3>
+        <p class="note">Pairs each SEMOSS model call with Bedrock's own record of the call: same model, same input
+          and output tokens, and times close together. It reads only ids, times, models, caller roles and token
+          counts from the log, never prompts or replies. SEMOSS does not store Bedrock's request id, so a pairing is a
+          close match, not a join on the id.</p>
+        <div class="toolbar">
+          <label>Pair calls within <input id="calls-tolerance" type="number" min="1" max="300" step="1" value="120"> seconds</label>
+          <button type="button" id="calls-refresh">Match calls with the Bedrock log</button>
+        </div>
+        <p id="calls-summary" class="note"></p>
+        <div class="report-table"><table id="calls-table"><caption>Calls that need a look first (up to 200)</caption></table></div>
+        <ul id="calls-notes" class="notes"></ul>
+      </div>
+      </div>
+    </section>
+    <section id="databricks" class="panel pricing-section" data-admin data-page="integrations" data-off="true" hidden>
+      <h2>Databricks usage estimates</h2>
+      <p class="note">Databricks bills compute in DBUs at the account level, and SEMOSS never sees them, so this reads
+        them from Databricks' own billing tables. Each figure is DBUs times the published list price in force when
+        they were used. It is an estimate, not an invoice: discounts, commitments, promotions and the cloud
+        provider's own charges for the machines and storage underneath are excluded, and a line with no price is
+        unavailable, not zero. It is kept apart from the SEMOSS and AWS figures and is not added to them.</p>
+      <p id="databricks-status" class="note"></p>
+      <div class="toolbar"><button type="button" id="databricks-sync">Sync Databricks usage for the selected dates</button></div>
+      <div class="report-table"><table id="databricks-totals"><caption>Estimate by product</caption></table></div>
+      <div class="report-table"><table id="databricks-lines"><caption>Usage lines for the dates</caption></table></div>
+      <div class="toolbar"><button type="button" id="databricks-more" hidden>Show the next lines</button></div>
+      <ul id="databricks-notes" class="notes"></ul>
+      <h3>Match SEMOSS queries with Databricks</h3>
+      <p class="note">When SEMOSS tags each Databricks statement with its query id, every SEMOSS database query can be
+        matched to the statement that ran it. A matched query shows a share of its warehouse-day's estimated cost,
+        split by elapsed time: Databricks bills the warehouse, not the statement. Databricks' history lags by up to an hour.</p>
+      <div class="toolbar">
+        <label>Flag start gaps above <input id="databricks-tolerance" type="number" min="1" max="3600" value="120"> seconds</label>
+        <button type="button" id="databricks-match">Match queries for the selected dates</button>
+      </div>
+      <p id="databricks-match-summary" class="note"></p>
+      <div class="report-table"><table id="databricks-match-table"><caption>Queries that need a look first (up to 200)</caption></table></div>
+      <ul id="databricks-match-notes" class="notes"></ul>
+    </section>
+    <section id="snowflake" class="panel pricing-section" data-admin data-page="integrations" data-off="true" hidden>
+      <h2>Snowflake usage estimates</h2>
+      <p class="note">Snowflake meters compute in credits, and SEMOSS never sees them, so this reads them from the
+        account's own usage views. Credits are exact. Dollars are credits times the price per credit you set for the
+        add-on, because that price depends on your edition, region and contract: with none set, only credits are shown.
+        Storage, data transfer and serverless features are excluded. It is an estimate, not an invoice, and is kept
+        apart from the SEMOSS, AWS and Databricks figures.</p>
+      <p id="snowflake-status" class="note"></p>
+      <div class="toolbar"><button type="button" id="snowflake-sync">Sync Snowflake usage for the selected dates</button></div>
+      <div class="report-table"><table id="snowflake-totals"><caption>Credits by warehouse</caption></table></div>
+      <div class="report-table"><table id="snowflake-lines"><caption>Usage lines for the dates</caption></table></div>
+      <div class="toolbar"><button type="button" id="snowflake-more" hidden>Show the next lines</button></div>
+      <ul id="snowflake-notes" class="notes"></ul>
+      <h3>Match SEMOSS queries with Snowflake</h3>
+      <p class="note">When SEMOSS tags each Snowflake statement with its query id, every SEMOSS database query can be
+        matched to the statement that ran it. Unlike Databricks, Snowflake attributes compute credits to each query
+        itself, so a matched query shows Snowflake's own figure, not a share the add-on works out. It leaves out warehouse
+        idle time, cloud services and very short queries, and posts up to 8 hours late.</p>
+      <div class="toolbar">
+        <label>Flag start gaps above <input id="snowflake-tolerance" type="number" min="1" max="3600" value="120"> seconds</label>
+        <button type="button" id="snowflake-match">Match queries for the selected dates</button>
+      </div>
+      <p id="snowflake-match-summary" class="note"></p>
+      <div class="report-table"><table id="snowflake-match-table"><caption>Queries that need a look first (up to 200)</caption></table></div>
+      <ul id="snowflake-match-notes" class="notes"></ul>
+    </section>
+    <section id="bigquery" class="panel pricing-section" data-admin data-page="integrations" data-off="true" hidden>
+      <h2>BigQuery usage estimates</h2>
+      <p class="note">BigQuery bills on-demand queries by the bytes they process, and SEMOSS never sees that, so this
+        reads the bytes BigQuery itself billed from the project's job history (kept 180 days). Bytes are Google's own
+        figures. Dollars are those bytes times the price per TiB you set for the add-on, before the monthly free TiB
+        and any discount: with none set, only bytes are shown. Queries in a reservation are billed by capacity and are
+        counted but not priced. Storage and other services are excluded. It is an estimate, not an invoice, and is
+        kept apart from the SEMOSS, AWS, Databricks and Snowflake figures.</p>
+      <p id="bigquery-status" class="note"></p>
+      <div class="toolbar"><button type="button" id="bigquery-sync">Sync BigQuery usage for the selected dates</button></div>
+      <div class="report-table"><table id="bigquery-totals"><caption>Billed bytes by project</caption></table></div>
+      <div class="report-table"><table id="bigquery-lines"><caption>Usage lines for the dates</caption></table></div>
+      <div class="toolbar"><button type="button" id="bigquery-more" hidden>Show the next lines</button></div>
+      <ul id="bigquery-notes" class="notes"></ul>
+      <h3>Match SEMOSS queries with BigQuery</h3>
+      <p class="note">When SEMOSS labels each BigQuery statement with its query id, every SEMOSS database query can be
+        matched to the job that ran it, and priced from the bytes BigQuery billed for that one job. The label is read
+        inside BigQuery, so the statement text is never copied here.</p>
+      <div class="toolbar">
+        <label>Flag start gaps above <input id="bigquery-tolerance" type="number" min="1" max="3600" value="120"> seconds</label>
+        <button type="button" id="bigquery-match">Match queries for the selected dates</button>
+      </div>
+      <p id="bigquery-match-summary" class="note"></p>
+      <div class="report-table"><table id="bigquery-match-table"><caption>Queries that need a look first (up to 200)</caption></table></div>
+      <ul id="bigquery-match-notes" class="notes"></ul>
+    </section>
+    <section id="functions" class="panel pricing-section" data-admin data-page="integrations" data-off="true" hidden>
+      <h2>AWS Textract and Transcribe usage</h2>
+      <p class="note">AWS bills Textract by page and Transcribe by second of audio, and neither CloudWatch nor AWS's job
+        records report those. SEMOSS records the pages and audio length of each call its own Textract and Transcribe
+        engines make (never the file name or text), and this prices them at AWS's on-demand list price for the region.
+        A failed call is not billed. A call with no recorded quantity is counted and left out of the dollars. Transcribe's
+        audio length is the end of the last spoken word, so silence after it is not counted. Calls made any other way
+        are not seen. It is an estimate, not an invoice, and is kept apart from the other bases.</p>
+      <p id="functions-status" class="note"></p>
+      <div class="toolbar"><button type="button" id="functions-sync">Sync Textract and Transcribe calls for the selected dates</button></div>
+      <div class="report-table"><table id="functions-totals"><caption>Calls and estimate by service</caption></table></div>
+      <div class="report-table"><table id="functions-lines"><caption>Usage lines for the dates</caption></table></div>
+      <div class="toolbar"><button type="button" id="functions-more" hidden>Show the next lines</button></div>
+      <ul id="functions-notes" class="notes"></ul>
+    </section>
+    <section id="providers" class="panel pricing-section" data-admin data-page="integrations" data-off="true" hidden>
+      <h2>Model and vector database provider reports</h2>
+      <p class="note">OpenAI and Anthropic each keep an organization-level report of the tokens they processed and,
+        for Anthropic, the dollars they charged per model. This reads that report with an organization admin key and
+        lines it up against what SEMOSS recorded for the same days and models. The report counts every caller of the
+        organization's keys, not only SEMOSS, and the most recent day can be incomplete. OpenAI reports dollars per
+        line item rather than per model, so its dollars are shown in total and only its tokens are compared per model.
+        These are the provider's own figures, closer to billing than a list-price estimate but not the invoice, and
+        they are kept apart from the other bases. Zilliz Cloud, the managed vector database, reports dollars per cost
+        type and cluster for the whole organization and no models, so it is listed by cost type and is not compared
+        with SEMOSS.</p>
+      <p id="providers-status" class="note"></p>
+      <div class="toolbar">
+        <label>Provider <select id="provider-pick"></select></label>
+        <button type="button" id="provider-sync">Sync the report for the selected dates</button>
+        <label id="provider-tolerance-field">Flag gaps above <input id="provider-tolerance" type="number" min="0" max="100" step="1" value="5"> %</label>
+        <button type="button" id="provider-reconcile">Compare with SEMOSS</button>
+      </div>
+      <div class="report-table"><table id="provider-totals"><caption>The provider's report by model</caption></table></div>
+      <div class="report-table"><table id="provider-lines"><caption>Report lines for the dates</caption></table></div>
+      <div class="toolbar"><button type="button" id="providers-more" hidden>Show the next lines</button></div>
+      <ul id="provider-notes" class="notes"></ul>
+      <p id="provider-summary" class="note"></p>
+      <div class="report-table"><table id="provider-models"><caption>SEMOSS against the provider, per model</caption></table></div>
+      <div class="report-table"><table id="provider-days"><caption>The same, per day</caption></table></div>
+      <ul id="provider-compare-notes" class="notes"></ul>
+    </section>
+    <section id="allocation" class="panel pricing-section" data-page="explorer">
+      <h2>Allocate shared infrastructure</h2>
+      <p class="note">A pool redistributes an existing infrastructure expense; it is not an extra charge.
+        Do not add these allocations to another estimate of the same cost. Allocation runs preserve their
+        settings version and input digest. Missing weights remain unallocated.</p>
+      <form id="pool-form" data-admin>
+        <div class="form-grid">
+          <label>Pool ID<input id="pool-id" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,99}" required></label>
+          <label>Name<input id="pool-name" required maxlength="512"></label>
+          <label>Monthly cost (USD)<input id="pool-amount" type="number" min="0" step="0.000001" required></label>
+          <label>Method<select id="pool-method"><option value="requests">Logged operation count</option>
+            <option value="query_ms">Elapsed database query time</option><option value="equal">Equal active subjects</option>
+            <option value="fixed">Explicit weights (advanced)</option></select></label>
+          <label>Allocate to<select id="pool-group"><option value="user">User + login type</option>
+            <option value="application">Application</option><option value="resource">Resource</option></select></label>
+          <label>Resource ID to include (optional)<input id="pool-resource" list="resource-ids"></label>
+        </div>
+        <label id="weights-field" hidden>Fixed weights (JSON, decimal strings)
+          <textarea id="pool-weights" rows="3" placeholder='[{"scope":{"kind":"user","id":"user-id","login_type":"NATIVE"},"weight":"1"}]'></textarea></label>
+        <button type="submit">Save cost pool</button>
+      </form>
+      <div class="report-table"><table id="pools-table"><caption>Declared shared cost pools</caption></table></div>
+      <button id="allocate" type="button">Calculate allocations for report window</button>
+      <p id="allocation-summary" class="note"></p>
+      <div class="report-table"><table id="shares"><caption>Authorized allocation shares</caption></table></div>
+    </section>
+    <section id="budgets" class="panel pricing-section" data-page="budgets">
+      <h2>Budget settings &amp; in-app alerts</h2>
+      <p class="note">Notification-only: no resource shutdowns or spending caps. Alerts appear here, and can also
+        be sent to a webhook or email if the deployment sets a destination. A budget selects one cost basis to
+        avoid double counting. Projections are observed-data run rates, not complete invoices. Evaluate after syncing.</p>
+      <form id="budget-form" data-admin>
+        <div class="form-grid">
+          <label>Budget ID<input id="budget-id" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,99}" required></label>
+          <label>Name<input id="budget-name" required maxlength="512"></label>
+          <label>Scope<select id="budget-scope"><option value="user">User</option>
+            <option value="application">Application</option><option value="resource">Resource</option>
+            <option value="deployment">Whole deployment</option></select></label>
+          <label>Subject ID<input id="budget-subject" required></label>
+          <label>Login type (user scope)<input id="budget-login" value="NATIVE"></label>
+          <label>Limit (USD)<input id="budget-amount" type="number" min="0.000001" step="0.000001" required></label>
+          <label>Cost basis<select id="budget-basis"><option value="usage_estimate">Usage estimates</option>
+            <option value="semoss_recorded_model_cost">SEMOSS-recorded model costs</option>
+            <option value="allocated_infrastructure">Allocated infrastructure</option></select></label>
+          <label>Warn at percent<input id="budget-threshold" type="number" min="1" max="100" value="80" required></label>
+          <label>Budget start<input id="budget-start" type="date" required></label>
+          <label>Budget end (exclusive, max 31 days)<input id="budget-end" type="date" required></label>
+        </div><button type="submit">Save budget</button>
+      </form>
+      <div class="report-table"><table id="budgets-table"><caption>Configured budgets</caption></table></div>
+      <div class="toolbar"><button id="evaluate" type="button" data-admin>Evaluate budgets</button>
+        <button id="refresh-alerts" type="button">Refresh my authorized alerts</button></div>
+      <div id="alerts"></div>
+      <div id="alert-delivery" data-admin>
+        <h3>Alert delivery</h3>
+        <p id="delivery-summary" class="note">Checking delivery settings...</p>
+        <div id="delivery-channels"></div>
+        <button id="delivery-test" type="button" hidden>Send a test message</button>
+      </div>
+    </section>
+    <section id="series-forecast" class="panel pricing-section" data-admin data-page="explorer">
+      <h2>Forecast from past usage</h2>
+      <p class="note">Each cost series is forecast on its own from its recent days, with a range and a backtest.
+        The method is chosen by how well it would have predicted the series' own past. The range is the spread of
+        those past errors, not a guarantee. Recorded SEMOSS cost, rate-based estimates and AWS estimates are
+        different kinds of number, so they are never added into one total. A day that was never synced is a gap,
+        not zero.</p>
+      <form id="series-forecast-form" class="toolbar">
+        <label>Days ahead<input id="series-forecast-days" type="number" min="1" max="90" value="30" required></label>
+        <button type="submit">Forecast each series</button>
+      </form>
+      <div class="report-table"><table id="series-forecast-table"><caption>Forecast by series</caption></table></div>
+      <p class="note">Each range runs from the 10th to the 90th percentile of how far that series' own past totals
+        were off in backtests of the method chosen for it, applied to the forecast total. It is a range those tests
+        saw, not a guarantee. Hover a range to read its exact basis for that series. When the tests were off the same
+        way in nearly every case, the note says so and the range stops at the forecast on that side, so the forecast
+        is never shown outside its own range.</p>
+      <ul id="series-forecast-notes" class="notes"></ul>
+    </section>
+    <section id="forecast" class="panel pricing-section" data-admin data-page="explorer">
+      <h2>Workload-based what-if forecasts</h2>
+      <p class="note">Enter assumptions explicitly. Fixed costs stay separate from variable usage.
+        The historical backtest measures a rolling daily-cost baseline, not the what-if scenario's accuracy.</p>
+      <form id="forecast-form">
+        <div class="form-grid">
+          <label>Forecast start<input id="forecast-start" type="date" required></label>
+          <label>Days<input id="forecast-days" type="number" min="1" max="90" value="30" required></label>
+          <label>Current active users<input id="forecast-users" type="number" min="1" max="1000000" value="1" required></label>
+          <label>Future active users<input id="forecast-future-users" type="number" min="0" max="1000000" value="1" required></label>
+          <label>Requests per user per day<input id="forecast-requests" type="number" min="0" max="1000000" step="0.01" value="1" required></label>
+          <label>Usage growth (%)<input id="forecast-growth" type="number" min="-100" max="500" value="0" step="0.01" required></label>
+          <label>Resource rate<select id="forecast-rate" required></select></label>
+          <label>Input tokens per request<input id="forecast-input" type="number" min="0" value="1000" required></label>
+          <label>Output tokens per request<input id="forecast-output" type="number" min="0" value="200" required></label>
+          <label>Elapsed query seconds per request<input id="forecast-seconds" type="number" min="0" step="0.001" value="1" required></label>
+          <label>Token-size growth (%)<input id="forecast-token-growth" type="number" min="-100" max="500" step="0.01" value="0" required></label>
+          <label>Non-overlapping fixed pools (optional)<select id="forecast-pools" multiple size="3"></select></label>
+        </div><button type="submit">Run what-if forecast</button>
+      </form><div id="forecast-result"></div>
+    </section>
+    <details class="panel pricing-section" data-admin data-page="secure"><summary>Advanced: versioned control settings</summary>
+      <p class="note">Edit multiple workload rates, pool filters and budgets together. Decimal amounts must be
+        JSON strings. The expected version prevents overwriting another administrator's changes.</p>
+      <textarea id="settings-json" rows="16" aria-label="Complete control settings JSON"></textarea>
+      <div class="toolbar"><button id="reload-controls" type="button">Reload current controls</button>
+        <button id="save-settings" type="button">Save complete settings as a new version</button></div>
+    </details>
+  </div>
+  <datalist id="resource-ids"></datalist>
+</main></body></html>

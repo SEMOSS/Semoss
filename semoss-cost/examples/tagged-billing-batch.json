@@ -1,0 +1,71 @@
+{
+  "records": [
+    {
+      "record_id": "tag-app",
+      "billing_date": "2026-12-01",
+      "service": "Synthetic compute",
+      "resource_id": "vm-semoss",
+      "amount": "10.00",
+      "currency": "USD",
+      "tags": {"application": "semoss", "environment": "production", "component": "application"}
+    },
+    {
+      "record_id": "tag-inference",
+      "billing_date": "2026-12-01",
+      "service": "Synthetic Bedrock",
+      "amount": "2.50",
+      "currency": "USD",
+      "tags": {"application": "semoss", "environment": "production", "component": "inference"}
+    },
+    {
+      "record_id": "tag-credit",
+      "billing_date": "2026-12-01",
+      "service": "Synthetic compute credit",
+      "resource_id": "vm-semoss",
+      "amount": "-0.50",
+      "currency": "USD",
+      "tags": {"application": "semoss", "environment": "production", "component": "application"}
+    },
+    {
+      "record_id": "tag-shared",
+      "billing_date": "2026-12-01",
+      "service": "Synthetic shared networking",
+      "amount": "1.25",
+      "currency": "USD",
+      "tags": {"application": "semoss", "environment": "production"}
+    },
+    {
+      "record_id": "tag-overlap",
+      "billing_date": "2026-12-01",
+      "service": "Synthetic conflicting component classification",
+      "resource_id": "vm-semoss",
+      "amount": "3.00",
+      "currency": "USD",
+      "tags": {"application": "semoss", "environment": "production", "component": "inference"}
+    },
+    {
+      "record_id": "tag-other-app",
+      "billing_date": "2026-12-01",
+      "service": "Synthetic unrelated workload",
+      "resource_id": "vm-semoss",
+      "amount": "900.00",
+      "currency": "USD",
+      "tags": {"application": "other", "environment": "production", "component": "application"}
+    },
+    {
+      "record_id": "tag-other-environment",
+      "billing_date": "2026-12-01",
+      "service": "Synthetic development workload",
+      "amount": "800.00",
+      "currency": "USD",
+      "tags": {"application": "semoss", "environment": "development", "component": "application"}
+    },
+    {
+      "record_id": "tag-untagged",
+      "billing_date": "2026-12-01",
+      "service": "Synthetic untagged workload",
+      "amount": "700.00",
+      "currency": "EUR"
+    }
+  ]
+}
