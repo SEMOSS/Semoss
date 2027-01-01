@@ -275,6 +275,24 @@ public class InsightAdministratorUnitTests {
     }
 
     @Test
+    void updateInsightDescriptionReturnsBothPooledConnections() throws SQLException {
+        when(nativeEngine.isConnectionPooling()).thenReturn(true);
+        when(nativeEngine.getPreparedStatement("UPDATE INSIGHTMETA SET METAVALUE=? WHERE METAKEY=? AND INSIGHTID=?"))
+                .thenReturn(ps);
+        when(ps.getUpdateCount()).thenReturn(0);
+        PreparedStatement insert = mock(PreparedStatement.class);
+        Connection insertConn = mock(Connection.class);
+        when(insert.getConnection()).thenReturn(insertConn);
+        when(nativeEngine.getPreparedStatement("INSERT INTO INSIGHTMETA(INSIGHTID, METAKEY, METAVALUE, METAORDER) VALUES(?,?,?,?)"))
+                .thenReturn(insert);
+
+        administrator.updateInsightDescription("testId", "testDescription");
+
+        verify(conn, times(1)).close();
+        verify(insertConn, times(1)).close();
+    }
+
+    @Test
     void updateInsight() throws SQLException {
         String insightId = "testId";
         String insightName = "InsightName";
@@ -415,6 +433,21 @@ public class InsightAdministratorUnitTests {
         verify(conn2, times(1)).commit();
         verify(ps2, times(1)).close();
 
+    }
+
+    @Test
+    void testDropInsightReturnsBothPooledConnections() throws SQLException {
+        when(nativeEngine.isConnectionPooling()).thenReturn(true);
+        when(nativeEngine.getPreparedStatement("DELETE FROM QUESTION_ID WHERE ID=?")).thenReturn(ps);
+        PreparedStatement metadata = mock(PreparedStatement.class);
+        Connection metadataConn = mock(Connection.class);
+        when(metadata.getConnection()).thenReturn(metadataConn);
+        when(nativeEngine.getPreparedStatement("DELETE FROM INSIGHTMETA WHERE INSIGHTID=?")).thenReturn(metadata);
+
+        administrator.dropInsight("testId");
+
+        verify(conn, times(1)).close();
+        verify(metadataConn, times(1)).close();
     }
 
     @Test

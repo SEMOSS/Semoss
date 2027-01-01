@@ -30,6 +30,7 @@ package prerna.engine.impl.storage;
 import java.io.IOException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -51,17 +52,15 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.engine.api.StorageTypeEnum;
 import prerna.engine.impl.CaseInsensitiveProperties;
+import prerna.util.Utility;
 
 /**
- * A local filesystem storage engine that performs all I/O via
- * {@link java.nio.file} APIs.
+ * Keeps files in a folder of the server, {@code PATH_PREFIX}, and reads and
+ * writes them with {@link java.nio.file}. Only an administrator can create one,
+ * since its folder is a path on the server.
  *
- * Copying a local file to local storage is a file copy, so that is what this
- * does. Registration is gated to administrators, since the path prefix points
- * anywhere on the server the process can reach.
- *
- * All storage paths are resolved against {@code PATH_PREFIX} and are sandboxed
- * to prevent traversal outside that root.
+ * All storage paths are resolved against {@code PATH_PREFIX}, and a path that
+ * leads out of it, also through a symbolic link, is refused.
  */
 public class LocalFileSystemStorageEngine extends AbstractStorageEngine {
 
@@ -70,8 +69,8 @@ public class LocalFileSystemStorageEngine extends AbstractStorageEngine {
 	public static final String PATH_PREFIX = "PATH_PREFIX";
 
 	/**
-	 * What the previous implementation of this storage type read. Anything set
-	 * under PATH_PREFIX wins, this is only a fallback.
+	 * Another name for the same setting, read only when {@link #PATH_PREFIX} is not
+	 * set.
 	 */
 	public static final String LEGACY_LOCAL_PATH_PREFIX = "LOCAL_PATH_PREFIX";
 
@@ -110,7 +109,13 @@ public class LocalFileSystemStorageEngine extends AbstractStorageEngine {
 
 	/**
 	 * Resolve a caller-supplied storage path against the configured prefix and
-	 * verify it does not escape the sandbox.
+	 * verify it does not escape the sandbox. A leading slash, a blank path and null
+	 * all mean the storage folder itself.
+	 *
+	 * @param storagePath the path the caller gave, or null
+	 * @return the full path below the storage folder, which may not exist
+	 * @throws IllegalArgumentException if the path leads out of the storage folder,
+	 *                                  also through a symbolic link
 	 */
 	protected Path resolveStoragePath(String storagePath) {
 		String relative = storagePath == null ? "" : storagePath.replace("\\", "/").trim();
@@ -118,10 +123,15 @@ public class LocalFileSystemStorageEngine extends AbstractStorageEngine {
 			relative = relative.substring(1);
 		}
 		Path resolved = this.pathPrefixRoot.resolve(relative).normalize();
-		if (!resolved.startsWith(this.pathPrefixRoot)) {
-			throw new IllegalArgumentException(
-					"Storage path resolves outside of configured " + PATH_PREFIX + ": " + storagePath);
+		if (!resolved.equals(this.pathPrefixRoot)) {
+			try {
+				Utility.resolveWithin(this.pathPrefixRoot, relative);
+			} catch (IllegalArgumentException e) {
+				throw new IllegalArgumentException(
+						"Storage path resolves outside of configured " + PATH_PREFIX + ": " + storagePath, e);
+			}
 		}
+		// below the folder as it is configured, which the listed paths are relative to
 		return resolved;
 	}
 
@@ -170,6 +180,16 @@ public class LocalFileSystemStorageEngine extends AbstractStorageEngine {
 		return result;
 	}
 
+	/**
+	 * Describes one file or folder the way {@link #listDetails(String)} returns it:
+	 * name, size (0 for a folder), mime type, modified time, whether it is a folder
+	 * and its path below the storage folder.
+	 *
+	 * @param entry the file or folder
+	 * @return its details. The mime type is null for a folder, and for a file whose
+	 *         type is not known
+	 * @throws IOException if the entry cannot be read
+	 */
 	private Map<String, Object> toDetailMap(Path entry) throws IOException {
 		Map<String, Object> details = new HashMap<>();
 		BasicFileAttributes attrs = Files.readAttributes(entry, BasicFileAttributes.class);
@@ -197,18 +217,16 @@ public class LocalFileSystemStorageEngine extends AbstractStorageEngine {
 	@Override
 	public StorageSyncStatus syncLocalToStorage(String localPath, String storagePath, Map<String, Object> metadata)
 			throws Exception {
-		List<Path> sources = parseLocalPaths(localPath);
+		Path source = getLocalPath(localPath);
 		Path destinationRoot = resolveStoragePath(storagePath);
 		Files.createDirectories(destinationRoot);
 
-		for (Path source : sources) {
-			if (!Files.exists(source)) {
-				throw new IOException("Local path does not exist: " + source);
-			}
-			Path destination = Files.isDirectory(source) ? destinationRoot
-					: destinationRoot.resolve(source.getFileName().toString());
-			mirror(source, destination);
+		if (!Files.exists(source)) {
+			throw new IOException("Local path does not exist: " + source);
 		}
+		Path destination = Files.isDirectory(source) ? destinationRoot
+				: destinationRoot.resolve(source.getFileName().toString());
+		mirror(source, destination);
 
 		// mirror copies recursively without reporting names, and a failure throws, so
 		// reaching this point is success
@@ -229,9 +247,32 @@ public class LocalFileSystemStorageEngine extends AbstractStorageEngine {
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * The first file that cannot be copied stops the sync with its own exception,
+	 * so a sync that returns has copied every file.
+	 */
+	@Override
+	public void syncStorageToLocalRequireAllFiles(String storagePath, String localPath) throws Exception {
+		if (!Files.exists(resolveStoragePath(storagePath))) {
+			Files.createDirectories(Paths.get(localPath));
+			classLogger.debug("No files found to sync for: {}", storagePath);
+			return;
+		}
+		syncStorageToLocal(storagePath, localPath);
+	}
+
+	/**
 	 * Make destination an exact mirror of source. Files are copied when missing or
 	 * when size / lastModifiedTime differ; files present in destination but absent
-	 * from source are removed.
+	 * from source are removed. A file takes the place of a folder of the same name
+	 * and a folder that of a file. A symbolic link that leads out of the source is
+	 * left out. When source is one file, only that file is copied and nothing is
+	 * removed.
+	 *
+	 * @param source      the file or folder to copy
+	 * @param destination the folder to fill, or where a single file goes
+	 * @throws Exception if a file cannot be read, copied or removed
 	 */
 	private void mirror(Path source, Path destination) throws Exception {
 		if (Files.isRegularFile(source)) {
@@ -267,16 +308,29 @@ public class LocalFileSystemStorageEngine extends AbstractStorageEngine {
 				if (!relative.isEmpty()) {
 					sourceRelatives.add(relative);
 				}
-				Files.createDirectories(destination.resolve(relative));
+				Path target = destination.resolve(relative);
+				if (!Files.isDirectory(target)) {
+					// a file can have the name of this folder
+					Files.deleteIfExists(target);
+				}
+				Files.createDirectories(target);
 				return FileVisitResult.CONTINUE;
 			}
 
 			@Override
 			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+				if (Utility.isLinkOutOfFolder(source, file)) {
+					return FileVisitResult.CONTINUE;
+				}
 				String relative = source.relativize(file).toString();
 				sourceRelatives.add(relative);
 				copies.add(() -> {
-					copyIfChanged(file, destination.resolve(relative), attrs);
+					Path target = destination.resolve(relative);
+					if (Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
+						// a folder can have the name of this file
+						deleteDirectory(target, false);
+					}
+					copyIfChanged(file, target, attrs);
 					return null;
 				});
 				return FileVisitResult.CONTINUE;
@@ -309,6 +363,10 @@ public class LocalFileSystemStorageEngine extends AbstractStorageEngine {
 		}
 	}
 
+	/**
+	 * Copies one file unless the destination already matches it, reading the source
+	 * attributes first.
+	 */
 	private void copyIfChanged(Path source, Path destination) throws IOException {
 		copyIfChanged(source, destination, Files.readAttributes(source, BasicFileAttributes.class));
 	}
@@ -345,28 +403,28 @@ public class LocalFileSystemStorageEngine extends AbstractStorageEngine {
 	@Override
 	public String copyToStorage(String localFilePath, String storageFolderPath, Map<String, Object> metadata)
 			throws Exception {
-		List<Path> sources = parseLocalPaths(localFilePath);
+		Path source = getLocalPath(localFilePath);
 		Path destinationFolder = resolveStoragePath(storageFolderPath);
 		Files.createDirectories(destinationFolder);
 
-		for (Path source : sources) {
-			if (!Files.exists(source)) {
-				throw new IOException("Local path does not exist: " + source);
-			}
-			Path destination = destinationFolder.resolve(source.getFileName().toString());
-			if (Files.isDirectory(source)) {
-				copyDirectory(source, destination);
-			} else {
-				Files.copy(source, destination, StandardCopyOption.REPLACE_EXISTING,
-						StandardCopyOption.COPY_ATTRIBUTES);
-			}
+		if (!Files.exists(source)) {
+			throw new IOException("Local path does not exist: " + source);
+		}
+		Path destination = destinationFolder.resolve(source.getFileName().toString());
+		if (Files.isDirectory(source)) {
+			copyDirectory(source, destination);
+		} else {
+			Files.copy(source, destination, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
 		}
 		return null;
 	}
 
 	@Override
 	public void copyToLocal(String storageFilePath, String localFolderPath, String versionId) throws Exception {
-		// version id is not supported and ignored
+		if (versionId != null && !versionId.trim().isEmpty()) {
+			throw new UnsupportedOperationException("Object versioning is not supported by the local file system");
+		}
+
 		Path source = resolveStoragePath(storageFilePath);
 		if (!Files.exists(source)) {
 			throw new IOException("Storage path does not exist: " + storageFilePath);
@@ -381,6 +439,31 @@ public class LocalFileSystemStorageEngine extends AbstractStorageEngine {
 		}
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * The first file that cannot be copied stops the copy with its own exception,
+	 * so a copy that returns has copied every file.
+	 */
+	@Override
+	public void copyToLocalRequireAllFiles(String storageFilePath, String localFolderPath) throws Exception {
+		if (!Files.exists(resolveStoragePath(storageFilePath))) {
+			Files.createDirectories(Paths.get(localFolderPath));
+			classLogger.debug("No files found to copy for: {}", storageFilePath);
+			return;
+		}
+		copyToLocal(storageFilePath, localFolderPath);
+	}
+
+	/**
+	 * Copies a folder with everything in it. The folders are made first, and then
+	 * the files are copied side by side. A symbolic link that leads out of the
+	 * folder is left out.
+	 *
+	 * @param source      the folder to copy
+	 * @param destination the folder to copy it to, which is made when it is missing
+	 * @throws Exception when a folder cannot be made or a file cannot be copied
+	 */
 	private void copyDirectory(Path source, Path destination) throws Exception {
 		Files.createDirectories(destination);
 		// walkFileTree hands the visitor the attributes it already read, so nothing
@@ -396,6 +479,9 @@ public class LocalFileSystemStorageEngine extends AbstractStorageEngine {
 
 			@Override
 			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+				if (Utility.isLinkOutOfFolder(source, file)) {
+					return FileVisitResult.CONTINUE;
+				}
 				Path target = destination.resolve(source.relativize(file).toString());
 				copies.add(() -> {
 					Files.copy(file, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
@@ -438,6 +524,14 @@ public class LocalFileSystemStorageEngine extends AbstractStorageEngine {
 		deleteDirectory(target, false);
 	}
 
+	/**
+	 * Deletes a folder with everything in it. A symbolic link in it is removed
+	 * without following it.
+	 *
+	 * @param root     the folder
+	 * @param keepRoot true to empty the folder and keep the folder itself
+	 * @throws IOException if something cannot be deleted
+	 */
 	private void deleteDirectory(Path root, boolean keepRoot) throws IOException {
 		Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
 			@Override

@@ -28,13 +28,11 @@
 package prerna.rdf.engine.wrappers;
 
 import java.io.IOException;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
-import java.util.Date;
-import java.util.List;
-import java.util.Set;
+import java.time.ZonedDateTime;
 
+import javax.xml.datatype.DatatypeConstants;
 import javax.xml.datatype.XMLGregorianCalendar;
 
 import org.apache.logging.log4j.LogManager;
@@ -42,284 +40,148 @@ import org.apache.logging.log4j.Logger;
 import org.eclipse.rdf4j.model.IRI;
 import org.eclipse.rdf4j.model.Literal;
 import org.eclipse.rdf4j.model.Value;
+import org.eclipse.rdf4j.model.datatypes.XMLDatatypeUtil;
+import org.eclipse.rdf4j.model.vocabulary.XSD;
 import org.eclipse.rdf4j.query.BindingSet;
-import org.eclipse.rdf4j.query.QueryEvaluationException;
 import org.eclipse.rdf4j.query.TupleQueryResult;
-import org.eclipse.rdf4j.query.algebra.evaluation.util.QueryEvaluationUtil;
-import org.eclipse.rdf4j.query.parser.ParsedQuery;
-import org.eclipse.rdf4j.query.parser.sparql.SPARQLParser;
 
-import prerna.algorithm.api.SemossDataType;
-import prerna.auth.User;
 import prerna.date.SemossDate;
 import prerna.engine.api.IHeadersDataRow;
-import prerna.engine.api.IRawSelectWrapper;
 import prerna.om.HeadersDataRow;
-import prerna.om.ThreadStore;
-import prerna.usertracking.UserQueryTrackingThread;
 import prerna.util.Utility;
 
-public class RawRDF4JSelectWrapper extends AbstractWrapper implements IRawSelectWrapper {
+/**
+ * Reads the rows of a SPARQL select query that an RDF4J engine runs.
+ */
+public class RawRDF4JSelectWrapper extends AbstractRawSparqlSelectWrapper {
 
-	private static final Logger classLogger = LogManager.getLogger(RawRDF4JSelectWrapper.class.getName());
+	private static final Logger classLogger = LogManager.getLogger(RawRDF4JSelectWrapper.class);
 
-	private final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'hh:mm:ss.SSS'Z'");
-
+	/** The rows that are left to read. */
 	private TupleQueryResult tqr = null;
 
+	/**
+	 * Runs the select query and reads the names of its variables.
+	 */
 	@Override
 	public void execute() throws Exception {
-		tqr = (TupleQueryResult) engine.execQuery(query);
-		// set the variables for future use
-		setVariables();
+		this.tqr = runQuery(TupleQueryResult.class);
+		setVariables(this.tqr.getBindingNames());
 	}
 
+	/**
+	 * Checks whether there is another row, and closes the result after the last
+	 * one.
+	 */
 	@Override
 	public boolean hasNext() {
-		boolean retBool = false;
-		try {
-			retBool = tqr.hasNext();
-			if (!retBool) {
-				tqr.close();
-			}
-		} catch (QueryEvaluationException e) {
-			classLogger.error("Error checking for next result in the query result set", e);
+		if (this.tqr.hasNext()) {
+			return true;
 		}
-		return retBool;
-	}
-
-	@Override
-	public IHeadersDataRow next() {
-		try {
-			// need to store both the clean and raw values
-			Object[] cleanRow = new Object[numColumns];
-			Object[] rawRow = new Object[numColumns];
-
-			BindingSet bindSet = tqr.next();
-			for (int colIndex = 0; colIndex < numColumns; colIndex++) {
-				Value val = bindSet.getValue(rawHeaders[colIndex]);
-				// raw value is the straight return from the binding set
-				rawRow[colIndex] = val;
-				// get the real value in the clean row
-				cleanRow[colIndex] = getRealValue(val);
-			}
-
-			return new HeadersDataRow(headers, cleanRow, rawRow);
-		} catch (QueryEvaluationException e) {
-			classLogger.error("Error retrieving next row from the query result set", e);
-		}
-
-		return null;
-	}
-
-	private void setVariables() {
-		try {
-			// this makes the assumption that the query is constructed
-			// using the logic within the SPARQL Query Builder
-
-			// get the vars from the tuple result
-			List<String> names = tqr.getBindingNames();
-			numColumns = names.size();
-
-			// what should be in physical names?
-			// we technically need the concept and prop name
-			// this is already what we have via the names binding
-			// when it is created through query builder
-			rawHeaders = names.toArray(new String[names.size()]);
-
-			headers = new String[numColumns];
-			for (int colIndex = 0; colIndex < numColumns; colIndex++) {
-				// for the display, if we encounter a "__", we want to
-				// split and get the second part of the string
-				// that is the display for the column
-				String columnLabel = names.get(colIndex);
-				if (columnLabel.contains("__")) {
-					String[] splitColAndTable = columnLabel.split("__");
-					columnLabel = splitColAndTable[1];
-				}
-				headers[colIndex] = columnLabel;
-			}
-		} catch (QueryEvaluationException e) {
-			classLogger.error("Error reading binding names to build result headers", e);
-		}
-
-	}
-
-	@Override
-	public String[] getHeaders() {
-		return headers;
-	}
-
-	private Object getRealValue(Object val) {
-		if (val == null) {
-			return null;
-		}
-		try {
-			if (val instanceof Literal) {
-				// use datatype if present to determine the type
-				Literal lVal = (Literal) val;
-				IRI lValDataType = lVal.getDatatype();
-				if (lValDataType == null) {
-					return lVal.getLabel();
-				}
-
-				// if string, return string
-				if (QueryEvaluationUtil.isStringLiteral(lVal)) {
-					return lVal.getLabel();
-				}
-				// if int
-				else if (lValDataType.getLocalName().equalsIgnoreCase("integer")) {
-					return Integer.valueOf(lVal.intValue());
-				}
-				// if double
-				else if (lValDataType.getLocalName().equalsIgnoreCase("double")) {
-					return Double.valueOf(lVal.doubleValue());
-				}
-				// if boolean
-				else if (lValDataType.getLocalName().equalsIgnoreCase("boolean")) {
-					return lVal.booleanValue();
-				}
-				// if datetime
-				else if (lValDataType.getLocalName().equalsIgnoreCase("dateTime")) {
-					try {
-						LocalDateTime ldt = LocalDateTime.parse(lVal.calendarValue().toString(), DATE_FORMATTER);
-						Date d = Date.from(ldt.atZone(ZoneId.systemDefault()).toInstant());
-						SemossDate date = new SemossDate(d, "yyyy-MM-dd HH:mm:ss",
-								ZoneId.of(Utility.getApplicationZoneId()));
-						return date;
-					} catch (Exception e) {
-						classLogger.error("Error parsing dateTime value from query result", e);
-					}
-					return null;
-				}
-				// if date
-				else if (lValDataType.getLocalName().equalsIgnoreCase("date")) {
-					XMLGregorianCalendar gCalendar = lVal.calendarValue();
-					SemossDate date = new SemossDate(gCalendar.toGregorianCalendar().getTime(), "yyyy-MM-dd");
-					return date;
-				}
-				// if float
-				else if (lValDataType.getLocalName().equalsIgnoreCase("float")) {
-					return Double.valueOf(lVal.floatValue());
-				} else {
-					classLogger.warn("Unknown data type returned from query = {}", lValDataType);
-				}
-			}
-			// why would i get a jena here?? we are sesame wrapper..
-			else if (val instanceof org.apache.jena.rdf.model.Literal) {
-				classLogger.debug("Class is {}", val.getClass());
-				return Double.valueOf(((org.apache.jena.rdf.model.Literal) val).getDouble());
-			}
-
-			String value = val + "";
-			return Utility.getInstanceName(value);
-		} catch (RuntimeException ex) {
-			classLogger.debug(ex);
-		}
-
-		return val;
-	}
-
-	@Override
-	public SemossDataType[] getTypes() {
-		if (this.types == null) {
-			try {
-				SPARQLParser parser = new SPARQLParser();
-				ParsedQuery parsedQuery = parser.parseQuery(query, null);
-
-				CustomRdf4JSparqlAggregationParser aggregationVisitor = new CustomRdf4JSparqlAggregationParser();
-				parsedQuery.getTupleExpr().visit(aggregationVisitor);
-				Set<String> aggregationValues = aggregationVisitor.getValue();
-
-				this.types = new SemossDataType[this.numColumns];
-				for (int i = 0; i < this.numColumns; i++) {
-					if (aggregationValues.contains(this.rawHeaders[i])) {
-						this.types[i] = SemossDataType.DOUBLE;
-					} else {
-						this.types[i] = SemossDataType.STRING;
-					}
-				}
-			} catch (Exception e) {
-				classLogger.error(
-						"Error parsing query to determine column data types; defaulting all columns to STRING", e);
-				this.types = new SemossDataType[this.numColumns];
-				for (int i = 0; i < this.numColumns; i++) {
-					this.types[i] = SemossDataType.STRING;
-				}
-			}
-		}
-		return this.types;
-	}
-
-	@Override
-	public void close() throws IOException {
-		if (this.tqr != null) {
-			try {
-				tqr.close();
-			} catch (QueryEvaluationException e) {
-				classLogger.error("Error closing the query result set", e);
-				throw new IOException(e);
-			}
-		}
-	}
-
-	@Override
-	public long getNumRows() throws Exception {
-		if (this.numRows == 0) {
-			User user = ThreadStore.getUser();
-			UserQueryTrackingThread queryT = new UserQueryTrackingThread(user, this.engine.getEngineId());
-
-			String query = "select (count(*) as ?count) where { " + this.query + "}";
-			TupleQueryResult tqr = null;
-			try {
-				queryT.setQuery(query);
-				queryT.setStartTimeNow();
-
-				tqr = (TupleQueryResult) engine.execQuery(query);
-				queryT.setEndTimeNow();
-				if (tqr.hasNext()) {
-					BindingSet bindSet = tqr.next();
-					Object val = bindSet.getValue("count");
-					Object cleanValue = getRealValue(val);
-					if (cleanValue instanceof Number) {
-						this.numRows = ((Number) cleanValue).longValue();
-					}
-				}
-			} catch (QueryEvaluationException e) {
-				queryT.setFailed();
-				classLogger.error("Error executing count query to determine number of rows", e);
-			} finally {
-				try {
-					tqr.close();
-				} catch (QueryEvaluationException e) {
-					classLogger.error("Error closing the count query result set", e);
-				}
-
-				Thread.ofVirtual().start(queryT);
-			}
-		}
-
-		return this.numRows;
-	}
-
-	@Override
-	public long getNumRecords() throws Exception {
-		return getNumRows() * getHeaders().length;
-	}
-
-	@Override
-	public void reset() throws Exception {
-		close();
-		execute();
-	}
-
-	@Override
-	public boolean flushable() {
+		this.tqr.close();
 		return false;
 	}
 
+	/**
+	 * Reads the next row. The raw value is the RDF4J value itself, and the clean
+	 * value is the one that a frame holds. Both are null when the row has no value
+	 * for the variable.
+	 */
 	@Override
-	public String flush() {
-		return null;
+	public IHeadersDataRow next() {
+		BindingSet row = this.tqr.next();
+		Object[] cleanRow = new Object[this.numColumns];
+		Object[] rawRow = new Object[this.numColumns];
+		for (int i = 0; i < this.numColumns; i++) {
+			Value value = row.getValue(this.rawHeaders[i]);
+			rawRow[i] = value;
+			cleanRow[i] = getRealValue(value);
+		}
+		return new HeadersDataRow(this.headers, cleanRow, rawRow);
 	}
+
+	/**
+	 * Converts a value of the result to the value that a frame holds: the number,
+	 * boolean, date or text of a literal, or the last part of a URI.
+	 *
+	 * @param value the value, or null when the row has none
+	 * @return the converted value, or the given one when its text does not fit its
+	 *         type
+	 */
+	private static Object getRealValue(Value value) {
+		if (value == null) {
+			return null;
+		}
+		// a URI is read as its last part, which is the name of the instance
+		if (!(value instanceof Literal literal)) {
+			return Utility.getInstanceName(value.toString());
+		}
+
+		IRI type = literal.getDatatype();
+		try {
+			if (XMLDatatypeUtil.isIntegerDatatype(type)) {
+				long number = literal.longValue();
+				// a number that fits is an Integer, and a larger one stays a Long
+				if (number == (int) number) {
+					return (int) number;
+				}
+				return number;
+			}
+			// the whole numbers are done, so this is a decimal, double or float
+			if (XMLDatatypeUtil.isNumericDatatype(type)) {
+				return literal.doubleValue();
+			}
+			if (XSD.BOOLEAN.equals(type)) {
+				return literal.booleanValue();
+			}
+			if (XSD.DATETIME.equals(type)) {
+				return new SemossDate(getDateTime(literal), "yyyy-MM-dd HH:mm:ss");
+			}
+			if (XSD.DATE.equals(type)) {
+				return new SemossDate(literal.calendarValue().toGregorianCalendar().getTime(), "yyyy-MM-dd");
+			}
+		} catch (RuntimeException e) {
+			classLogger.debug("The value {} does not fit its type", literal, e);
+			// a date and time that cannot be read is a missing value
+			return XSD.DATETIME.equals(type) ? null : literal;
+		}
+		return literal.getLabel();
+	}
+
+	/**
+	 * Reads a date and time in UTC. One without a time zone is already in UTC.
+	 *
+	 * @param literal the literal, whose type is a date and time
+	 * @return the date and time in UTC
+	 */
+	private static ZonedDateTime getDateTime(Literal literal) {
+		// the calendar belongs to the literal, so a copy is changed
+		XMLGregorianCalendar calendar = (XMLGregorianCalendar) literal.calendarValue().clone();
+		if (calendar.getTimezone() == DatatypeConstants.FIELD_UNDEFINED) {
+			calendar.setTimezone(0);
+		}
+		return ZonedDateTime.ofInstant(Instant.parse(calendar.toString()), ZoneId.of("UTC"));
+	}
+
+	/**
+	 * Runs the count query, reads the number from its only row and closes its
+	 * result.
+	 */
+	@Override
+	protected long runCountQuery(String countQuery) throws Exception {
+		try (TupleQueryResult result = runQuery(countQuery, TupleQueryResult.class)) {
+			return ((Literal) result.next().getValue(COUNT_VARIABLE)).longValue();
+		}
+	}
+
+	/**
+	 * Closes the result. A wrapper that never ran has nothing to close.
+	 */
+	@Override
+	public void close() throws IOException {
+		if (this.tqr != null) {
+			this.tqr.close();
+		}
+	}
+
 }

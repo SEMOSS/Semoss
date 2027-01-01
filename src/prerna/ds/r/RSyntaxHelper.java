@@ -27,7 +27,7 @@
  *******************************************************************************/
 package prerna.ds.r;
 
-import java.text.DecimalFormat;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -47,6 +47,11 @@ import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.Join;
 import prerna.util.Utility;
 
+/**
+ * Builds the pieces of R script that frames, filters and uploads run: column
+ * vectors, type changes, merges, reading and writing files, and the translation
+ * of Java date formats to R ones. Nothing here runs R.
+ */
 public class RSyntaxHelper {
 
 	private static final Logger classLogger = LogManager.getLogger(RSyntaxHelper.class);
@@ -57,31 +62,27 @@ public class RSyntaxHelper {
 		javaRDatTimeTranslationMap.put("Y2", "%y"); // yr without century (2 digits)
 		javaRDatTimeTranslationMap.put("y4", "%Y"); // full yr (4 digits)
 		javaRDatTimeTranslationMap.put("Y4", "%Y"); // full yr (4 digits)
-//		javaRDatTimeTranslationMap.put("G", value); 	//Era
 		javaRDatTimeTranslationMap.put("M1", "%m"); // Numerical month
 		javaRDatTimeTranslationMap.put("M2", "%m"); // Numerical month
 		javaRDatTimeTranslationMap.put("M3", "%b"); // Abbreviated month name
 		javaRDatTimeTranslationMap.put("M+", "%B"); // Full month name
 		javaRDatTimeTranslationMap.put("d", "%d"); // Day in month
 		javaRDatTimeTranslationMap.put("D", "%j"); // Day in year
-//		javaRDatTimeTranslationMap.put("w", value); 	//Week in year
-//		javaRDatTimeTranslationMap.put("W", value); 	//Week in month
-//		javaRDatTimeTranslationMap.put("F", value); 	//Day of week in month
 		javaRDatTimeTranslationMap.put("E3", "%a"); // Abbreviate day name in week
 		javaRDatTimeTranslationMap.put("E", "%A"); // Full day name in week
 		javaRDatTimeTranslationMap.put("u", "%u"); // Day number of week (1 = Monday, ..., 7 = Sunday)
 		javaRDatTimeTranslationMap.put("a", "%p"); // AM/PM --- need to be used with %I not %H
 		javaRDatTimeTranslationMap.put("H", "%H"); // Hour in day (0-23)
-//		javaRDatTimeTranslationMap.put("k", value); 	//Hour in day (1-24)
-//		javaRDatTimeTranslationMap.put("K", value); 	//Hour in am/pm (0-11)
 		javaRDatTimeTranslationMap.put("h", "%I"); // Hour in am/pm (1-12)
 		javaRDatTimeTranslationMap.put("m", "%M"); // Minute in hour
 		javaRDatTimeTranslationMap.put("s", "%S"); // Second in minute
-//		javaRDatTimeTranslationMap.put("s", "%OS"); 	//Handles milliseconds as well
 		javaRDatTimeTranslationMap.put("S", "%OS"); // Millisecond
-//		javaRDatTimeTranslationMap.put("z", "%Z"); 		//tz (Pacific Standard Time; PST; GMT-08:00) ???? - TODO needs to be handled via the tz param
 		javaRDatTimeTranslationMap.put("Z", "%z"); // tz (-0800)
 		javaRDatTimeTranslationMap.put("X", "%z"); // tz (-08; -0800; -08:00)
+		// Java letters without an entry: G (era), w (week in year), W (week in month),
+		// F (day of week in month), k (hour 1-24) and K (hour 0-11)
+		// TODO z, a time zone name such as PST,
+		// needs to be handled via the tz parameter
 	}
 
 	private RSyntaxHelper() {
@@ -89,8 +90,56 @@ public class RSyntaxHelper {
 	}
 
 	/**
-	 * Convert a java object[] into a r column vector
-	 * 
+	 * Writes text as an R string, in double quotes and with every character that
+	 * means something in one escaped, so R reads back exactly the text. This is how
+	 * a value that a caller or a file system names, such as a path or a column,
+	 * goes into a script.
+	 *
+	 * @param value the text, or null
+	 * @return the R string, or {@code NULL} for null
+	 * @throws IllegalArgumentException when the text holds a null character, which
+	 *                                  an R string cannot
+	 */
+	public static String quote(String value) {
+		if (value == null) {
+			return "NULL";
+		}
+		StringBuilder quoted = new StringBuilder("\"");
+		for (char c : value.toCharArray()) {
+			switch (c) {
+			case '\\' -> quoted.append("\\\\");
+			case '"' -> quoted.append("\\\"");
+			case '\n' -> quoted.append("\\n");
+			case '\r' -> quoted.append("\\r");
+			case '\t' -> quoted.append("\\t");
+			case '\0' -> throw new IllegalArgumentException("A null character cannot be used in an R script");
+			default -> {
+				if (Character.isISOControl(c)) {
+					quoted.append(String.format("\\u%04x", (int) c));
+				} else {
+					quoted.append(c);
+				}
+			}
+			}
+		}
+		return quoted.append('"').toString();
+	}
+
+	/**
+	 * Writes the path of a file or folder as an R string, with forward slashes, as
+	 * {@link #quote(String)} does for any text.
+	 *
+	 * @param path the path
+	 * @return the R string
+	 */
+	private static String quotePath(String path) {
+		return quote(path.replace("\\", "/"));
+	}
+
+	/**
+	 * Convert a java object[] into a r column vector. Strings and factors are
+	 * written as R strings, as {@link #quote(String)} does.
+	 *
 	 * @param row      The object[] to convert
 	 * @param dataType The data type for each entry in the object[]
 	 * @return String containing the equivalent r column vector
@@ -101,7 +150,7 @@ public class RSyntaxHelper {
 		int size = row.length;
 		for (; i < size; i++) {
 			if (dataType[i] == SemossDataType.STRING || dataType[i] == SemossDataType.FACTOR) {
-				str.append("\"").append(row[i]).append("\"");
+				str.append(quote(String.valueOf(row[i])));
 			} else {
 				str.append(row[i]);
 			}
@@ -115,52 +164,41 @@ public class RSyntaxHelper {
 	}
 
 	/**
-	 * Convert a r vector from a java vector
-	 * 
-	 * @param row                 The object[] to convert
-	 * @param dataType            The data type for each entry in the object[]
+	 * Convert a java list into a r column vector. Strings and factors are written
+	 * as R strings, as {@link #quote(String)} does, and numbers with every digit
+	 * they have.
+	 *
+	 * @param row                 The values to convert
+	 * @param dataType            The data type of every value, or null to write
+	 *                            only the String values as R strings
 	 * @param additionalParameter Useful on timestamp where we need to define the
 	 *                            timezone, tz()
 	 * @return String containing the equivalent r column vector
 	 */
 	public static String createRColVec(List<Object> row, SemossDataType dataType, String additionalParameter) {
-		DecimalFormat decimalFormat = null;
 		StringBuilder str = new StringBuilder("c(");
 		int i = 0;
 		int size = row.size();
 		for (; i < size; i++) {
 			if (SemossDataType.STRING == dataType || SemossDataType.FACTOR == dataType) {
-				str.append("\"").append(row.get(i)).append("\"");
+				str.append(quote(String.valueOf(row.get(i))));
 			} else if (SemossDataType.INT == dataType || SemossDataType.DOUBLE == dataType) {
-				if (decimalFormat == null) {
-					decimalFormat = new DecimalFormat("0.0000000000");
-				}
-				try {
-					decimalFormat = new DecimalFormat("0.0000000000");
-					str.append(decimalFormat.format(row.get(i)));
-				} catch (Exception e1) {
-					classLogger.warn("Invalid object passed for numeric field", e1);
-					str.append(row.get(i) + "");
-				}
+				str.append(formatNumber(row.get(i)));
 			} else if (SemossDataType.DATE == dataType) {
-				str.append("as.Date(\"").append(row.get(i).toString()).append("\", format='%Y-%m-%d')");
+				str.append("as.Date(").append(quote(row.get(i).toString())).append(", format='%Y-%m-%d')");
 			} else if (SemossDataType.TIMESTAMP == dataType) {
 				if (additionalParameter != null && !additionalParameter.isEmpty()) {
-					str.append("as.POSIXct(\"").append(row.get(i).toString())
-							.append("\", format='%Y-%m-%d %H:%M:%OS', ").append(additionalParameter).append(")");
+					str.append("as.POSIXct(").append(quote(row.get(i).toString()))
+							.append(", format='%Y-%m-%d %H:%M:%OS', ").append(additionalParameter).append(")");
 				} else {
-					str.append("as.POSIXct(\"").append(row.get(i).toString())
-							.append("\", format='%Y-%m-%d %H:%M:%OS')");
+					str.append("as.POSIXct(").append(quote(row.get(i).toString()))
+							.append(", format='%Y-%m-%d %H:%M:%OS')");
 				}
 			} else {
 				// just in case this is not defined yet...
 				// see the type of the value and add it in based on that
-				if (dataType == null) {
-					if (row.get(i) instanceof String) {
-						str.append("\"").append(row.get(i)).append("\"");
-					} else {
-						str.append(row.get(i));
-					}
+				if (row.get(i) instanceof String text) {
+					str.append(quote(text));
 				} else {
 					str.append(row.get(i));
 				}
@@ -175,17 +213,18 @@ public class RSyntaxHelper {
 	}
 
 	/**
-	 * Convert a list to a r column vector of strings
-	 * 
-	 * @param values
-	 * @return
+	 * Builds an R vector of strings. Each value is put in quotes, so it stays one
+	 * value whatever is in it.
+	 *
+	 * @param grs the values, which are turned into text
+	 * @return the vector, such as {@code c("a","b")}
 	 */
 	public static String createStringRColVec(GenRowStruct grs) {
 		StringBuilder str = new StringBuilder("c(");
 		int i = 0;
 		int size = grs.size();
 		for (; i < size; i++) {
-			str.append("\"").append(grs.get(i)).append("\"");
+			str.append(quote(String.valueOf(grs.get(i))));
 			// if not the last entry, append a "," to separate entries
 			if ((i + 1) != size) {
 				str.append(",");
@@ -196,17 +235,18 @@ public class RSyntaxHelper {
 	}
 
 	/**
-	 * Convert a list to a r column vector of strings
-	 * 
-	 * @param values
-	 * @return
+	 * Builds an R vector of strings. Each value is put in quotes, so it stays one
+	 * value whatever is in it.
+	 *
+	 * @param values the values
+	 * @return the vector, such as {@code c("a","b")}
 	 */
 	public static String createStringRColVec(List<String> values) {
 		StringBuilder str = new StringBuilder("c(");
 		int i = 0;
 		int size = values.size();
 		for (; i < size; i++) {
-			str.append("\"").append(values.get(i)).append("\"");
+			str.append(quote(String.valueOf(values.get(i))));
 			// if not the last entry, append a "," to separate entries
 			if ((i + 1) != size) {
 				str.append(",");
@@ -217,39 +257,40 @@ public class RSyntaxHelper {
 	}
 
 	/**
-	 * Convert a list to a r column vector of strings
-	 * 
-	 * @param values
-	 * @return
+	 * Builds an R vector of strings. Each value is put in quotes, so it stays one
+	 * value whatever is in it.
+	 *
+	 * @param values the values
+	 * @return the vector, such as {@code c("a", "b")}
 	 */
 	public static String createStringRColVec(Collection<String> values) {
 		StringBuilder str = new StringBuilder("c(");
 		// add the first element
 		Iterator<String> iterator = values.iterator();
 		if (iterator.hasNext()) {
-			str.append("\"").append(iterator.next()).append("\"");
+			str.append(quote(String.valueOf(iterator.next())));
 		}
 		// add a comma and then the first element
 		while (iterator.hasNext()) {
-			str.append(", \"").append(iterator.next()).append("\"");
+			str.append(", ").append(quote(String.valueOf(iterator.next())));
 		}
 		str.append(")");
 		return str.toString();
 	}
 
 	/**
-	 * Convert a java object[] into a r column vector
-	 * 
-	 * @param row      The object[] to convert
-	 * @param dataType The data type for each entry in the object[]
-	 * @return String containing the equivalent r column vector
+	 * Builds an R vector of strings. Each value is put in quotes, so it stays one
+	 * value whatever is in it.
+	 *
+	 * @param row the values, which are turned into text
+	 * @return the vector, such as {@code c("a","b")}
 	 */
 	public static String createStringRColVec(Object[] row) {
 		StringBuilder str = new StringBuilder("c(");
 		int i = 0;
 		int size = row.length;
 		for (; i < size; i++) {
-			str.append("\"").append(row[i]).append("\"");
+			str.append(quote(String.valueOf(row[i])));
 			// if not the last entry, append a "," to separate entries
 			if ((i + 1) != size) {
 				str.append(",");
@@ -260,11 +301,10 @@ public class RSyntaxHelper {
 	}
 
 	/**
-	 * Convert a java object[] into a r column vector
-	 * 
-	 * @param row      The object[] to convert
-	 * @param dataType The data type for each entry in the object[]
-	 * @return String containing the equivalent r column vector
+	 * Builds an R vector of whole numbers, without quotes.
+	 *
+	 * @param row the numbers
+	 * @return the vector, such as {@code c(1,2)}
 	 */
 	public static String createStringRColVec(Integer[] row) {
 		StringBuilder str = new StringBuilder("c(");
@@ -282,11 +322,10 @@ public class RSyntaxHelper {
 	}
 
 	/**
-	 * Convert a java object[] into a r column vector
-	 * 
-	 * @param row      The object[] to convert
-	 * @param dataType The data type for each entry in the object[]
-	 * @return String containing the equivalent r column vector
+	 * Builds an R vector of decimal numbers, without quotes.
+	 *
+	 * @param row the numbers
+	 * @return the vector, such as {@code c(1.5,2.0)}
 	 */
 	public static String createStringRColVec(Double[] row) {
 		StringBuilder str = new StringBuilder("c(");
@@ -305,9 +344,10 @@ public class RSyntaxHelper {
 
 	/**
 	 * Convert a java object[] into a r ordered factor col
-	 * 
+	 *
 	 * @param row           The object[] to convert
-	 * @param orderedLevels The ordering of the factor
+	 * @param orderedLevels The ordering of the factor, with {@code +++} between the
+	 *                      levels
 	 * @return String containing the equivalent r column vector
 	 */
 	public static String createOrderedRFactor(Object[] row, String orderedLevels) {
@@ -326,11 +366,12 @@ public class RSyntaxHelper {
 
 	/**
 	 * Convert a java object[] into a r ordered factor col
-	 * 
+	 *
 	 * @param row                The object[] to convert
-	 * @param orderedLevels      The ordering of the factor
+	 * @param orderedLevels      The ordering of the factor, with {@code +++}
+	 *                           between the levels
 	 * @param orderedLevelLabels Corresponding labels of the ordered levels of the
-	 *                           factor
+	 *                           factor, with {@code +++} between them
 	 * @return String containing the equivalent r column vector
 	 */
 	public static String createOrderedRFactor(Object[] row, String orderedLevels, String orderedLevelLabels) {
@@ -350,6 +391,14 @@ public class RSyntaxHelper {
 		return str.toString();
 	}
 
+	/**
+	 * Builds the script that returns the levels of a factor column as one text, in
+	 * order and with {@code +++} between them.
+	 *
+	 * @param tableName the variable of the table
+	 * @param colName   the factor column
+	 * @return the script
+	 */
 	public static String getOrderedLevelsFromRFactorCol(String tableName, String colName) {
 		StringBuilder str = new StringBuilder();
 		str.append("paste(levels(" + tableName + "$" + colName + "), collapse = '+++');");
@@ -359,6 +408,15 @@ public class RSyntaxHelper {
 	////////////////////////////////////////////////
 	// Data frame changes
 	/////////////////////////////////////////////////
+	/**
+	 * Builds the script that renames every column of a frame to the cleaned form of
+	 * its name, as {@link HeadersException} cleans them.
+	 *
+	 * @param frameName the variable of the frame
+	 * @param colNames  the names of all the columns, in the order they have in the
+	 *                  frame
+	 * @return the script
+	 */
 	public static String cleanFrameHeaders(String frameName, String[] colNames) {
 		HeadersException headerChecker = HeadersException.getInstance();
 		colNames = headerChecker.getCleanHeaders(colNames);
@@ -374,6 +432,15 @@ public class RSyntaxHelper {
 		return script;
 	}
 
+	/**
+	 * Builds the script that renames one column. Nothing changes when the table
+	 * does not have the column.
+	 *
+	 * @param tableName the variable of the table
+	 * @param oldHeader the name the column has
+	 * @param newHeader the name to give it
+	 * @return the script
+	 */
 	public static String alterColumnName(String tableName, String oldHeader, String newHeader) {
 		StringBuilder str = new StringBuilder();
 		str.append("colnames(" + tableName + ")[which(names(" + tableName + ") == \"" + oldHeader + "\")] <- \""
@@ -381,6 +448,14 @@ public class RSyntaxHelper {
 		return str.toString();
 	}
 
+	/**
+	 * Builds the script that renames several columns with {@code setnames}.
+	 *
+	 * @param tableName  the variable of the data table
+	 * @param oldHeaders the names the columns have
+	 * @param newHeaders the names to give them, in the same order
+	 * @return the script
+	 */
 	public static String alterColumnNames(String tableName, String[] oldHeaders, String[] newHeaders) {
 		StringBuilder str = new StringBuilder();
 		str.append("setnames(" + tableName + ",old=" + createStringRColVec(oldHeaders) + ",new="
@@ -389,12 +464,15 @@ public class RSyntaxHelper {
 	}
 
 	/**
-	 * Convert the column into the correct type
-	 * 
-	 * @param tableName
-	 * @param colName
-	 * @param type
-	 * @return
+	 * Builds the script that converts a column to a type. Dates and timestamps are
+	 * read with their default format.
+	 *
+	 * @param tableName the variable of the table
+	 * @param colName   the column
+	 * @param type      the type to convert to
+	 * @return the script
+	 * @throws IllegalArgumentException when there is no conversion to the type,
+	 *                                  such as for a boolean
 	 */
 	public static String alterColumnType(String tableName, String colName, SemossDataType type) {
 		if (type == SemossDataType.INT) {
@@ -413,16 +491,30 @@ public class RSyntaxHelper {
 		throw new IllegalArgumentException("Unable to convert column to specified type");
 	}
 
+	/**
+	 * Builds the script that converts a column to text.
+	 *
+	 * @param tableName the variable of the table
+	 * @param colName   the column
+	 * @return the script
+	 */
 	public static String alterColumnTypeToCharacter(String tableName, String colName) {
 		// will generate a string similar to
 		// "datatable$Revenue_International <-
-		// as.numeric(as.character(datatable$Revenue_International))"
+		// as.character(datatable$Revenue_International)"
 		StringBuilder builder = new StringBuilder();
 		builder.append(tableName).append("$").append(colName).append(" <- ").append("as.character(").append(tableName)
 				.append("$").append(colName).append(")");
 		return builder.toString();
 	}
 
+	/**
+	 * Builds the script that converts several columns of a data table to text.
+	 *
+	 * @param tableName the variable of the data table
+	 * @param colName   the columns
+	 * @return the script
+	 */
 	public static String alterColumnTypeToCharacter(String tableName, List<String> colName) {
 		StringBuilder builder = new StringBuilder();
 		builder.append(tableName + "[,(c('" + StringUtils.join(colName, "','")
@@ -430,6 +522,13 @@ public class RSyntaxHelper {
 		return builder.toString();
 	}
 
+	/**
+	 * Builds the script that converts a column to a factor.
+	 *
+	 * @param tableName the variable of the table
+	 * @param colName   the column
+	 * @return the script
+	 */
 	public static String alterColumnTypeToFactor(String tableName, String colName) {
 		// will generate a string similar to
 		// "datatable$Revenue_International <-
@@ -440,6 +539,13 @@ public class RSyntaxHelper {
 		return builder.toString();
 	}
 
+	/**
+	 * Builds the script that converts several columns of a data table to factors.
+	 *
+	 * @param tableName the variable of the data table
+	 * @param colName   the columns
+	 * @return the script
+	 */
 	public static String alterColumnTypeToFactor(String tableName, List<String> colName) {
 		StringBuilder builder = new StringBuilder();
 		builder.append(tableName + "[,(c('" + StringUtils.join(colName, "','")
@@ -464,6 +570,13 @@ public class RSyntaxHelper {
 		return builder.toString();
 	}
 
+	/**
+	 * Converts several columns of a data table to numeric
+	 *
+	 * @param tableName The name of the R table
+	 * @param colName   The names of the columns
+	 * @return The r script to execute
+	 */
 	public static String alterColumnTypeToNumeric(String tableName, List<String> colName) {
 		StringBuilder builder = new StringBuilder();
 		builder.append(tableName + "[,(c('" + StringUtils.join(colName, "','")
@@ -481,13 +594,20 @@ public class RSyntaxHelper {
 	public static String alterColumnTypeToBoolean(String tableName, String colName) {
 		// will generate a string similar to
 		// "datatable$Revenue_International <-
-		// as.boolean(datatable$Revenue_International)"
+		// as.logical(datatable$Revenue_International)"
 		StringBuilder builder = new StringBuilder();
 		builder.append(tableName).append("$").append(colName).append(" <- ").append("as.logical(").append(tableName)
 				.append("$").append(colName).append(")");
 		return builder.toString();
 	}
 
+	/**
+	 * Converts several columns of a data table to boolean
+	 *
+	 * @param tableName The name of the R table
+	 * @param colName   The names of the columns
+	 * @return The r script to execute
+	 */
 	public static String alterColumnTypeToBoolean(String tableName, List<String> colName) {
 		StringBuilder builder = new StringBuilder();
 		builder.append(tableName + "[,(c('" + StringUtils.join(colName, "','")
@@ -496,8 +616,8 @@ public class RSyntaxHelper {
 	}
 
 	/**
-	 * Converts a R column type to numeric
-	 * 
+	 * Converts a R column type to integer
+	 *
 	 * @param tableName The name of the R table
 	 * @param colName   The name of the column
 	 * @return The r script to execute
@@ -512,6 +632,13 @@ public class RSyntaxHelper {
 		return builder.toString();
 	}
 
+	/**
+	 * Converts several columns of a data table to integer
+	 *
+	 * @param tableName The name of the R table
+	 * @param colName   The names of the columns
+	 * @return The r script to execute
+	 */
 	public static String alterColumnTypeToInteger(String tableName, List<String> colName) {
 		StringBuilder builder = new StringBuilder();
 		builder.append(tableName + "[,(c('" + StringUtils.join(colName, "','")
@@ -521,8 +648,12 @@ public class RSyntaxHelper {
 
 	/**
 	 * Converts a R column type to date
-	 * 
+	 *
 	 * @param tableName The name of the R table
+	 * @param format    The R date format, or null for {@code %Y-%m-%d}. Anything
+	 *                  after a {@code |}, as
+	 *                  {@link #translateJavaRDateTimeFormat(String)} adds it, is
+	 *                  left out
 	 * @param colName   The name of the column
 	 * @return The r script to execute
 	 */
@@ -541,20 +672,40 @@ public class RSyntaxHelper {
 		return builder.toString();
 	}
 
+	/**
+	 * Converts several columns of a data table to date
+	 *
+	 * @param tableName The name of the R table
+	 * @param format    The R date format, or null for {@code %Y-%m-%d}. Anything
+	 *                  after a {@code |}, as
+	 *                  {@link #translateJavaRDateTimeFormat(String)} adds it, is
+	 *                  left out
+	 * @param cols      The names of the columns
+	 * @return The r script to execute
+	 */
 	public static String alterColumnTypeToDate(String tableName, String format, List<String> cols) {
 		if (format == null) {
 			format = "%Y-%m-%d";
 		}
 
+		// leave out the milliseconds option
 		String[] parsedFormat = format.split("\\|");
 		StringBuilder builder = new StringBuilder();
-		// parse out the milliseconds options
 		builder.append(tableName + "[,(c('" + StringUtils.join(cols, "','") + "')) := "
 				+ "lapply(.SD, function(x) as.Date(x, format='" + parsedFormat[0] + "')), " + ".SDcols = c('"
 				+ StringUtils.join(cols, "','") + "')]");
 		return builder.toString();
 	}
 
+	/**
+	 * Builds the script that turns columns holding Excel day numbers into dates. A
+	 * column with a value that is not a number is left as it is.
+	 *
+	 * @param tableName the variable of the data table
+	 * @param cols      the columns
+	 * @return two entries: the script, and the R variable that holds the names of
+	 *         the converted columns after it runs
+	 */
 	public static List<String> alterColumnTypeToDate_Excel(String tableName, List<String> cols) {
 		List<String> dateExcelR = new ArrayList<String>();
 		StringBuilder builder = new StringBuilder();
@@ -589,6 +740,17 @@ public class RSyntaxHelper {
 		return dateExcelR;
 	}
 
+	/**
+	 * Converts a R column type to timestamp, and sets how many digits of a second R
+	 * shows
+	 *
+	 * @param tableName The name of the R table
+	 * @param format    The R format, a {@code |} and the number of digits of a
+	 *                  second, as {@link #translateJavaRDateTimeFormat(String)}
+	 *                  returns it, or null for {@code %Y-%m-%d %H:%M:%OS|NULL}
+	 * @param colName   The name of the column
+	 * @return The r script to execute
+	 */
 	public static String alterColumnTypeToDateTime(String tableName, String format, String colName) {
 		if (format == null) {
 			format = "%Y-%m-%d %H:%M:%OS|NULL";
@@ -601,6 +763,17 @@ public class RSyntaxHelper {
 		return builder.toString();
 	}
 
+	/**
+	 * Converts several columns of a data table to timestamp, and sets how many
+	 * digits of a second R shows
+	 *
+	 * @param tableName The name of the R table
+	 * @param format    The R format, a {@code |} and the number of digits of a
+	 *                  second, as {@link #translateJavaRDateTimeFormat(String)}
+	 *                  returns it, or null for {@code %Y-%m-%d %H:%M:%OS|NULL}
+	 * @param cols      The names of the columns
+	 * @return The r script to execute
+	 */
 	public static String alterColumnTypeToDateTime(String tableName, String format, List<String> cols) {
 		if (format == null) {
 			format = "%Y-%m-%d %H:%M:%OS|NULL";
@@ -615,6 +788,16 @@ public class RSyntaxHelper {
 		return builder.toString();
 	}
 
+	/**
+	 * Builds the script that turns columns holding Excel day numbers into
+	 * timestamps in UTC. A column with a value that is not a number is left as it
+	 * is.
+	 *
+	 * @param tableName the variable of the data table
+	 * @param cols      the columns
+	 * @return two entries: the script, and the R variable that holds the names of
+	 *         the converted columns after it runs
+	 */
 	public static List<String> alterColumnTypeToDateTime_Excel(String tableName, List<String> cols) {
 		List<String> dateTimeExcelR = new ArrayList<String>();
 		StringBuilder builder = new StringBuilder();
@@ -651,8 +834,15 @@ public class RSyntaxHelper {
 		return dateTimeExcelR;
 	}
 
+	/**
+	 * Converts columns of a data table without rows to timestamp, for which no
+	 * format is needed
+	 *
+	 * @param tableName The name of the R table
+	 * @param cols      The names of the columns
+	 * @return The r script to execute
+	 */
 	public static String alterEmptyTableColumnTypeToDateTime(String tableName, List<String> cols) {
-		// parse out the milliseconds options
 		StringBuilder builder = new StringBuilder();
 		builder.append(tableName + "[,(c('" + StringUtils.join(cols, "','") + "')) := "
 				+ "lapply(.SD, function(x) as.POSIXct(x)), " + ".SDcols = c('" + StringUtils.join(cols, "','") + "')]");
@@ -661,11 +851,11 @@ public class RSyntaxHelper {
 
 	/**
 	 * Get specific columns from a frame
-	 * 
-	 * @param resultingFrame
-	 * @param dataframe
-	 * @param cols
-	 * @return
+	 *
+	 * @param resultingFrame the variable for the new frame
+	 * @param dataframe      the variable of the frame to read
+	 * @param cols           the names of the columns to keep
+	 * @return the script
 	 */
 	public static String getFrameSubset(String resultingFrame, String dataframe, Object[] cols) {
 		StringBuilder rsb = new StringBuilder();
@@ -675,11 +865,11 @@ public class RSyntaxHelper {
 	}
 
 	/**
-	 * Return new frame object
-	 * 
-	 * @param oldFrame
-	 * @param newFrame
-	 * @return
+	 * Builds the script that sets a variable to a frame converted to a data table.
+	 *
+	 * @param newFrame the variable to set
+	 * @param oldFrame the variable of the frame to convert
+	 * @return the script
 	 */
 	public static String asDataTable(String newFrame, String oldFrame) {
 		StringBuilder rsb = new StringBuilder();
@@ -688,11 +878,11 @@ public class RSyntaxHelper {
 	}
 
 	/**
-	 * Return new frame object
-	 * 
-	 * @param oldFrame
-	 * @param newFrame
-	 * @return
+	 * Builds the script that sets a variable to a frame converted to a data frame.
+	 *
+	 * @param newFrame the variable to set
+	 * @param oldFrame the variable of the frame to convert
+	 * @return the script
 	 */
 	public static String asDataFrame(String newFrame, String oldFrame) {
 		StringBuilder rsb = new StringBuilder();
@@ -701,11 +891,12 @@ public class RSyntaxHelper {
 	}
 
 	/**
-	 * Creates a numeric column by removing numbers from a column
-	 * 
-	 * @param dataframe
-	 * @param column
-	 * @return
+	 * Builds the script that turns a column into numbers by leaving out every
+	 * character that is not a digit, a minus or a dot.
+	 *
+	 * @param dataframe the variable of the frame
+	 * @param column    the column
+	 * @return the script
 	 */
 	public static String extractNumbers(String dataframe, String column) {
 		StringBuilder rsb = new StringBuilder();
@@ -715,12 +906,18 @@ public class RSyntaxHelper {
 	}
 
 	/**
-	 * 
-	 * @param leftTableName
-	 * @param rightTableName
-	 * @param joinType
-	 * @param joinCols
-	 * @return
+	 * Builds the script that joins two tables and keeps every matching pair of
+	 * rows.
+	 *
+	 * @param returnTable    the variable for the joined table
+	 * @param leftTableName  the variable of the left table
+	 * @param rightTableName the variable of the right table
+	 * @param joinType       {@code inner.join}, {@code left.outer.join},
+	 *                       {@code right.outer.join} or {@code outer.join}
+	 * @param joinCols       the columns to join on, each as a map from the left
+	 *                       column to the right one
+	 * @return the script, without a semicolon at the end
+	 * @throws IllegalArgumentException when the join type is not one of the four
 	 */
 	public static String getMergeSyntax(String returnTable, String leftTableName, String rightTableName,
 			String joinType, List<Map<String, String>> joinCols) {
@@ -746,6 +943,8 @@ public class RSyntaxHelper {
 			builder.append("), all.x = FALSE, all.y = TRUE, allow.cartesian = TRUE)");
 		} else if (joinType.equals("outer.join")) {
 			builder.append("), all = TRUE, allow.cartesian = TRUE)");
+		} else {
+			throw new IllegalArgumentException("Cannot join frames with the join type " + joinType);
 		}
 
 		return builder.toString();
@@ -754,9 +953,11 @@ public class RSyntaxHelper {
 	/**
 	 * Get the correct r syntax for the table join columns This uses the join
 	 * information keys since it is {leftCol -> rightCol}
-	 * 
-	 * @param builder
-	 * @param colNames
+	 *
+	 * @param builder  where the quoted names are added, with a comma between them
+	 * @param colNames the columns to join on, each as a map from the left column to
+	 *                 the right one. Empty maps are skipped
+	 * @param grabKeys true to add the left columns, false to add the right ones
 	 */
 	public static void getMergeColsSyntax(StringBuilder builder, List<Map<String, String>> colNames, boolean grabKeys) {
 		// iterate through the map
@@ -795,15 +996,16 @@ public class RSyntaxHelper {
 	}
 
 	/**
-	 * Generate an alter statement to add new columns, taking into consideration
-	 * joins and new column alias's
-	 * 
-	 * @param tableName
-	 * @param existingColumns
-	 * @param newColumns
-	 * @param joins
-	 * @param newColumnAlias
-	 * @return
+	 * Builds the script that converts the columns a join added to their types. The
+	 * join columns are left out, and a type other than a number becomes text.
+	 *
+	 * @param tableName           the variable of the joined table
+	 * @param newColumnsToTypeMap the type of each added column. A name can have its
+	 *                            table in front, as {@code table__column}
+	 * @param joins               the joins that were made
+	 * @param newColumnAlias      the name in the joined table, for each added
+	 *                            column that was given another one
+	 * @return the script, or an empty text when there is no column to convert
 	 */
 	public static String alterMissingColumns(String tableName, Map<String, SemossDataType> newColumnsToTypeMap,
 			List<Join> joins, Map<String, String> newColumnAlias) {
@@ -866,50 +1068,64 @@ public class RSyntaxHelper {
 	// File I/O
 	/////////////////////////////////////////
 	/**
-	 * Generate the syntax to perform a fRead to ingest a file
-	 * 
-	 * @param tableName
-	 * @param absolutePath
-	 * @return
+	 * Builds the script that reads a comma separated file into a data table, as
+	 * {@link #getFReadSyntax(String, String, String)} does.
+	 *
+	 * @param tableName    the variable for the data table
+	 * @param absolutePath the full path of the file, which is put in quotes here
+	 * @return the script
 	 */
 	public static String getFReadSyntax(String tableName, String absolutePath) {
 		return getFReadSyntax(tableName, absolutePath, ",");
 	}
 
 	/**
-	 * Generate the syntax to perform a fRead to ingest a file
-	 * 
-	 * @param tableName
-	 * @param absolutePath
-	 * @param delimiter
-	 * @return
+	 * Builds the script that reads a text file into a data table. Leading zeros and
+	 * empty values are kept as they are in the file.
+	 *
+	 * @param tableName    the variable for the data table
+	 * @param absolutePath the full path of the file, which is put in quotes here
+	 * @param delimiter    the column separator, such as {@code ,}
+	 * @return the script
 	 */
 	public static String getFReadSyntax(String tableName, String absolutePath, String delimiter) {
 		StringBuilder builder = new StringBuilder();
-		builder.append(tableName).append(" <- fread(\"").append(absolutePath.replace("\\", "/")).append("\", sep=\"")
+		builder.append(tableName).append(" <- fread(").append(quotePath(absolutePath)).append(", sep=\"")
 				.append(delimiter)
 				.append("\", encoding=\"UTF-8\", blank.lines.skip=TRUE, fill=TRUE, na.strings=NULL, keepLeadingZeros=TRUE, integer64='numeric');");
 		return builder.toString();
 	}
 
 	/**
-	 * Write dataframe to csv
-	 * 
-	 * @param dataframe
-	 * @param absolutePath
-	 * @return
+	 * Builds the script that writes a data frame to a CSV file.
+	 *
+	 * @param dataframe    the variable to write
+	 * @param absolutePath the full path of the file, which is put in quotes here
+	 * @return the script
 	 */
 	public static String getFWriteSyntax(String dataframe, String absolutePath) {
 		StringBuilder rsb = new StringBuilder();
-		rsb.append("fwrite(" + dataframe + ",file=\"" + absolutePath.replace("\\", "/") + "\");");
+		rsb.append("fwrite(" + dataframe + ",file=" + quotePath(absolutePath) + ");");
 		return rsb.toString();
 	}
 
+	/**
+	 * Builds the script that reads a sheet of an Excel file into a data table with
+	 * every column as text.
+	 *
+	 * @param tableName    the variable for the data table
+	 * @param absolutePath the full path of the file, which is put in quotes here
+	 * @param sheetIndex   the number of the sheet, where the first is 1
+	 * @param colIndices   the numbers of the columns, where the first is 1
+	 * @param uploadSubset whether to read only these columns and not the whole
+	 *                     sheet
+	 * @return the script
+	 */
 	public static String getExcelReadSheetSyntax(String tableName, String absolutePath, int sheetIndex,
 			List<Integer> colIndices, boolean uploadSubset) {
 		StringBuilder builder = new StringBuilder();
-		builder.append(tableName).append(" <- as.data.table(read.xlsx2(\"").append(absolutePath.replace("\\", "/"))
-				.append("\", sheetIndex=").append(sheetIndex).append(", colClasses = c(rep('character',")
+		builder.append(tableName).append(" <- as.data.table(read.xlsx2(").append(quotePath(absolutePath))
+				.append(", sheetIndex=").append(sheetIndex).append(", colClasses = c(rep('character',")
 				.append(colIndices.size()).append(")), stringsAsFactors=FALSE");
 		if (uploadSubset) {
 			builder.append(", colIndex = c(").append(StringUtils.join(colIndices, ",")).append(")");
@@ -925,14 +1141,13 @@ public class RSyntaxHelper {
 	 * @param frameName  The name of the frame to load excel sheet
 	 * @param sheetName  The name of the sheet in the excel workbook
 	 * @param sheetRange The desired range to load
-	 * @return
+	 * @return the script
 	 */
 	public static String loadExcelSheet(String filePath, String frameName, String sheetName, String sheetRange) {
 		StringBuilder rsb = new StringBuilder();
 		rsb.append("library(readxl);library(cellranger);");
-		filePath = filePath.replace("\\", "/");
-		rsb.append(frameName + " <- read_excel(path = \"" + filePath + "\", col_names = TRUE, sheet = \"" + sheetName
-				+ "\", range='" + sheetRange + "');");
+		rsb.append(frameName + " <- read_excel(path = " + quotePath(filePath) + ", col_names = TRUE, sheet = "
+				+ quote(sheetName) + ", range=" + quote(sheetRange) + ");");
 		rsb.append(frameName + " <- as.data.table(" + frameName + ");");
 		return rsb.toString();
 	}
@@ -942,61 +1157,78 @@ public class RSyntaxHelper {
 	 * 
 	 * @param filePath  The file path of the parquet file
 	 * @param frameName The name of the frame to create
-	 * @return
+	 * @return the script
 	 */
 	public static String loadParquetFile(String filePath, String frameName) {
 		StringBuilder rsb = new StringBuilder();
 		rsb.append("library(arrow);");
-		filePath = filePath.replace("\\", "/");
-		rsb.append(
-				frameName + " <- read_parquet(file = \"" + filePath + "\", col_select = NULL, as_data_frame = TRUE);");
+		rsb.append(frameName + " <- read_parquet(file = " + quotePath(filePath)
+				+ ", col_select = NULL, as_data_frame = TRUE);");
 		rsb.append(frameName + " <- as.data.table(" + frameName + ");");
 		return rsb.toString();
 	}
 
 	/**
-	 * 
-	 * @param value
-	 * @param dataType
-	 * @param additionalParameter
-	 * @return
+	 * Writes a value to compare a column with. Text is written as an R string, as
+	 * {@link #quote(String)} does, and a number with every digit it has.
+	 *
+	 * @param value               the value
+	 * @param dataType            the type of the column, or null to write only a
+	 *                            String as an R string
+	 * @param additionalParameter for a timestamp, one more argument of
+	 *                            {@code as.POSIXct}, such as the time zone, or null
+	 * @return the value as R code
 	 */
 	public static String formatFilterValue(Object value, SemossDataType dataType, String additionalParameter) {
-		DecimalFormat decimalFormat = null;
 		if (SemossDataType.STRING == dataType || SemossDataType.FACTOR == dataType) {
-			return "\"" + value + "\"";
+			return quote(String.valueOf(value));
 		} else if (SemossDataType.INT == dataType || SemossDataType.DOUBLE == dataType) {
-			try {
-				decimalFormat = new DecimalFormat("0.0000000000");
-				return decimalFormat.format(value);
-			} catch (Exception e1) {
-				classLogger.warn("Invalid object passed for numeric field", e1);
-				return value + "";
-			}
+			return formatNumber(value);
 		} else if (SemossDataType.DATE == dataType) {
-			return "as.Date(\"" + value.toString() + "\", format='%Y-%m-%d')";
+			return "as.Date(" + quote(value.toString()) + ", format='%Y-%m-%d')";
 		} else if (SemossDataType.TIMESTAMP == dataType) {
 			if (additionalParameter != null && !additionalParameter.isEmpty()) {
-				return "as.POSIXct(\"" + value.toString() + "\", format='%Y-%m-%d %H:%M:%OS', " + additionalParameter
+				return "as.POSIXct(" + quote(value.toString()) + ", format='%Y-%m-%d %H:%M:%OS', " + additionalParameter
 						+ ")";
 			} else {
-				return "as.POSIXct(\"" + value.toString() + "\", format='%Y-%m-%d %H:%M:%OS')";
+				return "as.POSIXct(" + quote(value.toString()) + ", format='%Y-%m-%d %H:%M:%OS')";
 			}
 		} else {
 			// just in case this is not defined yet...
 			// see the type of the value and add it in based on that
-			if (dataType == null) {
-				if (value instanceof String) {
-					return "\"" + value + "\"";
-				} else {
-					return value + "";
-				}
+			if (value instanceof String text) {
+				return quote(text);
 			} else {
 				return value + "";
 			}
 		}
 	}
 
+	/**
+	 * Writes a value to compare a numeric column with, with every digit it has, so
+	 * it equals the number in the column. A value that is not a number is logged
+	 * and written as an R string.
+	 *
+	 * @param value the value, a number or the text of one
+	 * @return the value as R code
+	 */
+	private static String formatNumber(Object value) {
+		String text = String.valueOf(value).trim();
+		try {
+			return new BigDecimal(text).toString();
+		} catch (NumberFormatException e) {
+			classLogger.warn("The value for a numeric column is not a number", e);
+			return quote(text);
+		}
+	}
+
+	/**
+	 * Doubles the backslashes in the pattern of a {@code grepl} call, where the
+	 * pattern is between escaped quotes. Any other text is returned as it is.
+	 *
+	 * @param expr the R expression
+	 * @return the expression with its pattern escaped
+	 */
 	public static String escapeRegexR(String expr) {
 		if (Pattern.matches("^(grepl).*?", expr)) {
 			String[] parsedRegex = expr.split("\\\\\"");
@@ -1011,25 +1243,25 @@ public class RSyntaxHelper {
 	}
 
 	/**
-	 * Get the syntax to read rds file and load to a variable
-	 * 
-	 * @param var  rds variable to set
-	 * @param file rds file to read
-	 * @return
+	 * Builds the script that reads an RDS file into a variable.
+	 *
+	 * @param var      the variable to set
+	 * @param filePath the full path of the file, which is put in quotes here
+	 * @return the script
 	 */
 	public static String readRDS(String var, String filePath) {
-		return new StringBuilder(var + " <-readRDS(\"" + filePath.replace("\\", "/") + "\");").toString();
+		return new StringBuilder(var + " <-readRDS(" + quotePath(filePath) + ");").toString();
 	}
 
 	/**
-	 * Get the syntax to qread
-	 * 
-	 * @param var
-	 * @param filePath
-	 * @return
+	 * Builds the script that reads a file of the qs package into a variable.
+	 *
+	 * @param var      the variable to set
+	 * @param filePath the full path of the file, which is put in quotes here
+	 * @return the script
 	 */
 	public static String qread(String var, String filePath) {
-		return new StringBuilder(var + " <-qread(\"" + filePath.replace("\\", "/") + "\");").toString();
+		return new StringBuilder(var + " <-qread(" + quotePath(filePath) + ");").toString();
 	}
 
 	/////////////////////////////////////////////////////////
@@ -1037,10 +1269,13 @@ public class RSyntaxHelper {
 	/////////////////////////////////////////////////////////
 
 	/**
-	 * Converts Java datetime format to R datetime format
-	 * 
-	 * @param javaFormat
-	 * @return rFormat
+	 * Converts Java datetime format to R datetime format. Text in single quotes is
+	 * kept, without the quotes.
+	 *
+	 * @param javaFormat the Java format, such as {@code yyyy-MM-dd HH:mm:ss.SSS}
+	 * @return the R format, a {@code |} and the number of digits of a second or
+	 *         {@code NULL}, such as {@code %Y-%m-%d %H:%M:%OS|3}
+	 * @throws RuntimeException when R has no equivalent of a part of the format
 	 */
 	public static String translateJavaRDateTimeFormat(String javaFormat) {
 		String rFormat = "";
@@ -1110,7 +1345,7 @@ public class RSyntaxHelper {
 						// need to retain how many digits the millisecond request is
 						optionsMiliSeconds = Integer.toString(substr.length());
 						// for second, need to check for millisecond to properly translate to R syntax
-						if (rFormat.indexOf("%S") > 1) {
+						if (rFormat.contains("%S")) {
 							rFormat = rFormat.replace("%S", "%OS");
 							rFormat = rFormat.substring(0, rFormat.indexOf("%OS") + 3);
 						} else {
@@ -1138,19 +1373,28 @@ public class RSyntaxHelper {
 		return rFormat;
 	}
 
+	/**
+	 * Looks up the R equivalent of one part of a Java date format.
+	 *
+	 * @param key the letter, such as {@code d}, with how often it is repeated for a
+	 *            year, a month or a short day name, such as {@code y4}
+	 * @return the R equivalent, such as {@code %d}, or null when there is none
+	 */
 	public static String getValueJavaRDatTimeTranslationMap(String key) {
 		String value = javaRDatTimeTranslationMap.get(key);
 		return value;
 	}
 
 	/**
-	 * Determine the limit/offset given the size of the frame
-	 * 
-	 * @param tableName
-	 * @param numRows
-	 * @param limit
-	 * @param offset
-	 * @return
+	 * Builds the script that keeps only the rows of a page in a table. With no
+	 * limit and no offset every row is kept.
+	 *
+	 * @param tableName the variable of the table, which is replaced by the page
+	 * @param numRows   the number of rows the table has
+	 * @param limit     how many rows to keep, or 0 or less for all of them
+	 * @param offset    how many rows to skip first
+	 * @return the script
+	 * @throws IllegalArgumentException when the offset leaves no rows
 	 */
 	public static String determineLimitOffsetSyntax(String tableName, long numRows, long limit, long offset) {
 		StringBuilder query = new StringBuilder();
@@ -1163,7 +1407,7 @@ public class RSyntaxHelper {
 				// since FE sends back limit/offset 0 based
 				offset++;
 				if (numRows < lastRIndex) {
-					if (numRows > offset) {
+					if (numRows >= offset) {
 						query.append("[").append(offset).append(":").append(numRows).append("]");
 					} else {
 						throw new IllegalArgumentException("Limit + Offset result in no data");
@@ -1183,6 +1427,9 @@ public class RSyntaxHelper {
 			// r is 1 based so we will increase the offset by 1
 			// since FE sends back limit/offset 0 based
 			offset++;
+			if (numRows < offset) {
+				throw new IllegalArgumentException("Limit + Offset result in no data");
+			}
 			query.append("[").append(offset).append(":").append(numRows).append("]");
 		}
 		return query.toString();
@@ -1193,19 +1440,19 @@ public class RSyntaxHelper {
 	/////////////////////////////////////////////////////////
 
 	/**
-	 * Generate R syntax to set the working directory
-	 * 
-	 * @param directory
-	 * @return
+	 * Builds the script that sets the working directory of R.
+	 *
+	 * @param directory the full path of the folder, which is put in quotes here
+	 * @return the script
 	 */
 	public static String setWorkingDirectory(String directory) {
-		return new StringBuilder("setwd(\"" + directory.replace("\\", "/") + "\");").toString();
+		return new StringBuilder("setwd(" + quotePath(directory) + ");").toString();
 	}
 
 	/**
-	 * Generate R syntax to set the working directory
-	 * 
-	 * @return
+	 * Generate R syntax to get the working directory
+	 *
+	 * @return the script
 	 */
 	public static String getWorkingDirectory() {
 		return new StringBuilder("getwd();").toString();
@@ -1213,9 +1460,9 @@ public class RSyntaxHelper {
 
 	/**
 	 * Generate R syntax to load r packages
-	 * 
-	 * @param packages
-	 * @return
+	 *
+	 * @param packages the names of the packages
+	 * @return the script
 	 */
 	public static String loadPackages(String[] packages) {
 		StringBuilder sb = new StringBuilder();
@@ -1226,10 +1473,10 @@ public class RSyntaxHelper {
 	}
 
 	/**
-	 * Generate R synatx to load a single library
-	 * 
-	 * @param library
-	 * @return
+	 * Generate R syntax to load a single library
+	 *
+	 * @param library the name of the package
+	 * @return the script
 	 */
 	public static String loadLibrary(String library) {
 		StringBuilder rsb = new StringBuilder();
@@ -1239,56 +1486,20 @@ public class RSyntaxHelper {
 
 	/**
 	 * Replace na values with the string "NA"
-	 * 
-	 * @param tableName
-	 * @param colName
-	 * @return
+	 *
+	 * @param tableName the variable of the table
+	 * @param colName   the columns to replace them in
+	 * @return the script
 	 */
 	public static String replaceNAString(String tableName, List<String> colName) {
+		// example:
 		// dt[,c("FRAME","AGE")] <- replace(dt[,c("FRAME","AGE")],
-		// is.na(dt[,c("FRAME","AGE")]), "NA");
+		// is.na(dt[,c("FRAME","AGE")]), "NA")
 		String colVector = createStringRColVec(colName);
 		String subsetTable = tableName + "[," + colVector + "]";
 		StringBuilder rsb = new StringBuilder(subsetTable).append(" <- replace(").append(subsetTable).append(",is.na(")
 				.append(subsetTable).append("), \"NA\")");
 		return rsb.toString();
-	}
-
-	public static void main(String[] args) {
-//		// testing inner
-//		System.out.println("testing inner...");
-//		System.out.println("testing inner...");
-//		System.out.println("testing inner...");
-//		System.out.println("testing inner...");
-//		System.out.println("testing inner...");
-//
-//		String returnTable = "tableToTest";
-//		String leftTableName = "x";
-//		String rightTableName = "y";
-//		String joinType = "inner.join"; // left.outer.join, right.outer.join, outer.join
-//		List<Map<String, String>> joinCols = new Vector<Map<String, String>>();
-//		Map<String, String> join1 = new HashMap<String, String>();
-//		join1.put("", "");
-//		joinCols.add(join1);
-//
-//		// when you get to multi
-//		//		Map<String, String> join2 = new HashMap<String, String>();
-//		//		join2.put("", "");
-//		//		joinCols.add(join2);
-//
-//		System.out.println(getMergeSyntax(returnTable, leftTableName, rightTableName, joinType, joinCols));
-//
-//		System.out.println("testing left...");
-//		System.out.println("testing left...");
-//		System.out.println("testing left...");
-//		System.out.println("testing left...");
-//		System.out.println("testing left...");
-//
-//		returnTable = "tableToTest";
-//		joinType = "left.outer.join"; // left.outer.join, right.outer.join, outer.join
-//
-//		System.out.println(getMergeSyntax(returnTable, leftTableName, rightTableName, joinType, joinCols));
-
 	}
 
 }

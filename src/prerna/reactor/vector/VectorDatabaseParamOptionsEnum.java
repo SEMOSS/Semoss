@@ -43,6 +43,7 @@ public enum VectorDatabaseParamOptionsEnum {
 	COLUMNS_TO_RETURN("columnsToReturn",		"A list of column names in the data you want returned in the response"),
 	EXTRACTION_METHOD("extractionMethod",		"The name of the extraction method used to pull data from PDF(s). Options are \"fitz\" or \"default\"."),
 	CHUNKING_METHOD("chunkingMethod",            "The chunking method to be used during text splitting. Options are \"token\" (default), \"recursive\", or \"semantic\"."),
+	CHUNKING_STRATEGY("chunkingStrategy",		"How a document is divided before its text is cut to size. Options are \"ALL\" (all of its text together), \"PAGE_BY_PAGE\" (each page on its own), or \"MARKDOWN\" (a Markdown file at its headings). Default is the strategy set on the vector database."),
 	CUSTOM_DOCUMENT_PROCESSOR("customDocumentProcessor",					"Boolean flag to determine whether a custom function is being used to process a document"),
 	CUSTOM_DOCUMENT_PROCESSOR_FUNCTION_ID("customDocumentProcessorFunctionID",			"Indicates the function ID used to custom process a document"),
 	KEYWORD_SEARCH_PARAM("keywordSearchParam",  "Create keywords from the extracted chunks and use them to when to create embeddings."),
@@ -105,6 +106,7 @@ public enum VectorDatabaseParamOptionsEnum {
 			switch (option) {
 			case FAISS:
 				map.put(VectorDatabaseParamOptionsEnum.CHUNK_UNIT.getKey(), OPTIONAL);
+				map.put(VectorDatabaseParamOptionsEnum.CHUNKING_STRATEGY.getKey(), OPTIONAL);
 				map.put(VectorDatabaseParamOptionsEnum.COLUMNS_TO_INDEX.getKey(), OPTIONAL);
 				map.put(VectorDatabaseParamOptionsEnum.COLUMNS_TO_REMOVE.getKey(), OPTIONAL);
 				map.put(VectorDatabaseParamOptionsEnum.CONTENT_LENGTH.getKey(), OPTIONAL);

@@ -30,6 +30,7 @@ package prerna.engine.impl.model.inferencetracking.reactors;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -42,6 +43,7 @@ import prerna.engine.impl.model.RoomUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.agent.AgentRunner;
+import prerna.reactor.agent.RoomSkillFolder;
 import prerna.reactor.agent.run.DeferredAgentTools;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
@@ -72,6 +74,7 @@ public class UpdateRoomOptionsReactor extends AbstractReactor {
 		if (roomOptions == null) {
 			roomOptions = new HashMap<>();
 		}
+		boolean skillsChanged;
 		try (var ignored = RoomMessageStore.acquireOptionsLock(room)) {
 			// Preserve server-owned state while serializing settings updates with tool
 			// loads.
@@ -81,8 +84,15 @@ public class UpdateRoomOptionsReactor extends AbstractReactor {
 				preserveInternalOption(roomOptions, room.getOptionsMap(), key);
 			}
 			DeferredAgentTools.preserveLoadedState(room, roomOptions);
+			Set<String> skillsBefore = RoomSkillFolder.attachedSkillIds(room);
 			ModelInferenceLogsUtils.setRoomOptions(roomId, User.getPrimaryUserIdAndTypePair(user), roomOptions);
 			room.setOptionsMap(roomOptions);
+			skillsChanged = !skillsBefore.equals(RoomSkillFolder.attachedSkillIds(room));
+		}
+		// Copying files can take longer than another save waits for the lock, so it is
+		// done after the lock is released
+		if (skillsChanged) {
+			RoomSkillFolder.sync(room, this.insight);
 		}
 		return new NounMetadata(true, PixelDataType.BOOLEAN);
 	}

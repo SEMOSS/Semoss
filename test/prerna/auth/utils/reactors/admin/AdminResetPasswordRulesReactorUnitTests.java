@@ -47,7 +47,10 @@ import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-public class AdminResetPasswordRulesReactorUnitTests {
+/**
+ * An admin loads the password rules again.
+ */
+class AdminResetPasswordRulesReactorUnitTests {
 
 	private AdminResetPasswordRulesReactor reactor;
 	private Insight insight;
@@ -66,7 +69,7 @@ public class AdminResetPasswordRulesReactorUnitTests {
 	}
 
 	@Test
-	void testNonAdminThrowsException() {
+	void aPersonWhoIsNotAnAdminIsRefused() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -76,7 +79,7 @@ public class AdminResetPasswordRulesReactorUnitTests {
 	}
 
 	@Test
-	void testSuccess() throws Exception {
+	void anAdminLoadsThePasswordRulesAgain() throws Exception {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<PasswordRequirements> pr = Mockito.mockStatic(PasswordRequirements.class)) {
 
@@ -95,7 +98,7 @@ public class AdminResetPasswordRulesReactorUnitTests {
 	}
 
 	@Test
-	void testLoadRequirementsErrorThrowsException() throws Exception {
+	void aFailureToLoadThePasswordRulesIsReported() throws Exception {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<PasswordRequirements> pr = Mockito.mockStatic(PasswordRequirements.class)) {
 

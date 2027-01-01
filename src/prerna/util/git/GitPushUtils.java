@@ -29,21 +29,35 @@ package prerna.util.git;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URISyntaxException;
+import java.nio.file.Files;
+import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.eclipse.jgit.api.CheckoutCommand;
 import org.eclipse.jgit.api.CloneCommand;
-import org.eclipse.jgit.api.CreateBranchCommand;
 import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.api.MergeResult;
 import org.eclipse.jgit.api.PullCommand;
 import org.eclipse.jgit.api.PullResult;
 import org.eclipse.jgit.api.PushCommand;
+import org.eclipse.jgit.api.errors.CheckoutConflictException;
 import org.eclipse.jgit.api.errors.GitAPIException;
-import org.eclipse.jgit.lib.Ref;
+import org.eclipse.jgit.api.errors.JGitInternalException;
+import org.eclipse.jgit.lib.Config;
+import org.eclipse.jgit.lib.ConfigConstants;
+import org.eclipse.jgit.lib.Repository;
+import org.eclipse.jgit.lib.SubmoduleConfig.FetchRecurseSubmodulesMode;
+import org.eclipse.jgit.transport.CredentialItem;
 import org.eclipse.jgit.transport.CredentialsProvider;
+import org.eclipse.jgit.transport.PushResult;
+import org.eclipse.jgit.transport.RemoteRefUpdate;
+import org.eclipse.jgit.transport.RemoteRefUpdate.Status;
+import org.eclipse.jgit.transport.URIish;
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
 
 import prerna.auth.AuthProvider;
@@ -52,15 +66,13 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 /**
- * Static utility methods for interacting with a local jgit {@link Git}
- * repository: pushing, pulling, checking out branches, listing branches and
- * cloning. Each operation opens the repository on demand, builds a
- * {@link CredentialsProvider} appropriate to the supplied {@link AuthProvider}
- * (GitLab uses an {@code oauth2}/token pair while all other providers use a
- * token/empty-secret pair) and logs failures rather than propagating most
- * exceptions.
+ * Pushes, pulls and clones on the server with a user's git login. The other
+ * repository has to be on the network, and a GitHub login goes only to GitHub.
+ * Each method returns the outcome to show to the user: a failure is logged and
+ * returned as an {@link PixelDataType#ERROR} noun with the reason.
  */
 public class GitPushUtils {
 
@@ -73,46 +85,64 @@ public class GitPushUtils {
 	}
 
 	/**
-	 * Pushes the given branch of a local repository to a remote, selecting the
-	 * {@link AuthProvider} from the {@link Constants#GIT_PROVIDER} configuration
-	 * property. If that property equals {@code gitlab} (case-insensitive) the push
-	 * uses {@link AuthProvider#GITLAB}, otherwise it defaults to
-	 * {@link AuthProvider#GITHUB}. Delegates to
-	 * {@link #push(String, String, String, String, AuthProvider, int)} with the
-	 * attempt counter initialized to {@code 1}.
+	 * Pushes a branch of a local repository with a git login, and says whether the
+	 * remote took it.
 	 *
-	 * @param repository   path to the local Git repository to push from
-	 * @param remoteToPush name of the remote to push to
-	 * @param branch       branch to push; may be {@code null} or empty to use the
-	 *                     command default
-	 * @param token        credential token used to authenticate with the remote
+	 * @param repository path to the local Git repository to push from
+	 * @param remote     name or address of the remote to push to
+	 * @param branch     branch to push; {@code null} or empty for the current one
+	 * @param token      credential token used to authenticate with the remote
+	 * @param prov       authentication provider that determines how credentials are
+	 *                   constructed
+	 * @return the outcome to show, which is an {@link PixelDataType#ERROR} noun
+	 *         with the reason when the remote did not take the branch
 	 */
-	public static void push(String repository, String remoteToPush, String branch, String token) {
-		int attempt = 1;
+	public static NounMetadata push(String repository, String remote, String branch, String token, AuthProvider prov) {
+		try (Git git = GitRepoGuard.open(new File(Utility.normalizePath(repository)))) {
+			Repository local = git.getRepository();
+			String source = ValueUtils.isBlank(branch) ? Objects.requireNonNullElse(local.getFullBranch(), "HEAD")
+					: branch;
+			// git would push another branch in place of one that is not there
+			if (!source.contains(":") && local.findRef(source) == null) {
+				return new NounMetadata("Git push error: there is no branch " + Repository.shortenRefName(source)
+						+ " with commits to push", PixelDataType.ERROR, PixelOperationType.HELP);
+			}
 
-		String gitProvider = Utility.getDIHelperProperty(Constants.GIT_PROVIDER);
-		if (gitProvider != null && !(gitProvider.isEmpty())
-				&& gitProvider.toLowerCase().equals(AuthProvider.GITLAB.toString().toLowerCase())) {
-			push(repository, remoteToPush, branch, token, AuthProvider.GITLAB, attempt);
-		} else {
-			push(repository, remoteToPush, branch, token, AuthProvider.GITHUB, attempt);
+			PushCommand push = git.push();
+			push.setRemote(remote);
+			push.add(source);
+			push.setCredentialsProvider(createLogin(token, prov));
+			push.setTransportConfigCallback(GitRepoGuard::requireNetworkAddress);
+
+			StringBuilder serverMessages = new StringBuilder();
+			for (PushResult result : push.call()) {
+				for (RemoteRefUpdate update : result.getRemoteUpdates()) {
+					if (update.getStatus() != Status.OK && update.getStatus() != Status.UP_TO_DATE) {
+						String reason = describeRefusedPush(update, result.getMessages());
+						classLogger.warn("The remote {} did not take {} from {}: {}", remote, source, repository,
+								Utility.cleanLogString(reason));
+						return new NounMetadata("Git push error: " + reason, PixelDataType.ERROR,
+								PixelOperationType.HELP);
+					}
+				}
+				serverMessages.append(result.getMessages());
+			}
+			// what the server adds, such as where to open a pull request
+			String outcome = "Git push success: " + Repository.shortenRefName(source) + "\n" + serverMessages;
+			return new NounMetadata(outcome.trim(), PixelDataType.CONST_STRING, PixelOperationType.HELP);
+		} catch (IOException | GitAPIException | JGitInternalException | IllegalArgumentException e) {
+			classLogger.error("Failed to push to remote {} for repo {}", remote, repository, e);
+			return new NounMetadata("Git push error: " + getReason(e), PixelDataType.ERROR, PixelOperationType.HELP);
 		}
 	}
 
 	/**
-	 * Opens the local repository and pushes the given branch to the named remote
-	 * using credentials derived from the supplied provider. For
-	 * {@link AuthProvider#GITLAB} an {@code oauth2}/token credential pair is used;
-	 * any other provider uses a token/empty-secret pair. The push is only performed
-	 * while {@code attempt} is less than {@code 3}, so the method is a no-op once
-	 * the attempt counter reaches that limit. Failures opening the repository or
-	 * calling the push are logged; no exception is propagated. The opened
-	 * {@link Git} handle is closed automatically via try-with-resources.
+	 * Pushes a branch for a caller that goes on whether or not the remote takes it.
+	 * A push that does not work is logged.
 	 *
 	 * @param repository   path to the local Git repository to push from
-	 * @param remoteToPush name of the remote to push to
-	 * @param branch       branch to push; added to the push command only when
-	 *                     non-{@code null} and non-empty
+	 * @param remoteToPush name or address of the remote to push to
+	 * @param branch       branch to push; {@code null} or empty for the current one
 	 * @param token        credential token used to authenticate with the remote
 	 * @param prov         authentication provider that determines how credentials
 	 *                     are constructed
@@ -122,202 +152,110 @@ public class GitPushUtils {
 	public static void push(String repository, String remoteToPush, String branch, String token, AuthProvider prov,
 			int attempt) {
 		if (attempt < 3) {
-			Boolean isGitlab = (prov == AuthProvider.GITLAB);
-
-			File dirFile = new File(Utility.normalizePath(repository));
-			try (Git thisGit = Git.open(dirFile)) {
-
-				CredentialsProvider cp = null;
-				if (isGitlab) {
-					cp = new UsernamePasswordCredentialsProvider("oauth2", token);
-				} else {
-					cp = new UsernamePasswordCredentialsProvider(token, "");
-				}
-
-				PushCommand pc = thisGit.push();
-				pc.setRemote(remoteToPush);
-				if (branch != null && !branch.isEmpty()) {
-					pc.add(branch);
-				}
-				pc.setCredentialsProvider(cp);
-				try {
-					pc.call();
-				} catch (GitAPIException e) {
-					classLogger.error("Failed to push to remote {} for repo {}", remoteToPush, repository, e);
-				}
-			} catch (IOException e) {
-				classLogger.error("Failed to open Git directory at {}", repository, e);
-			}
+			push(repository, remoteToPush, branch, token, prov);
 		}
 	}
 
+	/** Says why a remote did not take a branch. */
+	private static String describeRefusedPush(RemoteRefUpdate update, String serverMessages) {
+		String branch = Repository.shortenRefName(update.getRemoteName());
+		if (update.getStatus() == Status.REJECTED_NONFASTFORWARD
+				|| update.getStatus() == Status.REJECTED_REMOTE_CHANGED) {
+			return "the remote has commits in " + branch + " that are not here. Run git pull, then push again";
+		}
+		String reason = ValueUtils.isBlank(update.getMessage()) ? update.getStatus().toString() : update.getMessage();
+		return ("the remote refused " + branch + ": " + reason + "\n" + serverMessages).trim();
+	}
+
+	/** The reason of a failure, without JGit's own wrapper around it. */
+	private static String getReason(Exception e) {
+		return e instanceof JGitInternalException && e.getCause() != null ? e.getCause().getMessage() : e.getMessage();
+	}
+
 	/**
-	 * Opens the local repository and performs a {@code git pull} using credentials
-	 * derived from the supplied provider ({@code oauth2}/token for
-	 * {@link AuthProvider#GITLAB}, otherwise token/empty-secret). Failures opening
-	 * the repository are logged and result in the "Git is empty" error response.
-	 * The opened {@link Git} handle is closed in a {@code finally} block once the
-	 * pull has been attempted.
+	 * Pulls into a local repository with a git login, and merges what it gets. A
+	 * merge commit is made under the given name and email.
 	 *
 	 * @param repository path to the local Git repository to pull into
+	 * @param remote     name of the remote to pull from; {@code null} for the one
+	 *                   the current branch tracks, or else {@code origin}
+	 * @param branch     branch of the remote to pull; {@code null} for the one the
+	 *                   current branch tracks, or else the one with its name
 	 * @param token      credential token used to authenticate with the remote
 	 * @param prov       authentication provider that determines how credentials are
 	 *                   constructed
-	 * @return a {@link NounMetadata} describing the outcome: a success/non-success
-	 *         message when the pull completes, an {@link PixelDataType#ERROR} noun
-	 *         carrying the exception text if the pull throws, or an
-	 *         {@link PixelDataType#ERROR} "Git is empty" noun if the repository
-	 *         could not be opened
+	 * @param author     the name for a merge commit
+	 * @param email      the email for a merge commit
+	 * @return the outcome to show, which is an {@link PixelDataType#ERROR} noun
+	 *         with the reason when the pull did not finish
 	 */
-	public static NounMetadata pull(String repository, String token, AuthProvider prov) {
-		Boolean isGitlab = null;
-		if (prov.toString().equals(AuthProvider.GITLAB.toString())) {
-			isGitlab = true;
-		} else {
-			isGitlab = false;
-		}
+	public static NounMetadata pull(String repository, String remote, String branch, String token, AuthProvider prov,
+			String author, String email) {
+		try (Git git = GitRepoGuard.open(new File(Utility.normalizePath(repository)))) {
+			// a merge commit takes its name from the settings, which are not saved here
+			Config settings = git.getRepository().getConfig();
+			settings.setString(ConfigConstants.CONFIG_USER_SECTION, null, ConfigConstants.CONFIG_KEY_NAME, author);
+			settings.setString(ConfigConstants.CONFIG_USER_SECTION, null, ConfigConstants.CONFIG_KEY_EMAIL, email);
 
-		File dirFile = new File(Utility.normalizePath(repository));
-		Git thisGit = null;
-		try {
-			thisGit = Git.open(dirFile);
-		} catch (IOException e) {
-			classLogger.error("Failed to open Git directory at {}", repository, e);
-		}
-		CredentialsProvider cp = null;
-		if (isGitlab) {
-			cp = new UsernamePasswordCredentialsProvider("oauth2", token);
-		} else {
-			cp = new UsernamePasswordCredentialsProvider(token, "");
-		}
+			PullCommand pull = git.pull();
+			pull.setRemote(remote);
+			pull.setRemoteBranchName(branch);
+			pull.setCredentialsProvider(createLogin(token, prov));
+			pull.setTransportConfigCallback(GitRepoGuard::requireNetworkAddress);
+			pull.setRecurseSubmodules(FetchRecurseSubmodulesMode.NO);
 
-		if (thisGit != null) {
-			PullCommand pc = thisGit.pull();
-			pc.setCredentialsProvider(cp);
-			try {
-				PullResult pr = pc.call();
-				if (pr.isSuccessful()) {
-					return new NounMetadata("Git Pulled: " + pr.isSuccessful(), PixelDataType.CONST_STRING,
-							PixelOperationType.HELP);
-				} else {
-					return new NounMetadata("Git pull error", PixelDataType.CONST_STRING, PixelOperationType.HELP);
-				}
-			} catch (GitAPIException e) {
-				classLogger.error("Failed to pull from remote for repo {}", repository, e);
-				return new NounMetadata("Git Pull Error: " + e, PixelDataType.ERROR, PixelOperationType.HELP);
-			} finally {
-				thisGit.close();
+			PullResult result = pull.call();
+			if (!result.isSuccessful()) {
+				return new NounMetadata("Git pull error: " + describeStoppedPull(result), PixelDataType.ERROR,
+						PixelOperationType.HELP);
 			}
-
+			return new NounMetadata("Git pull success: " + getPullStatus(result), PixelDataType.CONST_STRING,
+					PixelOperationType.HELP);
+		} catch (CheckoutConflictException e) {
+			classLogger.warn("The pull into {} would overwrite changes", repository, e);
+			return new NounMetadata("Git pull error: " + describeChangedFiles(e.getConflictingPaths()),
+					PixelDataType.ERROR, PixelOperationType.HELP);
+		} catch (IOException | GitAPIException | JGitInternalException | IllegalArgumentException e) {
+			classLogger.error("Failed to pull into the repository {}", repository, e);
+			return new NounMetadata("Git pull error: " + getReason(e), PixelDataType.ERROR, PixelOperationType.HELP);
 		}
-		return new NounMetadata("Git Pull Error - Git is empty ", PixelDataType.ERROR, PixelOperationType.HELP);
-
 	}
 
-	/**
-	 * Opens the local repository and checks out the given branch. If the branch
-	 * does not already exist locally (determined via
-	 * {@link #branchNameExist(Git, String)}) it is created as a new tracking branch
-	 * with its start point set to {@code origin/<branch>} and upstream mode
-	 * {@link CreateBranchCommand.SetupUpstreamMode#TRACK}; otherwise the existing
-	 * branch is simply checked out. Credentials are derived from the supplied
-	 * provider but the local checkout itself does not use them. Failures opening
-	 * the repository or listing branches are logged; the {@link Git} handle is
-	 * closed in a {@code finally} block after the checkout is attempted.
-	 *
-	 * @param repository path to the local Git repository to operate on
-	 * @param branch     name of the branch to check out or create
-	 * @param token      credential token associated with the provider
-	 * @param prov       authentication provider that determines how credentials are
-	 *                   constructed
-	 * @return a {@link NounMetadata} describing the outcome: a success message
-	 *         naming the branch, an {@link PixelDataType#ERROR} noun carrying the
-	 *         exception text if the checkout throws, or an
-	 *         {@link PixelDataType#ERROR} "Git is empty" noun if the repository
-	 *         could not be opened
-	 */
-	public static NounMetadata checkout(String repository, String branch, String token, AuthProvider prov) {
-		Boolean isGitlab = null;
-		if (prov.toString().equals(AuthProvider.GITLAB.toString())) {
-			isGitlab = true;
-		} else {
-			isGitlab = false;
-		}
-
-		File dirFile = new File(Utility.normalizePath(repository));
-		Git thisGit = null;
-		boolean exists = false;
-		try {
-			thisGit = Git.open(dirFile);
-			exists = branchNameExist(thisGit, branch);
-		} catch (IOException | GitAPIException e) {
-			classLogger.error("Failed to open Git directory or list branches for repo {}", repository, e);
-		}
-		CredentialsProvider cp = null;
-		if (isGitlab) {
-			cp = new UsernamePasswordCredentialsProvider("oauth2", token);
-		} else {
-			cp = new UsernamePasswordCredentialsProvider(token, "");
-		}
-
-		if (thisGit != null) {
-			CheckoutCommand checkout = thisGit.checkout();
-
-			if (!exists) {
-
-				checkout.setCreateBranch(true);
-				checkout.setName(branch);
-				checkout.setUpstreamMode(CreateBranchCommand.SetupUpstreamMode.TRACK);
-				checkout.setStartPoint("origin/" + branch);
-			} else {
-				checkout.setName(branch);
-			}
-			try {
-				checkout.call();
-				return new NounMetadata("Git checkout: " + branch, PixelDataType.CONST_STRING, PixelOperationType.HELP);
-			} catch (GitAPIException e) {
-				classLogger.error("Failed to checkout branch {} for repo {}", branch, repository, e);
-				return new NounMetadata("Git Checkout Error: " + e, PixelDataType.ERROR, PixelOperationType.HELP);
-			} finally {
-				thisGit.close();
-			}
-
-		}
-		return new NounMetadata("Git Checkout Error - Git is empty ", PixelDataType.ERROR, PixelOperationType.HELP);
+	/** How a pull ended, such as Fast-forward or Conflicting. */
+	private static String getPullStatus(PullResult result) {
+		return String.valueOf(result.getMergeResult() != null ? result.getMergeResult().getMergeStatus()
+				: result.getRebaseResult().getStatus());
 	}
 
-	/**
-	 * Determines whether a local branch matching the given name exists by listing
-	 * the repository branches and returning {@code true} as soon as any ref name
-	 * contains {@code branchName} as a substring.
-	 *
-	 * @param git        the open repository whose branches are listed
-	 * @param branchName branch name to search for; matched against each ref name
-	 *                   via {@link String#contains(CharSequence)}
-	 * @return {@code true} if a branch ref name contains {@code branchName},
-	 *         {@code false} otherwise
-	 * @throws GitAPIException if listing the branches fails
-	 * @author wgs
-	 * @date July 20, 2019 2:49:46 PM
-	 */
-	public static boolean branchNameExist(Git git, String branchName) throws GitAPIException {
-		List<Ref> refs = git.branchList().call();
-		for (Ref ref : refs) {
-			if (ref.getName().contains(branchName)) {
-				return true;
-			}
+	/** Says what to do about a pull that stopped, with the files it is about. */
+	private static String describeStoppedPull(PullResult result) {
+		MergeResult merge = result.getMergeResult();
+		if (merge != null && merge.getConflicts() != null) {
+			return "Resolve the conflicts in these files and commit them: "
+					+ String.join(", ", new TreeSet<>(merge.getConflicts().keySet()));
 		}
-		return false;
+		if (merge != null && merge.getFailingPaths() != null) {
+			return describeChangedFiles(merge.getFailingPaths().keySet());
+		}
+		return "it stopped with the status " + getPullStatus(result);
+	}
+
+	/** Says what to do about changes that a pull would overwrite. */
+	private static String describeChangedFiles(Collection<String> files) {
+		return "Commit or undo your changes to these files, then pull again: "
+				+ String.join(", ", new TreeSet<>(files));
 	}
 
 	/**
 	 * Clones a remote repository into {@code workingDir}, appending the derived
 	 * repository folder name to the destination. Delegates to
-	 * {@link #clone(String, String, String, AuthProvider, boolean)} with
+	 * {@link #clone(String, String, String, String, AuthProvider, boolean)} with
 	 * {@code appendFolderName} set to {@code true}.
 	 *
 	 * @param workingDir base directory into which the repository is cloned
 	 * @param repo       URI of the remote repository to clone
+	 * @param branch     branch the clone starts on; {@code null} for the default
+	 *                   one
 	 * @param token      credential token used to authenticate; may be {@code null}
 	 *                   to clone without credentials
 	 * @param prov       authentication provider that determines how credentials are
@@ -325,8 +263,20 @@ public class GitPushUtils {
 	 * @return a {@link NounMetadata} describing the clone outcome (success or
 	 *         error)
 	 */
-	public static NounMetadata clone(String workingDir, String repo, String token, AuthProvider prov) {
-		return clone(workingDir, repo, token, prov, true);
+	public static NounMetadata clone(String workingDir, String repo, String branch, String token, AuthProvider prov) {
+		return clone(workingDir, repo, branch, token, prov, true);
+	}
+
+	/**
+	 * The name of the folder a repository is cloned into: the last part of its
+	 * address, up to the first {@code .}.
+	 *
+	 * @param repo URI of the remote repository, such as
+	 *             {@code https://host/team/tools.git}
+	 * @return the folder's name, such as {@code tools}
+	 */
+	public static String getCloneFolderName(String repo) {
+		return Utility.getInstanceName(repo).split(Pattern.quote("."))[0];
 	}
 
 	/**
@@ -336,15 +286,18 @@ public class GitPushUtils {
 	 * {@code repo} (the portion before the first {@code .}); otherwise the
 	 * repository is cloned directly into {@code workingDir}. If the
 	 * {@link Constants#GIT_TRUSTED_REPO} property is configured, the clone is
-	 * rejected with an error noun unless {@code repo} starts with that trusted
-	 * prefix, and the {@link Constants#GIT_DEFAULT_BRANCH} property (when set) is
-	 * used as the branch to clone. Credentials are applied only when {@code token}
-	 * is non-{@code null} ({@code oauth2}/token for {@link AuthProvider#GITLAB},
-	 * otherwise token/empty-secret). Clone failures are logged and returned as an
-	 * error noun.
+	 * rejected with an error noun unless {@code repo} is that address or below it.
+	 * Without a {@code branch}, the clone starts on the one in the
+	 * {@link Constants#GIT_DEFAULT_BRANCH} property, or on the repository's own
+	 * default branch when it does not have that one. Credentials are applied only
+	 * when {@code token} is non-{@code null} ({@code oauth2}/token for
+	 * {@link AuthProvider#GITLAB}, otherwise token/empty-secret). Clone failures
+	 * are logged and returned as an error noun.
 	 *
 	 * @param workingDir       base directory into which the repository is cloned
 	 * @param repo             URI of the remote repository to clone
+	 * @param branch           branch the clone starts on; {@code null} for the
+	 *                         default one
 	 * @param token            credential token used to authenticate; may be
 	 *                         {@code null} to clone without credentials
 	 * @param prov             authentication provider that determines how
@@ -357,24 +310,25 @@ public class GitPushUtils {
 	 *         an unapproved registry, or an {@link PixelDataType#ERROR} noun
 	 *         carrying the exception text if the clone throws
 	 */
-	public static NounMetadata clone(String workingDir, String repo, String token, AuthProvider prov,
+	public static NounMetadata clone(String workingDir, String repo, String branch, String token, AuthProvider prov,
 			boolean appendFolderName) {
-		Boolean isGitlab = (prov == AuthProvider.GITLAB);
 		workingDir = Utility.normalizePath(workingDir);
 
 		File dirFile = null;
 		if (appendFolderName) {
-			String dirName = Utility.getInstanceName(repo).split(Pattern.quote("."))[0];
+			String dirName = getCloneFolderName(repo);
 			dirFile = new File(workingDir + FILE_SEPARATOR + dirName);
+			if (Files.isSymbolicLink(dirFile.toPath())) {
+				return new NounMetadata("Git clone error: " + dirName + " is a link to another folder",
+						PixelDataType.ERROR, PixelOperationType.HELP);
+			}
 		} else {
 			dirFile = new File(workingDir);
 		}
 
 		String trustedRepo = Utility.getDIHelperProperty(Constants.GIT_TRUSTED_REPO);
-		String defaultBranch = Utility.getDIHelperProperty(Constants.GIT_DEFAULT_BRANCH);
-
-		if (trustedRepo != null && !trustedRepo.isEmpty()) {
-			if (!repo.startsWith(trustedRepo)) {
+		if (!ValueUtils.isBlank(trustedRepo)) {
+			if (!isAtOrBelow(repo, trustedRepo)) {
 				return new NounMetadata("Git clone Error: Cloning from unapproved git registry", PixelDataType.ERROR,
 						PixelOperationType.HELP);
 			}
@@ -382,11 +336,7 @@ public class GitPushUtils {
 
 		CredentialsProvider cp = null;
 		if (token != null) {
-			if (isGitlab) {
-				cp = new UsernamePasswordCredentialsProvider("oauth2", token);
-			} else {
-				cp = new UsernamePasswordCredentialsProvider(token, "");
-			}
+			cp = createLogin(token, prov);
 			classLogger.info("Cloning project {} with {} credentials", repo, prov);
 		} else {
 			classLogger.info("Cloning project {} without any credentials", repo);
@@ -395,23 +345,98 @@ public class GitPushUtils {
 		CloneCommand clone = Git.cloneRepository();
 		clone.setURI(repo);
 		clone.setDirectory(dirFile);
+		clone.setTransportConfigCallback(GitRepoGuard::requireNetworkAddress);
 		if (cp != null) {
 			clone.setCredentialsProvider(cp);
 		}
-		if (trustedRepo != null && !trustedRepo.isEmpty()) {
-			if (defaultBranch != null && !defaultBranch.isEmpty()) {
-				clone.setBranch(defaultBranch);
-			}
-		}
 
 		try {
+			// without a branch, the clone starts on the repository's own default one
+			clone.setBranch(branch == null ? findDefaultBranch(repo, cp) : branch);
 			clone.call();
 			return new NounMetadata("Git clone success: " + repo, PixelDataType.CONST_STRING, PixelOperationType.HELP);
-		} catch (GitAPIException e) {
+		} catch (GitAPIException | IllegalArgumentException e) {
 			classLogger.error("Failed to clone repo {} to {}", repo, dirFile, e);
-			return new NounMetadata("Git clone error: " + e, PixelDataType.ERROR, PixelOperationType.HELP);
+			return new NounMetadata("Git clone error: " + getReason(e), PixelDataType.ERROR, PixelOperationType.HELP);
 		}
 
+	}
+
+	/**
+	 * Finds the branch a clone starts on when none is named: the one in the
+	 * {@link Constants#GIT_DEFAULT_BRANCH} property, in a repository that has it.
+	 *
+	 * @param repo  the address of the repository
+	 * @param login the login to read its branches with, or null for none
+	 * @return the branch, or null for the repository's own default one
+	 * @throws GitAPIException if the branches of the repository cannot be read
+	 */
+	private static String findDefaultBranch(String repo, CredentialsProvider login) throws GitAPIException {
+		String branch = ValueUtils.trimToNull(Utility.getDIHelperProperty(Constants.GIT_DEFAULT_BRANCH));
+		if (branch == null) {
+			return null;
+		}
+		boolean hasBranch = Git.lsRemoteRepository().setRemote(repo).setHeads(true).setCredentialsProvider(login)
+				.setTransportConfigCallback(GitRepoGuard::requireNetworkAddress).call().stream()
+				.anyMatch(ref -> ref.getName().equals("refs/heads/" + branch));
+		return hasBranch ? branch : null;
+	}
+
+	/**
+	 * Whether a repository is at an address or anywhere below it. Names count as a
+	 * whole: {@code https://host/team} has {@code https://host/team/sub/tools.git}
+	 * below it, and not {@code https://host/team-two/tools.git}.
+	 *
+	 * @param repo    the address of the repository
+	 * @param address the address it has to be at or below
+	 * @return whether it is; an address with {@code ..} in its path never is
+	 */
+	private static boolean isAtOrBelow(String repo, String address) {
+		String folder = address.endsWith("/") ? address : address + "/";
+		if (!repo.startsWith(folder)) {
+			return repo.equals(address) || repo.equals(address + ".git");
+		}
+		try {
+			// the path is decoded, as the git server reads it
+			return !List.of(new URIish(repo).getPath().split("/")).contains("..");
+		} catch (URISyntaxException e) {
+			return false;
+		}
+	}
+
+	/**
+	 * Makes the login for a git server out of a user's access token, in the form
+	 * the provider expects.
+	 *
+	 * @param token    the access token of the user
+	 * @param provider the provider the token is from
+	 * @return the login
+	 */
+	private static CredentialsProvider createLogin(String token, AuthProvider provider) {
+		if (provider == AuthProvider.GITLAB) {
+			return new UsernamePasswordCredentialsProvider("oauth2", token);
+		}
+		if (provider == AuthProvider.GITHUB) {
+			return new GitHubLogin(token);
+		}
+		return new UsernamePasswordCredentialsProvider(token, "");
+	}
+
+	/**
+	 * A user's GitHub login, which only GitHub itself gets. The address of a remote
+	 * is a setting of the project, and git can also be told to use another one in
+	 * its place, so the address checked is the one that asks for the login.
+	 */
+	static final class GitHubLogin extends UsernamePasswordCredentialsProvider {
+
+		GitHubLogin(String token) {
+			super(token, "");
+		}
+
+		@Override
+		public boolean get(URIish address, CredentialItem... items) {
+			return GitRepoGuard.isGitHubAddress(address) && super.get(address, items);
+		}
 	}
 
 }

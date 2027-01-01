@@ -34,7 +34,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.URI;
 import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
 import java.nio.file.FileVisitResult;
@@ -99,7 +98,7 @@ public final class ZipUtils {
 	 */
 	public static final String ZIP_MAX_ENTRIES = "ZIP_MAX_ENTRIES";
 
-	// how many zips inside zips unzipNested will open
+	/** How many levels of zips inside zips {@link #unzipNested} opens. */
 	public static final int MAX_NESTED_ZIP_DEPTH = 5;
 
 	/**
@@ -111,10 +110,9 @@ public final class ZipUtils {
 
 	/**
 	 * RDF_Map key for the most a zip may expand to as a multiple of its own size,
-	 * held once more than 100 MB is extracted. Defaults to 1,000: a zip whose
-	 * entries do not share their compressed data cannot pass about 1,032, the most
-	 * DEFLATE compresses, so the default refuses bombs that reuse compressed data
-	 * and ones built from long runs of one byte.
+	 * held once more than 100 MB is extracted. Defaults to 1,000, which is close to
+	 * 1,032, the most DEFLATE can compress, so a zip of ordinary files stays far
+	 * below it.
 	 */
 	public static final String ZIP_MAX_COMPRESSION_RATIO = "ZIP_MAX_COMPRESSION_RATIO";
 
@@ -152,7 +150,8 @@ public final class ZipUtils {
 	/**
 	 * Zips a folder into a new zip file, with the folder itself as the zip's top
 	 * level entry, and returns the zip still open so more entries can be added. The
-	 * caller closes it. Empty folders add no entry.
+	 * caller closes it. Empty folders add no entry, and neither do symbolic links
+	 * that lead out of the folder.
 	 *
 	 * @param folderPath  the folder to zip
 	 * @param zipFilePath where the zip file is written, replacing any file there
@@ -169,7 +168,9 @@ public final class ZipUtils {
 	 * Zips a folder into a new zip file, with the folder itself as the zip's top
 	 * level entry, leaving out the folders and files whose paths in the zip are
 	 * listed to ignore, and returns the zip still open so more entries can be
-	 * added. The caller closes it. Empty folders add no entry.
+	 * added. The caller closes it. Empty folders add no entry, and neither do
+	 * symbolic links that lead out of the folder, nor the new zip file when it is
+	 * written into the folder.
 	 *
 	 * @param folderPath  the folder to zip
 	 * @param zipFilePath where the zip file is written, replacing any file there
@@ -195,10 +196,17 @@ public final class ZipUtils {
 		try {
 			classLogger.info("Creating zip '{}' from folder '{}' (ignored directories: {}, ignored files: {})",
 					zipFilePath, folderPath, ignoreDirs, ignoreFiles);
-			addAllToZip(dir, zos, null, ignoreDirs, ignoreFiles);
+			addAllToZip(dir.toPath(), dir, zos, new File(zipFilePath), null, ignoreDirs, ignoreFiles);
 		} catch (Exception e) {
 			classLogger.error("Failed to add folder '{}' to zip file '{}'", folderPath, zipFilePath, e);
-			throw new IllegalArgumentException("Could not add folder to zip. See logs for details.");
+			// the caller does not get the zip, so it is closed and removed here
+			try {
+				zos.close();
+			} catch (IOException closeFailure) {
+				classLogger.warn("Failed to close zip file '{}'", zipFilePath, closeFailure);
+			}
+			FileUtils.deleteQuietly(new File(zipFilePath));
+			throw new IllegalArgumentException("Could not add folder to zip. See logs for details.", e);
 		}
 		return zos;
 	}
@@ -213,23 +221,7 @@ public final class ZipUtils {
 	 *                               zip
 	 */
 	public static void addToZipFile(File file, ZipOutputStream zos) throws FileNotFoundException, IOException {
-		ZipEntry zipEntry = new ZipEntry(file.getName());
-		zos.putNextEntry(zipEntry);
-
-		FileInputStream fis = null;
-		try {
-			byte[] buffer = new byte[BUFFER_SIZE];
-			int length;
-			fis = new FileInputStream(file);
-			while ((length = fis.read(buffer)) >= 0) {
-				zos.write(buffer, 0, length);
-			}
-		} finally {
-			if (fis != null) {
-				fis.close();
-			}
-		}
-		zos.closeEntry();
+		addToZipFile(file, zos, null);
 	}
 
 	/**
@@ -292,19 +284,23 @@ public final class ZipUtils {
 	/**
 	 * Adds a file, or a folder and everything in it, to a zip under a prefix,
 	 * leaving out the folders and files whose paths in the zip are listed to
-	 * ignore. Empty folders add no entry.
+	 * ignore. Empty folders add no entry, and neither do symbolic links that lead
+	 * out of the folder being zipped, nor the zip file itself.
 	 *
+	 * @param folder      the folder being zipped, which everything has to be in
 	 * @param file        the file or folder to add
 	 * @param zos         the open zip
+	 * @param zipFile     the file the zip is written to
 	 * @param prefix      the path in the zip of the folder holding the file, or
 	 *                    null at the zip's top level
 	 * @param ignoreDirs  paths in the zip of folders to leave out, or null for none
 	 * @param ignoreFiles paths in the zip of files to leave out, or null for none
 	 * @throws FileNotFoundException if a file disappears while it is added
-	 * @throws IOException           if a file cannot be read or written to the zip
+	 * @throws IOException           if a file or folder cannot be read, or written
+	 *                               to the zip
 	 */
-	private static void addAllToZip(File file, ZipOutputStream zos, String prefix, List<String> ignoreDirs,
-			List<String> ignoreFiles) throws FileNotFoundException, IOException {
+	private static void addAllToZip(Path folder, File file, ZipOutputStream zos, File zipFile, String prefix,
+			List<String> ignoreDirs, List<String> ignoreFiles) throws FileNotFoundException, IOException {
 		if (file.isDirectory()) {
 			String subPrefix = file.getName();
 			if (prefix != null) {
@@ -313,11 +309,16 @@ public final class ZipUtils {
 			// make sure its not in the ignore list of folders
 			if (ignoreDirs == null || !ignoreDirs.contains(subPrefix)) {
 				File[] files = file.listFiles();
+				if (files == null) {
+					throw new IOException("Cannot read the folder " + subPrefix);
+				}
 				for (File subF : files) {
-					addAllToZip(subF, zos, subPrefix, ignoreDirs, ignoreFiles);
+					if (!Utility.isLinkOutOfFolder(folder, subF.toPath())) {
+						addAllToZip(folder, subF, zos, zipFile, subPrefix, ignoreDirs, ignoreFiles);
+					}
 				}
 			}
-		} else {
+		} else if (!file.getName().equals(zipFile.getName()) || !Files.isSameFile(file.toPath(), zipFile.toPath())) {
 			String fileName = file.getName();
 			if (prefix != null) {
 				fileName = prefix + FILE_SEPARATOR + file.getName();
@@ -369,7 +370,19 @@ public final class ZipUtils {
 		}
 	}
 
-	// extracts under a shared budget; the caller rolls back on failure
+	/**
+	 * Extracts a zip under a budget that other zips can share. The caller undoes
+	 * the budget when it fails.
+	 *
+	 * @param zipFilePath the zip file
+	 * @param destination the folder to extract into
+	 * @param budget      what may still be extracted, and what was created so far
+	 * @return the zip's directories under {@code DIR} and its files under
+	 *         {@code FILE}, as paths relative to the folder
+	 * @throws ZipException if an entry would land outside the folder or the budget
+	 *                      is used up
+	 * @throws IOException  if the zip cannot be read or an entry cannot be written
+	 */
 	private static Map<String, List<String>> unzip(String zipFilePath, String destination, Budget budget)
 			throws IOException {
 		Path zip = Paths.get(Utility.normalizePath(zipFilePath));
@@ -387,8 +400,19 @@ public final class ZipUtils {
 		return listFilesInZip(Paths.get(zipFilePath));
 	}
 
-	// unzip, then unzip each zip it held into its own new folder beside it (limited depth, one shared budget and rollback);
-	// returns the absolute paths of the files that are not zips
+	/**
+	 * Extracts a zip file into a folder, and each zip inside it into a new folder
+	 * of its own beside it, down to {@link #MAX_NESTED_ZIP_DEPTH} levels. All of
+	 * them share this server's extraction limits. When one is refused, the files
+	 * and folders created for any of them are removed.
+	 *
+	 * @param zipFilePath the zip file
+	 * @param destination the folder to extract into
+	 * @return the absolute path of each extracted file that is not a zip
+	 * @throws ZipException if an entry would land outside its folder, the zips pass
+	 *                      a limit together, or there are too many levels of zips
+	 * @throws IOException  if a zip cannot be read or an entry cannot be written
+	 */
 	public static List<String> unzipNested(String zipFilePath, String destination) throws IOException {
 		Budget budget = new Budget();
 		try {
@@ -399,6 +423,20 @@ public final class ZipUtils {
 		}
 	}
 
+	/**
+	 * Extracts a zip and every zip inside it, each into a folder of its own. All of
+	 * them share one budget, so many small zips cannot take more than one large
+	 * one.
+	 *
+	 * @param zipFilePath the full path of the zip
+	 * @param destination the folder to extract to
+	 * @param depth       how many zips this one is inside of
+	 * @param budget      what is left of the size and the number of files, and what
+	 *                    was made so far
+	 * @return the full path of each file that is no zip
+	 * @throws IOException when a zip cannot be extracted, or there are too many
+	 *                     levels or too much in it
+	 */
 	private static List<String> unzipNested(String zipFilePath, String destination, int depth, Budget budget)
 			throws IOException {
 		if (depth > MAX_NESTED_ZIP_DEPTH) {
@@ -414,7 +452,8 @@ public final class ZipUtils {
 				if (base.length() > 100) {
 					base = base.substring(0, 100);
 				}
-				// a new folder so a sibling named like the zip, or a file named ".zip", never collides
+				// a new folder so a sibling named like the
+				// zip, or a file named ".zip", never collides
 				Path nested = Files.createTempDirectory(extracted.getParent(), (base.isEmpty() ? "zip" : base) + "-");
 				budget.created.add(nested);
 				files.addAll(unzipNested(extracted.toString(), nested.toString(), depth + 1, budget));
@@ -577,6 +616,8 @@ public final class ZipUtils {
 		 * @param zip         the zip file
 		 * @param destination the folder to extract into
 		 * @param entryCount  how many entries the zip holds
+		 * @param budget      what may still be extracted, which the zip's entries are
+		 *                    counted against
 		 * @throws IOException if the zip has too many entries or the folder cannot be
 		 *                     created
 		 */
@@ -710,7 +751,10 @@ public final class ZipUtils {
 		}
 	}
 
-	// what one call may extract in total across all its zips (nested ones included), and what it created, for rollback
+	/**
+	 * What one call may extract in total across all its zips, nested ones included,
+	 * and what it created, so that can be removed when the call fails.
+	 */
 	private static final class Budget {
 
 		private final long maxEntries = limit(ZIP_MAX_ENTRIES, DEFAULT_MAX_ENTRIES);
@@ -719,6 +763,12 @@ public final class ZipUtils {
 		private long entries = 0;
 		private long bytes = 0;
 
+		/**
+		 * Counts the entries of a zip that is about to be extracted.
+		 *
+		 * @param count how many entries it holds
+		 * @throws ZipException when there are more than the limit in total
+		 */
 		private void addEntries(int count) throws ZipException {
 			entries += count;
 			if (entries > maxEntries) {
@@ -727,6 +777,12 @@ public final class ZipUtils {
 			}
 		}
 
+		/**
+		 * Counts bytes that were read from a zip, before they are written.
+		 *
+		 * @param count how many bytes
+		 * @throws ZipException when there are more than the limit in total
+		 */
 		private void addBytes(long count) throws ZipException {
 			bytes += count;
 			if (bytes > maxBytes) {
@@ -735,9 +791,13 @@ public final class ZipUtils {
 			}
 		}
 
-		// removes what was created, newest first, after a failure
+		/**
+		 * Removes what was created, newest first. What cannot be removed is logged.
+		 *
+		 * @param cause the failure of the extraction
+		 */
 		private void undo(Exception cause) {
-			classLogger.warn("Removing what was extracted after the extraction failed: {}", cause.getMessage());
+			classLogger.warn("Removing what was extracted after the extraction failed", cause);
 			for (int i = created.size() - 1; i >= 0; i--) {
 				deleteQuietly(created.get(i));
 			}
@@ -758,8 +818,9 @@ public final class ZipUtils {
 		List<String> dirs = new ArrayList<>();
 		List<String> files = new ArrayList<>();
 		try {
-			// need to tell that this is a zip (jar)
-			zipFs = FileSystems.newFileSystem(URI.create("jar:" + fromZip.toUri().toString()), Map.of());
+			// opened by its path, so each call reads the zip through a file system of its
+			// own
+			zipFs = FileSystems.newFileSystem(fromZip, Map.of());
 			for (Path root : zipFs.getRootDirectories()) {
 				Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
 					@Override

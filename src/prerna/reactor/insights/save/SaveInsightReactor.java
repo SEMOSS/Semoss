@@ -41,7 +41,6 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -68,6 +67,7 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.usertracking.UserTrackingUtils;
 import prerna.util.AssetUtility;
+import prerna.util.FileSystemUtil;
 import prerna.util.MosfetSyncHelper;
 import prerna.util.Utility;
 import prerna.util.git.GitPushUtils;
@@ -259,9 +259,9 @@ public class SaveInsightReactor extends AbstractInsightReactor {
 				+ DIR_SEPARATOR + newInsightId);
 		if (tempInsightFolder.exists()) {
 			try {
-				logger.info(stepCounter + ") Moving assets...");
-				FileUtils.copyDirectory(tempInsightFolder, newInsightFolder);
-				logger.info(stepCounter + ") Done...");
+				logger.info("{}) Moving assets...", stepCounter);
+				FileSystemUtil.copyDirectory(tempInsightFolder, newInsightFolder, tempInsightFolder.getPath());
+				logger.info("{}) Done...", stepCounter);
 			} catch (IOException e) {
 				SaveInsightReactor.classLogger.error("Failed to copy the assets of insight {} from {} to {}",
 						newInsightId, tempInsightFolder, newInsightFolder, e);

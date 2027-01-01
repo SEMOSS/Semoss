@@ -53,19 +53,17 @@ import java.sql.Timestamp;
 import java.text.DecimalFormat;
 import java.text.Normalizer;
 import java.text.Normalizer.Form;
-import java.text.ParseException;
-import java.text.SimpleDateFormat;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Date;
 import java.util.HashSet;
 import java.util.Hashtable;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
@@ -80,10 +78,6 @@ import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
 
 import org.apache.commons.io.FilenameUtils;
-import org.apache.commons.text.translate.AggregateTranslator;
-import org.apache.commons.text.translate.CharSequenceTranslator;
-import org.apache.commons.text.translate.JavaUnicodeEscaper;
-import org.apache.commons.text.translate.LookupTranslator;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.poi.ss.usermodel.Workbook;
@@ -116,6 +110,7 @@ import prerna.engine.impl.pipeline.EngineProxyFactory;
 import prerna.om.IStringExportProcessor;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
+import prerna.query.parsers.PropertiesTextParser;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.om.task.ITask;
 import prerna.sablecc2.om.task.TaskUtility;
@@ -134,21 +129,15 @@ public final class Utility {
 	// A query parameter such as @Title@, or @Title-value@ where the value can hold
 	// slashes, dots and colons
 	private static final String SPECIFIED_PATTERN = "[@]{1}\\w+[-]*[\\w/.:]+[@]";
-	// Writes a value the way Properties.load reads it back: a backslash and the
-	// control characters Properties.load knows by letter are escaped by letter, and
-	// every other character outside printable ASCII becomes a unicode escape
-	private static final CharSequenceTranslator PROPERTY_VALUE_ESCAPER = new AggregateTranslator(new LookupTranslator(
-			Map.<CharSequence, CharSequence>of("\\", "\\\\", "\t", "\\t", "\n", "\\n", "\r", "\\r", "\f", "\\f")),
-			JavaUnicodeEscaper.outsideOf(0x20, 0x7e));
 
 	/**
-	 * Matches the given query against a specified pattern. While the next substring
-	 * of the query matches a part of the pattern, set substring as the key with
-	 * EMPTY constants (@@) as the value
-	 * 
-	 * @param Query.
-	 * 
-	 * @return Hashtable of queries to be replaced
+	 * Finds the parameters in a query. A parameter is a name between two at signs,
+	 * such as {@code @Title@}, or a name with a value, such as
+	 * {@code @Title-http://x/y@}.
+	 *
+	 * @param query the query
+	 * @return each parameter's text without its at signs, mapped to
+	 *         {@link Constants#EMPTY}
 	 */
 	public static Hashtable getParams(String query) {
 		Hashtable paramHash = new Hashtable();
@@ -167,10 +156,13 @@ public final class Utility {
 	}
 
 	/**
-	 * This is to remove scripts from being passed
-	 * 
-	 * @param stringToNormalize
-	 * @return
+	 * Makes text from a user safe to show in a page and to place in a SQL string.
+	 * Scripts and other unsafe HTML are removed, while formatting, links, blocks,
+	 * styles, images and tables stay, and the result is escaped for SQL as
+	 * {@link #inputSQLSanitizer(String)} does.
+	 *
+	 * @param stringToNormalize the text, or null
+	 * @return the safe text, or null for null
 	 */
 	public static String inputSanitizer(String stringToNormalize) {
 		if (stringToNormalize == null) {
@@ -185,10 +177,11 @@ public final class Utility {
 	}
 
 	/**
-	 * This is to remove sql injection from strings
-	 * 
-	 * @param stringToNormalize
-	 * @return
+	 * Escapes text for use inside a quoted SQL string, so a quote in it cannot end
+	 * the string.
+	 *
+	 * @param stringToNormalize the text, or null
+	 * @return the escaped text, or null for null
 	 */
 	public static String inputSQLSanitizer(String stringToNormalize) {
 		if (stringToNormalize == null) {
@@ -201,35 +194,30 @@ public final class Utility {
 	}
 
 	/**
-	 * Get the Base Folder
-	 * 
-	 * @return
+	 * Reads the folder SEMOSS is installed in, from the setting
+	 * {@link Constants#BASE_FOLDER}.
+	 *
+	 * @return the path of the folder, or null when it is not set
 	 */
 	public static String getBaseFolder() {
 		return getDIHelperProperty(Constants.BASE_FOLDER);
 	}
 
 	/**
-	 * 
-	 * @return
+	 * Reads the folder that holds the files of open insights, from the setting
+	 * {@link Constants#INSIGHT_CACHE_DIR}.
+	 *
+	 * @return the path of the folder, or null when it is not set
 	 */
 	public static String getInsightCacheDir() {
 		return getDIHelperProperty(Constants.INSIGHT_CACHE_DIR);
 	}
 
 	/**
-	 * 
-	 * @return
-	 */
-	public static String getCsvInsightCacheDir() {
-		return getDIHelperProperty(Constants.CSV_INSIGHT_CACHE_FOLDER);
-	}
-
-	/**
-	 * Get any property from DIHelper
-	 * 
-	 * @param prop
-	 * @return
+	 * Reads a setting of the server, such as one from RDF_Map.prop.
+	 *
+	 * @param prop the setting's name
+	 * @return its value, or null when it is not set
 	 */
 	public static String getDIHelperProperty(String prop) {
 		if (DIHelper.getInstance() == null) {
@@ -239,13 +227,12 @@ public final class Utility {
 	}
 
 	/**
-	 * Matches the given query against a specified pattern. While the next substring
-	 * of the query matches a part of the pattern, set substring as the key with
-	 * EMPTY constants (@@) as the value
-	 * 
-	 * @param Query.
-	 * 
-	 * @return Hashtable of queries to be replaced
+	 * Reduces each parameter of a query that carries a value to its name, so
+	 * {@code @Title-value@} becomes {@code @Title@}. The name is the part before
+	 * the first dash.
+	 *
+	 * @param query the query
+	 * @return the query with only plain parameters in it
 	 */
 	public static String normalizeParam(String query) {
 		Map<String, List<Object>> paramHash = new Hashtable<>();
@@ -271,12 +258,13 @@ public final class Utility {
 	}
 
 	/**
-	 * Gets the param hash and replaces certain queries
-	 * 
-	 * @param Original  query
-	 * @param Hashtable of format [String to be replaced] [Replacement]
-	 * 
-	 * @return If applicable, returns the replaced query
+	 * Replaces each parameter of a query with the first of its values. A parameter
+	 * whose value is {@link Constants#EMPTY} stays in the query as it is.
+	 *
+	 * @param query     the query, with its parameters between at signs
+	 * @param paramHash the values of each parameter, by its text without the at
+	 *                  signs
+	 * @return the query with its parameters filled in
 	 */
 	public static String fillParam(String query, Map<String, List<Object>> paramHash) {
 		// NOTE: this process always assumes only one parameter is selected
@@ -298,12 +286,13 @@ public final class Utility {
 	}
 
 	/**
-	 * Gets the param hash and replaces certain queries
-	 * 
-	 * @param Original  query
-	 * @param Hashtable of format [String to be replaced] [Replacement]
-	 * 
-	 * @return If applicable, returns the replaced query
+	 * Replaces each parameter of a query with its value. A parameter whose value is
+	 * {@link Constants#EMPTY} stays in the query as it is.
+	 *
+	 * @param query     the query, with its parameters between at signs
+	 * @param paramHash the value of each parameter, by its text without the at
+	 *                  signs
+	 * @return the query with its parameters filled in
 	 */
 	public static String fillParam2(String query, Map<String, String> paramHash) {
 		// NOTE: this process always assumes only one parameter is selected
@@ -315,7 +304,6 @@ public final class Utility {
 		while (keys.hasNext()) {
 			String key = (String) keys.next();
 			String value = paramHash.get(key);
-//			classLogger.debug("Replacing " + key + "<<>>" + value + query.indexOf("@" + key + "@"));
 			if (!value.equalsIgnoreCase(Constants.EMPTY)) {
 				query = query.replace("@" + key + "@", value);
 			}
@@ -325,12 +313,11 @@ public final class Utility {
 	}
 
 	/**
-	 * Splits up a URI into tokens based on "/" character and uses logic to return
-	 * the instance name.
-	 * 
-	 * @param String URI to be split into tokens.
-	 * 
-	 * @return String Instance name.
+	 * Gives the last part of a URI, which is the name of the instance:
+	 * {@code Avatar} for {@code http://semoss.org/ontologies/Concept/Title/Avatar}.
+	 *
+	 * @param uri the URI
+	 * @return its last part, or null when it has no parts
 	 */
 	public static String getInstanceName(String uri) {
 		StringTokenizer tokens = new StringTokenizer(uri + "", "/");
@@ -352,12 +339,11 @@ public final class Utility {
 	}
 
 	/**
-	 * Splits up a URI into tokens based on "/" delimiter and uses logic to return
-	 * the class name.
-	 * 
-	 * @param URI.
-	 * 
-	 * @return Name of class.
+	 * Gives the second to last part of a URI, which is the name of the class:
+	 * {@code Title} for {@code http://semoss.org/ontologies/Concept/Title/Avatar}.
+	 *
+	 * @param uri the URI
+	 * @return its second to last part, or null when it has fewer than two parts
 	 */
 	public static String getClassName(String uri) {
 		// there are three patterns
@@ -385,9 +371,9 @@ public final class Utility {
 	}
 
 	/**
-	 * Increases the counter and gets the next ID for a URI.
-	 * 
-	 * @return Next ID
+	 * Raises the shared counter {@link #id} and makes a blank URI that ends in it.
+	 *
+	 * @return the URI, which starts with {@link Constants#BLANK_URL}
 	 */
 	public static String getNextID() {
 		id++;
@@ -395,12 +381,12 @@ public final class Utility {
 	}
 
 	/**
-	 * Gets the instance and class names for a specified URI and creates the
-	 * qualified class name.
-	 * 
-	 * @param URI.
-	 * 
-	 * @return Qualified URI.
+	 * Gives the URI of an instance's class, which is the instance's URI without its
+	 * last part: {@code http://semoss.org/ontologies/Concept/Title} for
+	 * {@code http://semoss.org/ontologies/Concept/Title/Avatar}.
+	 *
+	 * @param uri the URI of the instance
+	 * @return the URI of its class
 	 */
 	public static String getQualifiedClassName(String uri) {
 		// there are three patterns
@@ -427,11 +413,14 @@ public final class Utility {
 	}
 
 	/**
-	 * Makes sure that the file we are creating is in fact unique
-	 * 
-	 * @param directory
-	 * @param fileLocation
-	 * @return
+	 * Builds the path of a file that does not exist yet in a folder. When the name
+	 * is taken, a number is added to it, such as {@code report (2).csv}. For an H2
+	 * file the number goes before {@code .mv.db}, since H2 needs that ending. The
+	 * file itself is not created.
+	 *
+	 * @param directory    the folder
+	 * @param fileLocation the file's name, or a path whose last part is its name
+	 * @return the absolute path of the file
 	 */
 	public static String getUniqueFilePath(String directory, String fileLocation) {
 		String fileName = Utility.normalizePath(FilenameUtils.getBaseName(fileLocation).trim());
@@ -456,27 +445,33 @@ public final class Utility {
 	}
 
 	/**
-	 * Cleans a string based on certain patterns
-	 * 
-	 * @param Original string
-	 * @param If       true, replace forward slashes ("/") with dashes ("-")
-	 * 
-	 * @return Cleaned string
+	 * Cleans text for use as a name in RDF. This is
+	 * {@link #cleanString(String, boolean, boolean, boolean)} for RDF text that is
+	 * not a property value.
+	 *
+	 * @param original            the text
+	 * @param replaceForwardSlash whether a forward slash becomes a dash
+	 * @return the cleaned text
 	 */
 	public static String cleanString(String original, boolean replaceForwardSlash) {
 		return cleanString(original, replaceForwardSlash, true, false);
 	}
 
 	/**
-	 * Cleans a string based on certain patterns
-	 * 
-	 * @param Original      string
-	 * @param If            true, replace forward slashes ("/") with dashes ("-")
-	 * @param replaceForRDF If true, replace double quote with single quote and
-	 *                      replace space with underscore. For RDBMS this should be
-	 *                      false
-	 * 
-	 * @return Cleaned string
+	 * Cleans text for use as a name. The text is trimmed, each run of spaces and
+	 * tabs becomes one underscore, curly and angle brackets become parentheses, a
+	 * vertical bar becomes a dash, a line feed becomes a space and an apostrophe is
+	 * left out.
+	 *
+	 * @param original            the text
+	 * @param replaceForwardSlash whether a forward slash becomes a dash, when the
+	 *                            text is not a property value
+	 * @param replaceForRDF       whether a double quote becomes an apostrophe, for
+	 *                            RDF
+	 * @param property            whether the text is a property value, which keeps
+	 *                            its forward slashes and backslashes; in any other
+	 *                            text a backslash becomes a dash
+	 * @return the cleaned text
 	 */
 	public static String cleanString(String original, boolean replaceForwardSlash, boolean replaceForRDF,
 			boolean property) {
@@ -509,6 +504,15 @@ public final class Utility {
 		return retString;
 	}
 
+	/**
+	 * Cleans text for use as the name of a variable, such as one in a SPARQL query.
+	 * It is cleaned with {@link #cleanString(String, boolean)}, and then commas,
+	 * percent signs, dashes and parentheses are left out, an ampersand becomes the
+	 * word and, and each run of underscores becomes one.
+	 *
+	 * @param original the text
+	 * @return the cleaned text
+	 */
 	public static String cleanVariableString(String original) {
 		String cleaned = cleanString(original, true);
 		cleaned = cleaned.replace(",", "");
@@ -524,6 +528,14 @@ public final class Utility {
 		return cleaned;
 	}
 
+	/**
+	 * Reduces text to letters, digits and underscores, for use as a name such as
+	 * that of a table. A space becomes an underscore, any other character is left
+	 * out, and each run of underscores becomes one.
+	 *
+	 * @param s the text
+	 * @return the reduced text
+	 */
 	public static String makeAlphaNumeric(String s) {
 		s = s.trim();
 		s = s.replace(" ", "_");
@@ -534,6 +546,14 @@ public final class Utility {
 		return s;
 	}
 
+	/**
+	 * Cleans text for use as the name of a relationship in RDF. It is cleaned with
+	 * {@link #cleanString(String, boolean)}, and then parentheses, commas, question
+	 * marks and ampersands are left out.
+	 *
+	 * @param original the text
+	 * @return the cleaned text
+	 */
 	public static String cleanPredicateString(String original) {
 		String cleaned = cleanString(original, true);
 		cleaned = cleaned.replaceAll("[()]", "");
@@ -544,10 +564,11 @@ public final class Utility {
 	}
 
 	/**
-	 * Creates an excel workbook
-	 * 
-	 * @param wb      XSSFWorkbook to write to
-	 * @param fileLoc String containing the path to save the workbook
+	 * Writes an Excel workbook to a file, and makes the file's folder when it does
+	 * not exist. A failure to write is logged and not thrown.
+	 *
+	 * @param wb           the workbook
+	 * @param fileLocation the path of the file
 	 */
 	public static void writeWorkbook(Workbook wb, String fileLocation) {
 		fileLocation = Utility.normalizePath(fileLocation);
@@ -568,12 +589,14 @@ public final class Utility {
 	}
 
 	/**
-	 * Gets the vector of uris from first variable returned from the query
-	 * 
-	 * @param raw    TODO
-	 * @param sparql
-	 * @param eng
-	 * @return Vector of uris associated with first variale returned from the query
+	 * Runs a query and collects the first value of each row as text. A failure is
+	 * logged and not thrown, and the values read before it are returned.
+	 *
+	 * @param query  the query
+	 * @param engine the database to run it on
+	 * @param raw    whether to read the raw values, such as full URIs in an RDF
+	 *               database, and not the cleaned ones
+	 * @return the first value of each row, null where the row has none
 	 */
 	public static Vector<String> getVectorOfReturn(String query, IDatabaseEngine engine, Boolean raw) {
 		Vector<String> retArray = new Vector<>();
@@ -600,12 +623,14 @@ public final class Utility {
 	}
 
 	/**
-	 * Gets the vector of uris from first variable returned from the query
-	 * 
-	 * @param raw    TODO
-	 * @param sparql
-	 * @param eng
-	 * @return Vector of uris associated with first variale returned from the query
+	 * Runs a query and collects its rows as text. A failure is logged and not
+	 * thrown, and the rows read before it are returned.
+	 *
+	 * @param query  the query
+	 * @param engine the database to run it on
+	 * @param raw    whether to read the raw values, such as full URIs in an RDF
+	 *               database, and not the cleaned ones
+	 * @return the values of each row, null where a column has none
 	 */
 	public static Vector<String[]> getVectorArrayOfReturn(String query, IDatabaseEngine engine, Boolean raw) {
 		Vector<String[]> retArray = new Vector<>();
@@ -634,12 +659,14 @@ public final class Utility {
 	}
 
 	/**
-	 * Return Object[] with prediction of the data type Index 0 -> return the casted
-	 * object Index 1 -> return the pixel data type Index 2 -> return the additional
-	 * formatting
-	 * 
-	 * @param input
-	 * @return
+	 * Works out the type of a value that is given as text. The types are tried in
+	 * this order: boolean, date, timestamp, integer, double and string. Dollar
+	 * signs, commas and spaces are left out when the text is tried as a number.
+	 *
+	 * @param input the text, or null
+	 * @return three entries: the value as its type, the {@link SemossDataType}, and
+	 *         the pattern of a date or timestamp, which is null for any other type.
+	 *         All three are null for null
 	 */
 	public static Object[] determineInputType(String input) {
 		Object[] retObject = new Object[3];
@@ -681,40 +708,33 @@ public final class Utility {
 		return retObject;
 	}
 
+	/**
+	 * Reads a date, with or without a time of day, and writes it as yyyy-MM-dd. The
+	 * text is read as {@link SemossDate#genDateOrTimeStampObj(String, ZoneId)}
+	 * reads it, so {@code 1/2/2020} is the second of January. An underscore counts
+	 * as a space, as in {@code Jan_05,_2020}. A time with an offset gives its date
+	 * in UTC.
+	 *
+	 * @param input the text, or null
+	 * @return the date as yyyy-MM-dd, or null when the text is not a date
+	 * @deprecated use {@link SemossDate#genDateObj(String, ZoneId)}
+	 */
 	@Deprecated
 	public static String getDate(String input) {
-		String[] date_formats = {
-				// year, month, day
-				"yyyy-MM-dd", "yyyy-MM-d", "yyyy-M-dd", "yyyy-M-d",
-				// day, month, year
-				"dd-MM-yyyy", "d-MM-yyyy", "dd-M-yyyy", "d-M-yyyy",
-				// year / month / day
-				"yyyy/MM/dd", "yyyy/MM/d", "yyyy/M/dd", "yyyy/M/d",
-				// day, month, year
-				"dd/MM/yyyy", "d/MM/yyyy", "dd/M/yyyy", "d/M/yyyy",
-
-				// Abrev. month, day, year
-				"MMM_dd,_yyyy", "MMM_d,_yyyy", "MMM dd, yyyy", "MMM d, yyyy",
-
-				// "dd/MM/yyyy",
-				"MM/dd/yyyy", "yyyy/MM/dd", "yyyy MMM dd", "yyyy dd MMM", "dd MMM yyyy", "dd MMM", "MMM dd yyyy",
-				"MMM dd, yyyy", "MMM dd", "dd MMM yyyy", "MMM yyyy", "dd/MM/yyyy" };
-
-		String output_date = null;
-		for (String formatString : date_formats) {
-			try {
-				SimpleDateFormat sdf = new SimpleDateFormat(formatString);
-				Date mydate = sdf.parse(input);
-				SimpleDateFormat outdate = new SimpleDateFormat("yyyy-MM-dd");
-				output_date = outdate.format(mydate);
-				break;
-			} catch (ParseException ignore) {
-			}
+		if (input == null) {
+			return null;
 		}
-
-		return output_date;
+		SemossDate date = SemossDate.genDateOrTimeStampObj(input.replace('_', ' '), ZoneId.of("UTC"));
+		return date == null ? null : date.getFormatted("yyyy-MM-dd");
 	}
 
+	/**
+	 * Reads a number from text. A number in parentheses is negative, as in
+	 * accounting, so {@code (5)} is -5.
+	 *
+	 * @param input the text, not null
+	 * @return the number, or null when the text is not a number
+	 */
 	public static Double getDouble(String input) {
 		// try to do some basic clean up if it fails and try again
 		try {
@@ -729,6 +749,15 @@ public final class Utility {
 		}
 	}
 
+	/**
+	 * Reads a whole number from text. A number in parentheses is negative, as in
+	 * accounting, so {@code (5)} is -5, and a whole number in decimal form, such as
+	 * 5.0, counts.
+	 *
+	 * @param input the text, not null
+	 * @return the number, or null when the text is not a whole number or an Integer
+	 *         cannot hold it
+	 */
 	public static Integer getInteger(String input) {
 		// try to do some basic clean up if it fails and try again
 		try {
@@ -748,6 +777,15 @@ public final class Utility {
 		}
 	}
 
+	/**
+	 * Turns the edges between columns from the columns' names into their positions.
+	 *
+	 * @param newHeaders the names of the columns, compared without regard to case
+	 * @param edgeHash   the columns each column leads to, by name, or null
+	 * @return the positions of the columns each column leads to, by its own
+	 *         position, where -1 stands for a name that is not in the headers;
+	 *         empty when there are no edges
+	 */
 	public static Map<Integer, Set<Integer>> getCardinalityOfValues(String[] newHeaders,
 			Map<String, Set<String>> edgeHash) {
 		Map<Integer, Set<Integer>> retMapping = new Hashtable<>();
@@ -784,6 +822,14 @@ public final class Utility {
 		return retMapping;
 	}
 
+	/**
+	 * Reduces the name of a data type to one of three groups: NUMBER, DATE or
+	 * STRING.
+	 *
+	 * @param origDataType the type's name in a database, R or pandas, or null
+	 * @return NUMBER for a whole or decimal number, DATE for a date or timestamp,
+	 *         and STRING for any other type
+	 */
 	public static String getCleanDataType(String origDataType) {
 		if (origDataType == null || origDataType.isEmpty()) {
 			return "STRING";
@@ -805,6 +851,13 @@ public final class Utility {
 		return "STRING";
 	}
 
+	/**
+	 * Checks whether the name of a data type stands for a number, whole or decimal.
+	 *
+	 * @param dataType the type's name
+	 * @return whether {@link #isIntegerType(String)} or
+	 *         {@link #isDoubleType(String)} accepts it
+	 */
 	public static boolean isNumericType(String dataType) {
 		if (isIntegerType(dataType) || isDoubleType(dataType)) {
 			return true;
@@ -813,6 +866,14 @@ public final class Utility {
 		return false;
 	}
 
+	/**
+	 * Checks whether the name of a data type stands for a whole number, such as
+	 * INT, BIGINT, SERIAL or the int64 of pandas. Only the start of a database type
+	 * is compared, without regard to case, so a size after it does not matter.
+	 *
+	 * @param dataType the type's name in a database or pandas
+	 * @return whether it is a whole number type
+	 */
 	public static boolean isIntegerType(String dataType) {
 		dataType = dataType.toUpperCase().trim();
 		return (dataType.startsWith("IDENTITY") || dataType.startsWith("LONG") || dataType.startsWith("INT")
@@ -832,11 +893,27 @@ public final class Utility {
 				|| dataType.contains("DTYPE('INT64')"));
 	}
 
+	/**
+	 * Checks whether the name of a data type stands for true or false, which is a
+	 * name that starts with BOOL or BIT in any case.
+	 *
+	 * @param dataType the type's name
+	 * @return whether it is a boolean type
+	 */
 	public static boolean isBoolean(String dataType) {
 		dataType = dataType.toUpperCase().trim();
 		return (dataType.startsWith("BOOL") || dataType.startsWith("BIT"));
 	}
 
+	/**
+	 * Checks whether the name of a data type stands for a decimal number, such as
+	 * DOUBLE, DECIMAL, FLOAT, MONEY or the float64 of pandas. Only the start of a
+	 * database type is compared, without regard to case, so a precision after it
+	 * does not matter.
+	 *
+	 * @param dataType the type's name in a database or pandas
+	 * @return whether it is a decimal number type
+	 */
 	public static boolean isDoubleType(String dataType) {
 		dataType = dataType.toUpperCase().trim();
 		return (dataType.startsWith("NUMBER") || dataType.startsWith("MONEY") || dataType.startsWith("SMALLMONEY")
@@ -849,6 +926,15 @@ public final class Utility {
 				|| dataType.contains("DTYPE('FLOAT64')"));
 	}
 
+	/**
+	 * Checks whether the name of a data type stands for text, such as STRING,
+	 * VARCHAR, TEXT, CHAR, the FACTOR of R or the object type of pandas. Only the
+	 * start of a database type is compared, without regard to case, so a length
+	 * after it does not matter; STRING has to be the whole name.
+	 *
+	 * @param dataType the type's name in a database, R or pandas
+	 * @return whether it is a text type
+	 */
 	public static boolean isStringType(String dataType) {
 		dataType = dataType.toUpperCase().trim();
 		return (dataType.equals("STRING")
@@ -870,52 +956,65 @@ public final class Utility {
 				|| dataType.contains("DTYPE('O')"));
 	}
 
+	/**
+	 * Checks whether the name of a data type is DATE, in any case. A type with a
+	 * time of day is one for {@link #isTimeStamp(String)}.
+	 *
+	 * @param dataType the type's name
+	 * @return whether it is the date type
+	 */
 	public static boolean isDateType(String dataType) {
 		dataType = dataType.toUpperCase().trim();
 		return dataType.equals("DATE");
 	}
 
+	/**
+	 * Checks whether the name of a data type stands for a date with a time of day,
+	 * which is a name that starts with TIMESTAMP or DATETIME in any case.
+	 *
+	 * @param dataType the type's name
+	 * @return whether it is a timestamp type
+	 */
 	public static boolean isTimeStamp(String dataType) {
 		dataType = dataType.toUpperCase().trim();
 		return dataType.startsWith("TIMESTAMP") || dataType.startsWith("DATETIME");
 	}
 
+	/**
+	 * Checks whether the name of a data type stands for a factor of R, ordered or
+	 * not, which is a name that starts with FACTOR or ORDER in any case.
+	 *
+	 * @param dataType the type's name
+	 * @return whether it is a factor type
+	 */
 	public static boolean isFactorType(String dataType) {
 		dataType = dataType.toUpperCase().trim();
 		return dataType.startsWith("FACTOR") || dataType.startsWith("ORDER");
 	}
 
 	/**
-	 * Take the file location and return the original file name Based on upload
-	 * flow, files that go through FileUploader.java class get appended with the
-	 * date of upload in the format of "_yyyy_MM_dd_HH_mm_ss_SSSS" (length of 25)
-	 * Thus, we see if the file has the date appended and remove it if we find it
-	 * 
-	 * @param FILE_LOCATION The location of the file
-	 * @param EXTENSION     The file extension
-	 * @return The original file name
+	 * Gives the name of an uploaded file without the time that can be added to it
+	 * to make it unique, which is written as {@code yyyy_MM_dd_HH_mm_ss_SSSS}
+	 * before the extension. An underscore in front of the time is left out with it.
+	 *
+	 * @param FILE_LOCATION the path or name of the file
+	 * @return the file's name with its extension and without the time
 	 */
 	public static String getOriginalFileName(final String FILE_LOCATION) {
-		// The FileUploader appends the time as "_yyyy_MM_dd_HH_mm_ss_SSSS"
-		// onto the original fileName in order to ensure that it is unique
-		// since we are using the fileName to be the table name,
-		// let us try and remove this
-		String ext = "." + FilenameUtils.getExtension(FILE_LOCATION);
-		String fileName = FilenameUtils.getName(FILE_LOCATION).replace(ext, "");
-		// 24 is the length of the date being added
-		if (fileName.length() > 28) {
-			String fileEnd = fileName.substring(fileName.length() - 24);
-			try {
-				new SimpleDateFormat("yyyy_MM_dd_HH_mm_ss_SSSS").parse(fileEnd);
-				// if the parsing was successful, we remove it from the fileName
-				fileName = fileName.substring(0, fileName.length() - 24);
-			} catch (ParseException e) {
-				// the end was not the added date, so do nothing
-			}
-		}
-		return fileName + ext;
+		String fileName = FilenameUtils.getName(FILE_LOCATION);
+		// A name that is only a time stays as it is, so there is always a name left
+		String original = FilenameUtils.getBaseName(fileName).replaceFirst("(?<=.)_?\\d{4}(_\\d{2}){5}_\\d{4}$", "");
+		String extension = FilenameUtils.getExtension(fileName);
+		return extension.isEmpty() ? original : original + "." + extension;
 	}
 
+	/**
+	 * Makes a random string of letters and digits. It always starts with the letter
+	 * a, so it can be used where a name has to start with a letter.
+	 *
+	 * @param len how many random characters follow the first letter
+	 * @return the string, of one character more than the given length
+	 */
 	public static String getRandomString(int len) {
 		String alpha = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ123456789";
 
@@ -930,28 +1029,51 @@ public final class Utility {
 		return retString;
 	}
 
+	/**
+	 * Checks whether an engine is loaded on this server. It does not load the
+	 * engine.
+	 *
+	 * @param engineId the engine's id
+	 * @return whether it is loaded
+	 */
 	public static boolean engineLoaded(String engineId) {
 		return DIHelper.getInstance().getEngineProperty(engineId) != null;
 	}
 
+	/**
+	 * Checks whether a project is loaded on this server. It does not load the
+	 * project.
+	 *
+	 * @param projectId the project's id
+	 * @return whether it is loaded
+	 */
 	public static boolean projectLoaded(String projectId) {
 		return DIHelper.getInstance().getProjectProperty(projectId) != null;
 	}
 
 	/**
-	 * 
-	 * @param projectId
-	 * @return
+	 * Returns a project, loading it when it is not loaded yet. On a cluster its
+	 * files are pulled from cloud storage first.
+	 *
+	 * @param projectId the project's id
+	 * @return the project, or null when there is no smss file for it or it could
+	 *         not be loaded
 	 */
 	public static IProject getProject(String projectId) {
 		return getProject(projectId, true);
 	}
 
 	/**
-	 * 
-	 * @param projectId
-	 * @param pullIfNeeded
-	 * @return
+	 * Returns a project, loading it when it is not loaded yet. Only one call at a
+	 * time loads a project, and the others wait for it. The project comes in the
+	 * proxy that {@link EngineProxyFactory} makes for it. In the socket server
+	 * process, which loads no projects, it is the one registered for the socket.
+	 *
+	 * @param projectId    the project's id
+	 * @param pullIfNeeded whether to pull the project's files from cloud storage
+	 *                     before loading it, which only happens on a cluster
+	 * @return the project, or null when there is no smss file for it, it could not
+	 *         be loaded or, in the socket server process, none is registered
 	 */
 	public static IProject getProject(String projectId, boolean pullIfNeeded) {
 		IProject project = null;
@@ -1026,19 +1148,27 @@ public final class Utility {
 	}
 
 	/**
-	 * 
-	 * @param engineId
-	 * @return
+	 * Returns an engine of any type, loading it when it is not loaded yet. On a
+	 * cluster its files are pulled from cloud storage first. The type is read from
+	 * the security database.
+	 *
+	 * @param engineId the engine's id
+	 * @return the engine, or null when it cannot be loaded
+	 * @throws IllegalArgumentException when no engine has the id
 	 */
 	public static IEngine getEngine(String engineId) {
 		return getEngine(engineId, true);
 	}
 
 	/**
-	 * 
-	 * @param engineId
-	 * @param pullIfNeeded
-	 * @return
+	 * Returns an engine of any type, loading it when it is not loaded yet. The type
+	 * is read from the security database.
+	 *
+	 * @param engineId     the engine's id
+	 * @param pullIfNeeded whether to pull the engine's files from cloud storage
+	 *                     before loading it, which only happens on a cluster
+	 * @return the engine, or null when it cannot be loaded
+	 * @throws IllegalArgumentException when no engine has the id
 	 */
 	public static IEngine getEngine(String engineId, boolean pullIfNeeded) {
 		Object[] typeAndSubtype = SecurityEngineUtils.getEngineTypeAndSubtype(engineId);
@@ -1047,10 +1177,17 @@ public final class Utility {
 	}
 
 	/**
-	 * 
-	 * @param engineId
-	 * @param pullIfNeeded
-	 * @return
+	 * Returns an engine of a known type, loading it when it is not loaded yet, with
+	 * the getter for that type.
+	 *
+	 * @param engineId     the engine's id
+	 * @param type         the engine's type
+	 * @param pullIfNeeded whether to pull the engine's files from cloud storage
+	 *                     before loading it, which only happens on a cluster
+	 * @return the engine, or null when it cannot be loaded
+	 * @throws IllegalArgumentException when the type is null or not a type of
+	 *                                  engine, such as a project
+	 * @throws ClassCastException       when the engine is of another type
 	 */
 	public static IEngine getEngine(String engineId, IEngine.CATALOG_TYPE type, boolean pullIfNeeded) {
 		if (IEngine.CATALOG_TYPE.DATABASE == type) {
@@ -1073,19 +1210,27 @@ public final class Utility {
 	}
 
 	/**
-	 * 
-	 * @param engineId - engine to get
-	 * @return Use this method to get the engine when the engine hasn't been loaded
+	 * Returns a database engine, loading it when it is not loaded yet. On a cluster
+	 * its files are pulled from cloud storage first.
+	 *
+	 * @param engineId the engine's id
+	 * @return the engine, or null when it cannot be loaded
+	 * @throws ClassCastException when the engine is not a database engine
 	 */
 	public static IDatabaseEngine getDatabase(String engineId) {
 		return getDatabase(engineId, true);
 	}
 
 	/**
-	 * 
-	 * @param engineId
-	 * @param pullIfNeeded
-	 * @return
+	 * Returns a database engine, loading it when it is not loaded yet. The engine
+	 * comes in the proxy that {@link EngineProxyFactory} makes for it, which checks
+	 * the access of the user and runs the engine's pipeline around each call.
+	 *
+	 * @param engineId     the engine's id
+	 * @param pullIfNeeded whether to pull the engine's files from cloud storage
+	 *                     before loading it, which only happens on a cluster
+	 * @return the engine, or null when it cannot be loaded
+	 * @throws ClassCastException when the engine is not a database engine
 	 */
 	public static IDatabaseEngine getDatabase(String engineId, boolean pullIfNeeded) {
 		IEngine engine = InternalUtility.baseGetEngine(engineId, pullIfNeeded);
@@ -1095,19 +1240,27 @@ public final class Utility {
 	}
 
 	/**
-	 * 
-	 * @param engineId
-	 * @return
+	 * Returns a storage engine, loading it when it is not loaded yet. On a cluster
+	 * its files are pulled from cloud storage first.
+	 *
+	 * @param engineId the engine's id
+	 * @return the engine, or null when it cannot be loaded
+	 * @throws ClassCastException when the engine is not a storage engine
 	 */
 	public static IStorageEngine getStorage(String engineId) {
 		return getStorage(engineId, true);
 	}
 
 	/**
-	 * 
-	 * @param engineId
-	 * @param pullIfNeeded
-	 * @return
+	 * Returns a storage engine, loading it when it is not loaded yet. The engine
+	 * comes in the proxy that {@link EngineProxyFactory} makes for it, which checks
+	 * the access of the user and runs the engine's pipeline around each call.
+	 *
+	 * @param engineId     the engine's id
+	 * @param pullIfNeeded whether to pull the engine's files from cloud storage
+	 *                     before loading it, which only happens on a cluster
+	 * @return the engine, or null when it cannot be loaded
+	 * @throws ClassCastException when the engine is not a storage engine
 	 */
 	public static IStorageEngine getStorage(String engineId, boolean pullIfNeeded) {
 		IEngine engine = InternalUtility.baseGetEngine(engineId, pullIfNeeded);
@@ -1117,19 +1270,27 @@ public final class Utility {
 	}
 
 	/**
-	 * 
-	 * @param engineId
-	 * @return
+	 * Returns a model engine, loading it when it is not loaded yet. On a cluster
+	 * its files are pulled from cloud storage first.
+	 *
+	 * @param engineId the engine's id
+	 * @return the engine, or null when it cannot be loaded
+	 * @throws ClassCastException when the engine is not a model engine
 	 */
 	public static IModelEngine getModel(String engineId) {
 		return getModel(engineId, true);
 	}
 
 	/**
-	 * 
-	 * @param engineId
-	 * @param pullIfNeeded
-	 * @return
+	 * Returns a model engine, loading it when it is not loaded yet. The engine
+	 * comes in the proxy that {@link EngineProxyFactory} makes for it, which checks
+	 * the access of the user and runs the engine's pipeline around each call.
+	 *
+	 * @param engineId     the engine's id
+	 * @param pullIfNeeded whether to pull the engine's files from cloud storage
+	 *                     before loading it, which only happens on a cluster
+	 * @return the engine, or null when it cannot be loaded
+	 * @throws ClassCastException when the engine is not a model engine
 	 */
 	public static IModelEngine getModel(String engineId, boolean pullIfNeeded) {
 		IEngine engine = InternalUtility.baseGetEngine(engineId, pullIfNeeded);
@@ -1139,19 +1300,28 @@ public final class Utility {
 	}
 
 	/**
-	 * 
-	 * @param engineId
-	 * @return
+	 * Returns a vector database engine, loading it when it is not loaded yet. On a
+	 * cluster its files are pulled from cloud storage first.
+	 *
+	 * @param engineId the engine's id
+	 * @return the engine, or null when it cannot be loaded
+	 * @throws ClassCastException when the engine is not a vector database engine
 	 */
 	public static IVectorDatabaseEngine getVectorDatabase(String engineId) {
 		return getVectorDatabase(engineId, true);
 	}
 
 	/**
-	 * 
-	 * @param engineId
-	 * @param pullIfNeeded
-	 * @return
+	 * Returns a vector database engine, loading it when it is not loaded yet. The
+	 * engine comes in the proxy that {@link EngineProxyFactory} makes for it, which
+	 * checks the access of the user and runs the engine's pipeline around each
+	 * call.
+	 *
+	 * @param engineId     the engine's id
+	 * @param pullIfNeeded whether to pull the engine's files from cloud storage
+	 *                     before loading it, which only happens on a cluster
+	 * @return the engine, or null when it cannot be loaded
+	 * @throws ClassCastException when the engine is not a vector database engine
 	 */
 	public static IVectorDatabaseEngine getVectorDatabase(String engineId, boolean pullIfNeeded) {
 		IEngine engine = InternalUtility.baseGetEngine(engineId, pullIfNeeded);
@@ -1161,19 +1331,30 @@ public final class Utility {
 	}
 
 	/**
-	 * 
-	 * @param engineId
-	 * @return
+	 * Returns a function engine that runs a reactor, loading it when it is not
+	 * loaded yet. On a cluster its files are pulled from cloud storage first.
+	 *
+	 * @param engineId the engine's id
+	 * @return the engine, or null when it cannot be loaded
+	 * @throws ClassCastException when the engine is not a function engine that runs
+	 *                            a reactor
 	 */
 	public static IReactorFunctionEngine getReactorEngine(String engineId) {
 		return getReactorEngine(engineId, true);
 	}
 
 	/**
-	 * 
-	 * @param engineId
-	 * @param pullIfNeeded
-	 * @return
+	 * Returns a function engine that runs a reactor, loading it when it is not
+	 * loaded yet. The engine comes in the proxy that {@link EngineProxyFactory}
+	 * makes for it, which checks the access of the user and runs the engine's
+	 * pipeline around each call.
+	 *
+	 * @param engineId     the engine's id
+	 * @param pullIfNeeded whether to pull the engine's files from cloud storage
+	 *                     before loading it, which only happens on a cluster
+	 * @return the engine, or null when it cannot be loaded
+	 * @throws ClassCastException when the engine is not a function engine that runs
+	 *                            a reactor
 	 */
 	public static IReactorFunctionEngine getReactorEngine(String engineId, boolean pullIfNeeded) {
 		IEngine engine = InternalUtility.baseGetEngine(engineId, pullIfNeeded);
@@ -1183,19 +1364,27 @@ public final class Utility {
 	}
 
 	/**
-	 * 
-	 * @param engineId
-	 * @return
+	 * Returns a function engine, loading it when it is not loaded yet. On a cluster
+	 * its files are pulled from cloud storage first.
+	 *
+	 * @param engineId the engine's id
+	 * @return the engine, or null when it cannot be loaded
+	 * @throws ClassCastException when the engine is not a function engine
 	 */
 	public static IFunctionEngine getFunctionEngine(String engineId) {
 		return getFunctionEngine(engineId, true);
 	}
 
 	/**
-	 * 
-	 * @param engineId
-	 * @param pullIfNeeded
-	 * @return
+	 * Returns a function engine, loading it when it is not loaded yet. The engine
+	 * comes in the proxy that {@link EngineProxyFactory} makes for it, which checks
+	 * the access of the user and runs the engine's pipeline around each call.
+	 *
+	 * @param engineId     the engine's id
+	 * @param pullIfNeeded whether to pull the engine's files from cloud storage
+	 *                     before loading it, which only happens on a cluster
+	 * @return the engine, or null when it cannot be loaded
+	 * @throws ClassCastException when the engine is not a function engine
 	 */
 	public static IFunctionEngine getFunctionEngine(String engineId, boolean pullIfNeeded) {
 		IEngine engine = InternalUtility.baseGetEngine(engineId, pullIfNeeded);
@@ -1205,19 +1394,27 @@ public final class Utility {
 	}
 
 	/**
-	 * 
-	 * @param engineId
-	 * @return
+	 * Returns a guardrail engine, loading it when it is not loaded yet. On a
+	 * cluster its files are pulled from cloud storage first.
+	 *
+	 * @param engineId the engine's id
+	 * @return the engine, or null when it cannot be loaded
+	 * @throws ClassCastException when the engine is not a guardrail engine
 	 */
 	public static IGuardrailReactorFunctionEngine getGuardrailEngine(String engineId) {
 		return getGuardrailEngine(engineId, true);
 	}
 
 	/**
-	 * 
-	 * @param engineId
-	 * @param pullIfNeeded
-	 * @return
+	 * Returns a guardrail engine, loading it when it is not loaded yet. The engine
+	 * comes in the proxy that {@link EngineProxyFactory} makes for it, which checks
+	 * the access of the user and runs the engine's pipeline around each call.
+	 *
+	 * @param engineId     the engine's id
+	 * @param pullIfNeeded whether to pull the engine's files from cloud storage
+	 *                     before loading it, which only happens on a cluster
+	 * @return the engine, or null when it cannot be loaded
+	 * @throws ClassCastException when the engine is not a guardrail engine
 	 */
 	public static IGuardrailReactorFunctionEngine getGuardrailEngine(String engineId, boolean pullIfNeeded) {
 		IEngine engine = InternalUtility.baseGetEngine(engineId, pullIfNeeded);
@@ -1227,19 +1424,30 @@ public final class Utility {
 	}
 
 	/**
-	 * 
-	 * @param engineId
-	 * @return
+	 * Returns a virtual environment engine, loading it when it is not loaded yet.
+	 * On a cluster its files are pulled from cloud storage first.
+	 *
+	 * @param engineId the engine's id
+	 * @return the engine, or null when it cannot be loaded
+	 * @throws ClassCastException when the engine is not a virtual environment
+	 *                            engine
 	 */
 	public static IVenvEngine getVenvEngine(String engineId) {
 		return getVenvEngine(engineId, true);
 	}
 
 	/**
-	 * 
-	 * @param engineId
-	 * @param pullIfNeeded
-	 * @return
+	 * Returns a virtual environment engine, loading it when it is not loaded yet.
+	 * The engine comes in the proxy that {@link EngineProxyFactory} makes for it,
+	 * which checks the access of the user and runs the engine's pipeline around
+	 * each call.
+	 *
+	 * @param engineId     the engine's id
+	 * @param pullIfNeeded whether to pull the engine's files from cloud storage
+	 *                     before loading it, which only happens on a cluster
+	 * @return the engine, or null when it cannot be loaded
+	 * @throws ClassCastException when the engine is not a virtual environment
+	 *                            engine
 	 */
 	public static IVenvEngine getVenvEngine(String engineId, boolean pullIfNeeded) {
 		IEngine engine = InternalUtility.baseGetEngine(engineId, pullIfNeeded);
@@ -1249,33 +1457,41 @@ public final class Utility {
 	}
 
 	/**
-	 * 
-	 * @param engineId
-	 * @return
+	 * Checks whether an engine is loaded on this server, as
+	 * {@link #engineLoaded(String)} does. It does not load the engine.
+	 *
+	 * @param engineId the engine's id
+	 * @return whether it is loaded
 	 */
 	public static boolean isEngineLoaded(String engineId) {
 		return DIHelper.getInstance().getEngineProperty(engineId) != null;
 	}
 
 	/**
-	 * Write an iterator to a file location using the specified separator
-	 * 
-	 * @param fileLocation
-	 * @param it
-	 * @param separator
-	 * @return
+	 * Writes rows to a text file, with every column written as text. The file is
+	 * written as
+	 * {@link #writeResultToFile(String, Iterator, Map, String, IStringExportProcessor...)}
+	 * describes.
+	 *
+	 * @param fileLocation the path of the file
+	 * @param it           the rows
+	 * @param separator    the text between two columns, such as a comma
+	 * @return the file
 	 */
 	public static File writeResultToFile(String fileLocation, Iterator<IHeadersDataRow> it, String separator) {
 		return Utility.writeResultToFile(fileLocation, it, null, separator);
 	}
 
 	/**
-	 * Write a task to a file using the specified separator
-	 * 
-	 * @param fileLocation
-	 * @param task
-	 * @param seperator
-	 * @return
+	 * Writes the rows of a task to a text file, with the types of the columns taken
+	 * from the task. The file is written as
+	 * {@link #writeResultToFile(String, Iterator, Map, String, IStringExportProcessor...)}
+	 * describes.
+	 *
+	 * @param fileLocation the path of the file
+	 * @param task         the task
+	 * @param seperator    the text between two columns, such as a comma
+	 * @return the file
 	 */
 	public static File writeResultToFile(String fileLocation, ITask task, String seperator) {
 		Map<String, SemossDataType> typesMap = TaskUtility.getTypesMapFromTask(task);
@@ -1283,13 +1499,26 @@ public final class Utility {
 	}
 
 	/**
-	 * 
-	 * @param fileLocation
-	 * @param it
-	 * @param typesMap
-	 * @param seperator
-	 * @param exportProcessors
-	 * @return
+	 * Writes rows to a text file in UTF-8, with a line of column names first. A
+	 * file that is already there is replaced. A failure to write is logged and not
+	 * thrown.
+	 * <p>
+	 * A value of a text column is written between double quotes. A quote inside the
+	 * value is written as it is, so values that can hold one need an export
+	 * processor that escapes it. A value of any other type is written without
+	 * quotes. A missing value is an empty pair of quotes in a text column and the
+	 * word null in any other column. When there are no rows, the column names are
+	 * only written if the rows come from an {@link IRawSelectWrapper}.
+	 *
+	 * @param fileLocation     the path of the file
+	 * @param it               the rows
+	 * @param typesMap         the type of each column by its name, where a column
+	 *                         that is not in it is text, or null when every column
+	 *                         is text
+	 * @param seperator        the text between two columns, such as a comma
+	 * @param exportProcessors changes made in this order to each value of a text
+	 *                         column before it is written
+	 * @return the file
 	 */
 	public static File writeResultToFile(String fileLocation, Iterator<IHeadersDataRow> it,
 			Map<String, SemossDataType> typesMap, String seperator, IStringExportProcessor... exportProcessors) {
@@ -1459,22 +1688,35 @@ public final class Utility {
 	}
 
 	/**
+	 * Writes rows to a JSON file, with every column written as text. The file is
+	 * written as
+	 * {@link #writeResultToJson(String, Iterator, Map, IStringExportProcessor...)}
+	 * describes.
 	 *
-	 * @param fileLocation
-	 * @param it
-	 * @return
+	 * @param fileLocation the path of the file
+	 * @param it           the rows
+	 * @return the file
 	 */
 	public static File writeResultToJson(String fileLocation, Iterator<IHeadersDataRow> it) {
 		return writeResultToJson(fileLocation, it, null);
 	}
 
 	/**
-	 * 
-	 * @param fileLocation
-	 * @param it
-	 * @param typesMap
-	 * @param exportProcessors
-	 * @return
+	 * Writes rows to a JSON file in UTF-8, as a list with one object for each row
+	 * that holds its values by column name. A file that is already there is
+	 * replaced. A failure to write is logged and not thrown.
+	 * <p>
+	 * A missing value is an empty string in a text column and a JSON null in any
+	 * other column. A double that is not a finite number is a JSON null too.
+	 *
+	 * @param fileLocation     the path of the file
+	 * @param it               the rows
+	 * @param typesMap         the type of each column by its name, where a column
+	 *                         that is not in it is text, or null when every column
+	 *                         is text
+	 * @param exportProcessors changes made in this order to each value of a text
+	 *                         column before it is written
+	 * @return the file
 	 */
 	public static File writeResultToJson(String fileLocation, Iterator<IHeadersDataRow> it,
 			Map<String, SemossDataType> typesMap, IStringExportProcessor... exportProcessors) {
@@ -1620,6 +1862,21 @@ public final class Utility {
 		return f;
 	}
 
+	/**
+	 * Collects rows in a JSON list, with one object for each row that holds its
+	 * values by column name. A missing value is an empty string in a text column
+	 * and the text null in any other column.
+	 *
+	 * @param it               the rows
+	 * @param typesMap         the type of each column by its name, where a column
+	 *                         that is not in it is text, or null when every column
+	 *                         is text
+	 * @param exportProcessors changes made in this order to each value of a text
+	 *                         column before it is added
+	 * @return the rows
+	 * @throws org.json.JSONException when a value that is not in a text column is a
+	 *                                number that is not finite
+	 */
 	public static JSONArray writeResultToJsonObject(Iterator<IHeadersDataRow> it, Map<String, SemossDataType> typesMap,
 			IStringExportProcessor... exportProcessors) {
 		long start = System.currentTimeMillis();
@@ -1737,6 +1994,15 @@ public final class Utility {
 		return jsonArray;
 	}
 
+	/**
+	 * Encodes text for use as one part of a URL, such as the value of a query
+	 * parameter. Letters, digits and {@code -_.*} stay as they are, and every other
+	 * character is written as the {@code %XX} sequences of its UTF-8 bytes, so a
+	 * space is {@code %20}.
+	 *
+	 * @param s the text, or null
+	 * @return the encoded text, or null for null
+	 */
 	public static String encodeURIComponent(String s) {
 		if (s == null) {
 			return null;
@@ -1746,10 +2012,32 @@ public final class Utility {
 		return s;
 	}
 
+	/**
+	 * Decodes URL encoded text, and gives back text that holds no {@code %XX}
+	 * sequence as it is, so a plus sign in it stays a plus sign.
+	 *
+	 * @param s the text, or null
+	 * @return the decoded text, or null for null
+	 * @throws IllegalArgumentException when the text holds a {@code %XX} sequence
+	 *                                  and also a percent sign that does not start
+	 *                                  one
+	 */
 	public static String decodeURIComponent(String s) {
 		return decodeURIComponent(s, true);
 	}
 
+	/**
+	 * Decodes URL encoded text, read as UTF-8. A plus sign in the text that is
+	 * decoded becomes a space.
+	 *
+	 * @param s            the text, or null
+	 * @param performCheck whether to give back text that holds no {@code %XX}
+	 *                     sequence as it is, so a plus sign in it stays a plus sign
+	 * @return the decoded text, or null for null
+	 * @throws IllegalArgumentException when the text that is decoded holds a
+	 *                                  percent sign that does not start a
+	 *                                  {@code %XX} sequence
+	 */
 	public static String decodeURIComponent(String s, boolean performCheck) {
 		if (s == null) {
 			return null;
@@ -1842,7 +2130,14 @@ public final class Utility {
 				|| (character >= '0' && character <= '9') || "-_.!~*'()".indexOf(character) >= 0;
 	}
 
-	// ensure no CRLF injection into logs for forging records
+	/**
+	 * Makes a value safe to write to the log. Line breaks and tabs become
+	 * underscores, so a value cannot add a log line of its own, and when the
+	 * setting {@link Constants#LOG_ENCODING} is on the value is HTML encoded too.
+	 *
+	 * @param message the value, or null
+	 * @return the safe value, or null for null
+	 */
 	public static String cleanLogString(String message) {
 		if (message == null) {
 			return message;
@@ -1856,22 +2151,53 @@ public final class Utility {
 		return message;
 	}
 
-	// ensure no CRLF injection into responses for malicious attacks
+	/**
+	 * Makes a value safe to write to an HTTP response. Line breaks and tabs, also
+	 * when written as {@code %0D}, {@code %0A} or {@code %09} in either case,
+	 * become underscores, so a value cannot start a line of its own, and the result
+	 * is HTML encoded.
+	 * <p>
+	 * {@code WebUtility.cleanHttpResponse} in Monolith is a copy of this method for
+	 * code scanners, so change both together.
+	 *
+	 * @param message the value, or null
+	 * @return the safe value, or null for null
+	 */
 	public static String cleanHttpResponse(String message) {
 		if (message == null) {
 			return message;
 		}
-		message = message.replace('\n', '_').replace("%0d", "_").replace('\r', '_').replace("%0a", "_")
-				.replace('\t', '_').replace("%09", "_");
-
-		message = Encode.forHtml(message);
-		return message;
+		String cleaned = message.replace('\n', '_').replace('\r', '_').replace('\t', '_').replaceAll("%0[aAdD9]", "_");
+		return Encode.forHtml(cleaned);
 	}
 
 	/**
-	 * 
-	 * @param stringToNormalize
-	 * @return
+	 * Tidies the text of a path. Backslashes become forward slashes, repeated
+	 * slashes become one, and the segments {@code .} and {@code ..} are resolved.
+	 * The text is also put in the Unicode form NFKC, which replaces some
+	 * characters: a full-width bracket becomes a plain one, so the result can name
+	 * another file than the text did.
+	 * <p>
+	 * It only works on the text, so it is not a check that a path stays inside a
+	 * folder. A folder joined with {@code ../secret.txt} becomes a path beside the
+	 * folder, an absolute path stays absolute, and symbolic links are not looked
+	 * at. Use it for a path the server builds itself. A path or name that a caller
+	 * sent goes through one of these:
+	 * <ul>
+	 * <li>{@link #resolveContainedFile(String, String)} for a file that exists</li>
+	 * <li>{@link #resolveWithin(Path, String)} for a path that may not exist
+	 * yet</li>
+	 * <li>{@link #fileInFolder(String, String)} for a path where a leading slash or
+	 * a blank path is the folder itself</li>
+	 * <li>{@link #childPath(String, String, String)} for one name, such as an
+	 * id</li>
+	 * </ul>
+	 *
+	 * @param stringToNormalize the path, or null
+	 * @return the tidied path, with forward slashes, or null for null
+	 * @throws IllegalArgumentException when {@code ..} segments climb above the
+	 *                                  start of the path, or the path holds a null
+	 *                                  character
 	 */
 	public static String normalizePath(String stringToNormalize) {
 		if (stringToNormalize == null) {
@@ -1890,7 +2216,7 @@ public final class Utility {
 		String normalizedString = Normalizer.normalize(stringToNormalize, Form.NFKC);
 		normalizedString = FilenameUtils.normalize(normalizedString);
 		if (normalizedString == null) {
-			classLogger.error("File path is null");
+			classLogger.error("Refused a path that climbs above its start: {}", cleanLogString(stringToNormalize));
 			throw new IllegalArgumentException("The filepath passed in is invalid");
 		}
 		normalizedString = normalizedString.replace("\\", "/");
@@ -1898,21 +2224,42 @@ public final class Utility {
 		return normalizedString;
 	}
 
-	// true when the value (e.g. an id from the DB or a remote API) is one
-	// folder/file name: not blank, not . or .., no separator or NUL
-	// checked again after NFKC, since normalizePath applies it and full-width
-	// forms can turn into / \ or .
+	/**
+	 * Checks whether a value, such as an id from a database or a remote API, is the
+	 * name of one folder or file: not blank, not {@code .} or {@code ..}, and
+	 * without a slash, backslash or null character. The value is checked again in
+	 * the Unicode form NFKC, which {@link #normalizePath(String)} applies, since
+	 * full-width characters can turn into a slash or a dot there.
+	 *
+	 * @param value the value, or null
+	 * @return whether it is one safe name
+	 */
 	public static boolean isSafePathSegment(String value) {
 		return value != null && isSingleName(value) && isSingleName(Normalizer.normalize(value, Form.NFKC));
 	}
 
+	/**
+	 * Checks whether a value is one name as it is written, without looking at other
+	 * Unicode forms of it.
+	 *
+	 * @param value the value, not null
+	 * @return whether it is not blank, not {@code .} or {@code ..}, and has no
+	 *         slash, backslash or null character
+	 */
 	private static boolean isSingleName(String value) {
 		return !value.isBlank() && !".".equals(value) && !"..".equals(value) && value.indexOf('/') < 0
 				&& value.indexOf('\\') < 0 && value.indexOf('\0') < 0;
 	}
 
-	// returns the value, or logs and throws
-	// IllegalArgumentException when it is not a single safe name
+	/**
+	 * Gives back a value that {@link #isSafePathSegment(String)} accepts, and logs
+	 * and refuses any other.
+	 *
+	 * @param value the value
+	 * @param what  what the value is, for the log and the error, such as engine id
+	 * @return the value as it was given
+	 * @throws IllegalArgumentException when the value is not one safe name
+	 */
 	public static String requireSafePathSegment(String value, String what) {
 		if (!isSafePathSegment(value)) {
 			classLogger.warn("Refused {} that is not a single safe folder name: {}", what, cleanLogString(value));
@@ -1921,9 +2268,17 @@ public final class Utility {
 		return value;
 	}
 
-	// one name (e.g. an id from the DB or a remote API) under a folder; logs and
-	// throws IllegalArgumentException unless it is a single safe name whose
-	// normalized path is a direct child of the folder
+	/**
+	 * Builds the path of a file or folder directly in a folder from one name, such
+	 * as an id from a database or a remote API. A name that is refused is logged.
+	 *
+	 * @param folder the folder
+	 * @param name   the name
+	 * @param what   what the name is, for the log and the error, such as engine id
+	 * @return the folder as it was given, followed by the name
+	 * @throws IllegalArgumentException when the name is not one safe name, or the
+	 *                                  folder is blank
+	 */
 	public static String childPath(String folder, String name, String what) {
 		requireSafePathSegment(name, what);
 		Path base = checkedBaseFolder(folder, what);
@@ -1932,14 +2287,28 @@ public final class Utility {
 			classLogger.warn("Refused {} that leaves its folder: {}", what, cleanLogString(name));
 			throw new IllegalArgumentException("Not a valid " + what);
 		}
-		// same string form callers had before (folder + separator + name),
-		// from the checked name
+		// the folder is returned the way the caller wrote it, followed by the checked
+		// name
 		return folder + File.separator + child.getFileName();
 	}
 
-	// a relative path (sub folders allowed) under a folder; logs and throws
-	// IllegalArgumentException when it is blank, absolute, changes under NFKC or
-	// would leave the folder; returns the normalized path
+	/**
+	 * Builds the path of a file or folder anywhere below a folder, and checks that
+	 * it stays inside the folder. The path can name something that does not exist
+	 * yet. It has to be the same in the Unicode form NFKC, so
+	 * {@link #normalizePath(String)} cannot change which file it names later on;
+	 * {@link #resolveWithin(Path, String)} takes names with any characters. A path
+	 * that is refused is logged.
+	 *
+	 * @param folder   the folder everything has to stay in
+	 * @param relative the path below it, which can go through other folders
+	 * @param what     what the path is, for the log and the error
+	 * @return the resolved path
+	 * @throws IllegalArgumentException when the folder is blank, or the path is
+	 *                                  blank, absolute, changed by NFKC, the folder
+	 *                                  itself, or outside the folder, also through
+	 *                                  a symbolic link
+	 */
 	public static String pathWithin(String folder, String relative, String what) {
 		if (relative == null || relative.isBlank() || relative.indexOf('\0') >= 0
 				|| !relative.equals(Normalizer.normalize(relative, Form.NFKC))) {
@@ -1947,17 +2316,183 @@ public final class Utility {
 			throw new IllegalArgumentException("Not a valid " + what);
 		}
 		Path rel = checkedPath(relative.replace('\\', '/'), what);
-		// real path of the folder, so a link above it compares as it really is
-		Path base = realPathOfExisting(checkedBaseFolder(folder, what));
-		Path target = base.resolve(rel).normalize();
-		if (rel.isAbsolute() || !target.startsWith(base) || target.equals(base) || leavesThroughLink(base, target)) {
+		Path target = rel.isAbsolute() ? null : containedPath(checkedBaseFolder(folder, what), rel);
+		if (target == null) {
 			classLogger.warn("Refused {} that leaves its folder: {}", what, cleanLogString(relative));
 			throw new IllegalArgumentException("Not a valid " + what);
 		}
 		return target.toString();
 	}
 
-	// a blank folder would resolve against the working directory
+	/**
+	 * Joins a relative path to a folder and checks that the result is still inside
+	 * that folder. The path can name something that does not exist yet, and its
+	 * names can use any characters, as the names a user or a remote service gives
+	 * files do.
+	 *
+	 * @param folder   the folder everything has to stay in
+	 * @param relative the path below it
+	 * @return the resolved path
+	 * @throws IllegalArgumentException when the path is blank, is not a valid path,
+	 *                                  is the folder itself or would leave the
+	 *                                  folder, also through a symbolic link
+	 */
+	public static Path resolveWithin(Path folder, String relative) {
+		Path target = null;
+		if (relative != null && !relative.isBlank()) {
+			try {
+				target = containedPath(folder, Path.of(relative.replace('\\', '/')));
+			} catch (InvalidPathException e) {
+				// not a path at all, so it is refused below like one that leaves the folder
+				target = null;
+			}
+		}
+		if (target == null) {
+			classLogger.warn("Refused a path that is not inside its folder: {}", cleanLogString(relative));
+			throw new IllegalArgumentException("Not a path inside the folder: " + relative);
+		}
+		return target;
+	}
+
+	/**
+	 * Finds the file or folder a caller names in a folder it may use, such as the
+	 * assets of a project. A leading slash is the root of that folder rather than
+	 * of the server, and a blank path is the folder itself. The path can name
+	 * something that does not exist yet.
+	 *
+	 * <p>
+	 * The path is tidied with {@link #normalizePath(String)} before it is checked,
+	 * so tidying the result again cannot change which file it names.
+	 * </p>
+	 *
+	 * @param folder the folder everything has to stay in
+	 * @param path   the path the caller sent, or null for the folder itself
+	 * @return the file or folder, below the folder as it was given
+	 * @throws IllegalArgumentException when the folder is blank, or the path leads
+	 *                                  out of the folder, also through a symbolic
+	 *                                  link
+	 */
+	public static File fileInFolder(String folder, String path) {
+		checkedBaseFolder(folder, "file");
+		String relative = path == null ? "" : normalizePath(path.trim()).replaceFirst("^/+", "");
+		if (relative.isEmpty()) {
+			return new File(folder);
+		}
+		resolveWithin(Path.of(folder), relative);
+		// below the folder as the caller of this method names it, since a link above
+		// the folder would make the real location look like one outside of it
+		return new File(folder, relative);
+	}
+
+	/**
+	 * Checks whether a full path of the server names something below a folder. It
+	 * is for a path that is opened just as it is written, such as by a database
+	 * driver, so a path that {@link #fileInFolder(String, String)} would tidy into
+	 * another one is not accepted.
+	 *
+	 * @param folder the folder everything has to stay in
+	 * @param path   the full path, which can name something that does not exist yet
+	 * @return whether the path is below the folder, also after following symbolic
+	 *         links. The folder itself, and a path that is not a full one, are not
+	 * @throws IllegalArgumentException when the folder is blank
+	 */
+	public static boolean isFullPathInFolder(String folder, String path) {
+		Path base = checkedBaseFolder(folder, "file");
+		try {
+			Path file = Path.of(path);
+			if (!file.isAbsolute() || !file.startsWith(base) || file.equals(base)) {
+				return false;
+			}
+			// a .. in the path, or a character that tidying replaces, gives another path
+			Path checked = fileInFolder(folder, base.relativize(file).toString()).toPath();
+			return checked.toAbsolutePath().normalize().equals(file);
+		} catch (IllegalArgumentException e) {
+			classLogger.debug("The path is not one inside the folder", e);
+			return false;
+		}
+	}
+
+	/**
+	 * Checks whether an address is one of the web, for a browser on the server that
+	 * is about to open it. Such a browser opens any file of the server when the
+	 * address is one of a file.
+	 *
+	 * @param address the full address, or null
+	 * @return whether it starts with {@code http://} or {@code https://}
+	 */
+	public static boolean isWebAddress(String address) {
+		String page = address == null ? "" : address.trim().toLowerCase(Locale.ROOT);
+		return page.startsWith("http://") || page.startsWith("https://");
+	}
+
+	/**
+	 * Checks whether something found while going through a folder, such as to zip
+	 * or to copy it, is a symbolic link that leads out of the folder. A link that
+	 * cannot be resolved counts as one.
+	 *
+	 * @param folder the folder everything has to stay in
+	 * @param found  the file or folder found below it
+	 * @return whether it has to be left out
+	 */
+	public static boolean isLinkOutOfFolder(Path folder, Path found) {
+		if (!Files.isSymbolicLink(found)) {
+			return false;
+		}
+		try {
+			if (found.toRealPath().startsWith(folder.toRealPath())) {
+				return false;
+			}
+		} catch (IOException e) {
+			classLogger.debug("Could not resolve the link {}", cleanLogString(found.toString()), e);
+		}
+		classLogger.info("Left out a link that leads out of its folder: {}", cleanLogString(found.toString()));
+		return true;
+	}
+
+	/**
+	 * Reduces a file name to its last part with its extension, for a file that is
+	 * saved directly in one folder whatever folders its name carries.
+	 *
+	 * @param fileName the name a caller or a remote service sent
+	 * @return the last part of the name, or null when nothing usable is left
+	 */
+	public static String baseName(String fileName) {
+		if (fileName == null) {
+			return null;
+		}
+		String slashed = fileName.replace('\\', '/');
+		String name = slashed.substring(slashed.lastIndexOf('/') + 1).trim();
+		return name.isEmpty() || name.equals(".") || name.equals("..") ? null : name;
+	}
+
+	/**
+	 * Joins a relative path to a folder. The folder is taken at its real location,
+	 * so a symbolic link above it makes no difference.
+	 *
+	 * @param folder   the folder everything has to stay in
+	 * @param relative the path below it
+	 * @return the resolved path, or null when it is the folder itself or leaves the
+	 *         folder, also through a symbolic link
+	 */
+	private static Path containedPath(Path folder, Path relative) {
+		// real path of the folder, so a link above it compares as it really is
+		Path base = realPathOfExisting(folder.toAbsolutePath().normalize());
+		Path target = base.resolve(relative).normalize();
+		if (!target.startsWith(base) || target.equals(base) || leavesThroughLink(base, target)) {
+			return null;
+		}
+		return target;
+	}
+
+	/**
+	 * Makes the folder that a path is joined to absolute. A blank folder is
+	 * refused, since it would stand for the working directory of the server.
+	 *
+	 * @param folder the folder
+	 * @param what   what the path below it is, for the error
+	 * @return the absolute path of the folder
+	 * @throws IllegalArgumentException when the folder is blank
+	 */
 	private static Path checkedBaseFolder(String folder, String what) {
 		if (folder == null || folder.isBlank()) {
 			throw new IllegalArgumentException("The folder for the " + what + " must not be blank");
@@ -1965,8 +2500,15 @@ public final class Utility {
 		return Path.of(folder).toAbsolutePath().normalize();
 	}
 
-	// characters the file system does not allow (e.g. : on Windows) are logged like
-	// any other refused value
+	/**
+	 * Reads text as a path. Text with characters the file system does not allow,
+	 * such as a colon on Windows, is logged and refused like any other bad value.
+	 *
+	 * @param value the text
+	 * @param what  what the path is, for the log and the error
+	 * @return the path
+	 * @throws IllegalArgumentException when the text is not a valid path
+	 */
 	private static Path checkedPath(String value, String what) {
 		try {
 			return Path.of(value);
@@ -1976,8 +2518,14 @@ public final class Utility {
 		}
 	}
 
-	// the real path of the nearest existing part, so a folder that is not created
-	// yet still compares true
+	/**
+	 * Resolves the symbolic links in the part of a path that exists, and keeps the
+	 * rest as it is, so a folder that is not created yet can still be compared.
+	 *
+	 * @param path the absolute path
+	 * @return the path from the real location of its nearest existing part
+	 * @throws IllegalArgumentException when the existing part cannot be resolved
+	 */
 	private static Path realPathOfExisting(Path path) {
 		Path existing = path;
 		while (existing != null && !Files.exists(existing)) {
@@ -1989,11 +2537,19 @@ public final class Utility {
 		try {
 			return existing.toRealPath().resolve(existing.relativize(path)).normalize();
 		} catch (IOException e) {
-			throw new IllegalArgumentException("The folder cannot be resolved: " + path, e);
+			throw new IllegalArgumentException("The folder cannot be resolved: " + path.getFileName(), e);
 		}
 	}
 
-	// a link below the folder (or the target itself) must not lead outside it
+	/**
+	 * Checks whether a symbolic link below a folder, or the target itself, leads
+	 * outside the folder.
+	 *
+	 * @param base   the real location of the folder
+	 * @param target the path below it, which may not exist yet
+	 * @return whether a link leads outside, which a link that cannot be resolved
+	 *         counts as
+	 */
 	private static boolean leavesThroughLink(Path base, Path target) {
 		Path existing = target;
 		while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
@@ -2058,9 +2614,14 @@ public final class Utility {
 	}
 
 	/**
+	 * Trims each path of a list and tidies it with {@link #normalizePath(String)},
+	 * which does not check that a path stays inside a folder.
 	 *
-	 * @param filePaths
-	 * @return
+	 * @param filePaths the paths
+	 * @return the tidied paths, in the same order
+	 * @throws NullPointerException     when the list or a path in it is null
+	 * @throws IllegalArgumentException when a path is empty or
+	 *                                  {@link #normalizePath(String)} refuses it
 	 */
 	public static List<String> normalizeFilePaths(List<String> filePaths) {
 		if (filePaths == null) {
@@ -2083,16 +2644,22 @@ public final class Utility {
 	}
 
 	/**
-	 * Loads the properties from a specified properties file.
-	 * 
-	 * @param filePath String of the name of the properties file to be loaded.
-	 * @return Properties The properties imported from the prop file.
+	 * Loads a properties file, such as an smss file, with the spaces around each
+	 * value left out. The file can be UTF-8 or ISO-8859-1, see
+	 * {@link PropertiesTextParser#decode(byte[])}. A file that cannot be read is
+	 * logged and not thrown.
+	 *
+	 * @param filePath the path of the file, or null
+	 * @return the properties, empty for null or a file that cannot be read
+	 * @throws IllegalArgumentException when {@link #normalizePath} refuses the
+	 *                                  path, or a value holds a unicode escape that
+	 *                                  is not complete
 	 */
 	public static Properties loadProperties(String filePath) {
 		Properties retProp = new Properties();
 		if (filePath != null) {
 			try (FileInputStream fis = new FileInputStream(Utility.normalizePath(filePath))) {
-				retProp.load(fis);
+				retProp.load(new StringReader(PropertiesTextParser.decode(fis.readAllBytes())));
 			} catch (IOException ioe) {
 				classLogger.error("Failed to load properties file: {}", ioe.getMessage(), ioe);
 			}
@@ -2108,16 +2675,21 @@ public final class Utility {
 	}
 
 	/**
-	 * Loads the properties from a specified properties file.
-	 * 
-	 * @param file File object to load
-	 * @return Properties The properties imported from the prop file.
+	 * Loads a properties file, such as an smss file, with the spaces around each
+	 * value left out. The file can be UTF-8 or ISO-8859-1, see
+	 * {@link PropertiesTextParser#decode(byte[])}. A file that cannot be read is
+	 * logged and not thrown.
+	 *
+	 * @param file the file, or null
+	 * @return the properties, empty for null or a file that cannot be read
+	 * @throws IllegalArgumentException when a value holds a unicode escape that is
+	 *                                  not complete
 	 */
 	public static Properties loadProperties(File file) {
 		Properties retProp = new Properties();
 		if (file != null) {
 			try (FileInputStream fis = new FileInputStream(file)) {
-				retProp.load(fis);
+				retProp.load(new StringReader(PropertiesTextParser.decode(fis.readAllBytes())));
 			} catch (IOException ioe) {
 				classLogger.error("Failed to load properties file: {}", ioe.getMessage(), ioe);
 			}
@@ -2133,28 +2705,11 @@ public final class Utility {
 	}
 
 	/**
-	 * Escapes a value for a line of an smss or other properties file, so
-	 * {@link #loadProperties(String)} reads it back exactly as given. Backslashes
-	 * and control characters are escaped, so a value can never end its line early,
-	 * add a line of its own or run on into the next line. Characters outside
-	 * printable ASCII are written as unicode escapes, since Properties.load reads a
-	 * file as ISO 8859-1. It is for values only: a key also needs its spaces,
-	 * {@code =} and {@code :} escaped.
+	 * Loads properties from text that is written like a properties file. Spaces at
+	 * the end of a value are part of the value.
 	 *
-	 * @param value the value, or null for an empty value
-	 * @return the escaped value
-	 */
-	public static String escapePropertyValue(Object value) {
-		if (value == null) {
-			return "";
-		}
-		return PROPERTY_VALUE_ESCAPER.translate(value.toString());
-	}
-
-	/**
-	 * 
-	 * @param propertiesAsString
-	 * @return
+	 * @param propertiesAsString the text, not null
+	 * @return the properties
 	 */
 	public static Properties loadPropertiesString(String propertiesAsString) {
 		Properties retProp = new Properties();
@@ -2169,9 +2724,10 @@ public final class Utility {
 	}
 
 	/**
-	 * Determine if for this instance only the admin can add/set insight access
-	 * 
-	 * @return
+	 * Reads whether only admins can give users access to an insight, from the
+	 * setting {@link Constants#ADMIN_ONLY_INSIGHT_ADD_ACCESS}.
+	 *
+	 * @return the setting, or false when it is not set
 	 */
 	public static boolean getApplicationAdminOnlyInsightAddAccess() {
 		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_INSIGHT_ADD_ACCESS);
@@ -2184,9 +2740,10 @@ public final class Utility {
 	}
 
 	/**
-	 * Determine if for this instance only the admin can share insight
-	 * 
-	 * @return
+	 * Reads whether only admins can share an insight, from the setting
+	 * {@link Constants#ADMIN_ONLY_INSIGHT_SHARE}.
+	 *
+	 * @return the setting, or false when it is not set
 	 */
 	public static boolean getApplicationAdminOnlyInsightShare() {
 		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_INSIGHT_SHARE);
@@ -2199,9 +2756,10 @@ public final class Utility {
 	}
 
 	/**
-	 * Determine if for this instance only the admin can set an insight public
-	 * 
-	 * @return
+	 * Reads whether only admins can make an insight public, from the setting
+	 * {@link Constants#ADMIN_ONLY_INSIGHT_SET_PUBLIC}.
+	 *
+	 * @return the setting, or false when it is not set
 	 */
 	public static boolean getApplicationAdminOnlyInsightSetPublic() {
 		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_INSIGHT_SET_PUBLIC);
@@ -2214,9 +2772,11 @@ public final class Utility {
 	}
 
 	/**
-	 * Get a comma separated list of widget ids to filter on
-	 * 
-	 * @return
+	 * Reads the ids of the widgets to filter on for the landing page of the
+	 * pipeline, from the comma separated setting
+	 * {@link Constants#PIPELINE_LANDING_FILTER}.
+	 *
+	 * @return the ids, or null when the setting is blank
 	 */
 	@Deprecated
 	public static String[] getApplicationPipelineLandingFilter() {
@@ -2230,9 +2790,10 @@ public final class Utility {
 	}
 
 	/**
-	 * Get a comma separated list of widget ids to filter on
-	 * 
-	 * @return
+	 * Reads the ids of the widgets to filter on for the sources of the pipeline,
+	 * from the comma separated setting {@link Constants#PIPELINE_SOURCE_FILTER}.
+	 *
+	 * @return the ids, or null when the setting is blank
 	 */
 	@Deprecated
 	public static String[] getApplicationPipelineSourceFilter() {
@@ -2246,9 +2807,10 @@ public final class Utility {
 	}
 
 	/**
-	 * Get a comma separated list of widget ids to filter on
-	 * 
-	 * @return
+	 * Reads the ids of the widgets to filter on for the share and export tab, from
+	 * the comma separated setting {@link Constants#WIDGET_TAB_SHARE_EXPORT_LIST}.
+	 *
+	 * @return the ids, or null when the setting is blank
 	 */
 	@Deprecated
 	public static String[] getApplicationWidgetTabShareExportList() {
@@ -2262,9 +2824,10 @@ public final class Utility {
 	}
 
 	/**
-	 * Determine if on the application we should cache insights or not
-	 * 
-	 * @return
+	 * Reads whether a new insight is cached by default, from the setting
+	 * {@link Constants#DEFAULT_INSIGHT_CACHEABLE}.
+	 *
+	 * @return the setting, or true when it is not set
 	 */
 	public static boolean getApplicationCacheInsight() {
 		String cacheSetting = Utility.getDIHelperProperty(Constants.DEFAULT_INSIGHT_CACHEABLE);
@@ -2277,9 +2840,11 @@ public final class Utility {
 	}
 
 	/**
-	 * Determine amount of time to cache insights by default
-	 * 
-	 * @return
+	 * Reads how many minutes the cache of a new insight is kept by default, from
+	 * the setting {@link Constants#DEFAULT_INSIGHT_CACHE_MINUTES}.
+	 *
+	 * @return the minutes, or -1 for no limit when the setting is not set
+	 * @throws NumberFormatException when the setting is not a whole number
 	 */
 	public static int getApplicationCacheInsightMinutes() {
 		String cacheSetting = Utility.getDIHelperProperty(Constants.DEFAULT_INSIGHT_CACHE_MINUTES);
@@ -2292,9 +2857,11 @@ public final class Utility {
 	}
 
 	/**
-	 * Determine cron schedule for the cache existence
-	 * 
-	 * @return
+	 * Reads the schedule on which the cache of a new insight is refreshed by
+	 * default, from the setting {@link Constants#DEFAULT_INSIGHT_CACHE_CRON}. A
+	 * value that is not a cron expression is logged and not used.
+	 *
+	 * @return the cron expression, or null for no schedule
 	 */
 	public static String getApplicationCacheCron() {
 		String cacheSetting = Utility.getDIHelperProperty(Constants.DEFAULT_INSIGHT_CACHE_CRON);
@@ -2315,9 +2882,10 @@ public final class Utility {
 	}
 
 	/**
-	 * Determine if the cache should be encrypted by default or not
-	 * 
-	 * @return
+	 * Reads whether the cache of a new insight is encrypted by default, from the
+	 * setting {@link Constants#DEFAULT_INSIGHT_CACHE_ENCRYPT}.
+	 *
+	 * @return the setting, or false when it is not set
 	 */
 	public static boolean getApplicationCacheEncrypt() {
 		String cacheSetting = Utility.getDIHelperProperty(Constants.DEFAULT_INSIGHT_CACHE_ENCRYPT);
@@ -2330,9 +2898,10 @@ public final class Utility {
 	}
 
 	/**
-	 * Determine if HashiCorp Vault is enabled for secrets
-	 * 
-	 * @return
+	 * Reads whether secrets are kept in a secrets store, such as HashiCorp Vault,
+	 * from the setting {@link Constants#SECRET_STORE_ENABLED}.
+	 *
+	 * @return the setting, or false when it is not set
 	 */
 	public static boolean isSecretsStoreEnabled() {
 		String hashiCorpEnabled = Utility.getDIHelperProperty(Constants.SECRET_STORE_ENABLED);
@@ -2345,9 +2914,10 @@ public final class Utility {
 	}
 
 	/**
-	 * Determine if virus scanner enabled
-	 * 
-	 * @return
+	 * Reads whether files are scanned for viruses, from the setting
+	 * {@link Constants#VIRUS_SCANNING_ENABLED}.
+	 *
+	 * @return the setting, or false when it is not set
 	 */
 	public static boolean isVirusScanningEnabled() {
 		String virusScanning = Utility.getDIHelperProperty(Constants.VIRUS_SCANNING_ENABLED);
@@ -2359,14 +2929,21 @@ public final class Utility {
 		return Boolean.parseBoolean(virusScanning);
 	}
 
+	/**
+	 * Reads whether files are not scanned for viruses, the opposite of
+	 * {@link #isVirusScanningEnabled()}.
+	 *
+	 * @return whether virus scanning is off
+	 */
 	public static boolean isVirusScanningDisabled() {
 		return !isVirusScanningEnabled();
 	}
 
 	/**
-	 * Determine if user tracking enabled
-	 * 
-	 * @return
+	 * Reads whether user tracking is on, from the setting
+	 * {@link Constants#USER_TRACKING_ENABLED}.
+	 *
+	 * @return the setting, or false when it is not set
 	 */
 	public static boolean isUserTrackingEnabled() {
 		String userTracking = Utility.getDIHelperProperty(Constants.USER_TRACKING_ENABLED);
@@ -2379,9 +2956,10 @@ public final class Utility {
 	}
 
 	/**
-	 * Determine if model inference logs db is enabled
-	 * 
-	 * @return
+	 * Reads whether the model inference logs database is on, from the setting
+	 * {@link Constants#MODEL_INFERENCE_LOGS_ENABLED}.
+	 *
+	 * @return the setting, or false when it is not set
 	 */
 	public static boolean isModelInferenceLogsEnabled() {
 		String modelInferenceLogs = Utility.getDIHelperProperty(Constants.MODEL_INFERENCE_LOGS_ENABLED);
@@ -2394,9 +2972,10 @@ public final class Utility {
 	}
 
 	/**
-	 * Determine if promptdb logs db is enabled
-	 * 
-	 * @return
+	 * Reads whether the prompt database is on, from the setting
+	 * {@link Constants#PROMPT_DB_ENABLED}.
+	 *
+	 * @return the setting, or false when it is not set
 	 */
 	public static boolean isPromptDatabaseEnabled() {
 		String promptDB = Utility.getDIHelperProperty(Constants.PROMPT_DB_ENABLED);
@@ -2409,9 +2988,10 @@ public final class Utility {
 	}
 
 	/**
-	 * Determine if audit logs db is enabled
-	 * 
-	 * @return
+	 * Reads whether the audit logs database is on, from the setting
+	 * {@link Constants#AUDIT_LOGS_DATABASE_ENABLED}.
+	 *
+	 * @return the setting, or false when it is not set
 	 */
 	public static boolean isAuditLogsDatabaseEnabled() {
 		String auditLogsDb = Utility.getDIHelperProperty(Constants.AUDIT_LOGS_DATABASE_ENABLED);
@@ -2424,9 +3004,11 @@ public final class Utility {
 	}
 
 	/**
-	 * Determine if user tracking enabled
-	 * 
-	 * @return
+	 * Reads whether the scheduler is switched off on this server, from the setting
+	 * {@link Constants#SCHEDULER_FORCE_DISABLE}. The scheduler database is not
+	 * loaded then.
+	 *
+	 * @return the setting, or false when it is not set
 	 */
 	public static boolean schedulerForceDisable() {
 		String schedulerForceDisable = Utility.getDIHelperProperty(Constants.SCHEDULER_FORCE_DISABLE);
@@ -2438,41 +3020,49 @@ public final class Utility {
 		return Boolean.parseBoolean(schedulerForceDisable);
 	}
 
+	/**
+	 * Reads whether user tracking is off, the opposite of
+	 * {@link #isUserTrackingEnabled()}.
+	 *
+	 * @return whether user tracking is off
+	 */
 	public static boolean isUserTrackingDisabled() {
 		return !isUserTrackingEnabled();
 	}
 
+	/**
+	 * Reads how users are tracked, such as GEOIP2, from the setting
+	 * {@link Constants#USER_TRACKING_METHOD}.
+	 *
+	 * @return the method, or null when it is not set
+	 */
 	public static String getUserTrackingMethod() {
 		return Utility.getDIHelperProperty(Constants.USER_TRACKING_METHOD);
 	}
 
 	/**
-	 * 
-	 * @return
+	 * Reads which terminal is used on Windows, cmd or powershell, from the setting
+	 * {@link Constants#TERMINAL_MODE}. Any other value is logged as a warning and
+	 * not used.
+	 *
+	 * @return cmd or powershell, in lower case, or cmd when the setting is blank or
+	 *         not one of them
 	 */
 	public static String getDefaultTerminalMode() {
-		String terminalMode = Utility.getDIHelperProperty(Constants.TERMINAL_MODE);
-		if (terminalMode == null || (terminalMode = terminalMode.trim()).isEmpty()) {
-			// default configuration is false
+		String terminalMode = ValueUtils.defaultIfBlank(Utility.getDIHelperProperty(Constants.TERMINAL_MODE), "cmd")
+				.trim().toLowerCase(Locale.ROOT);
+		if (!terminalMode.equals("cmd") && !terminalMode.equals("powershell")) {
+			classLogger.warn("Invalid terminal mode = '{}'. Must be 'cmd' or 'powershell'. Using 'cmd'", terminalMode);
 			return "cmd";
 		}
-
-		List<String> valid = new ArrayList<>();
-		valid.add("cmd");
-		valid.add("powershell");
-
-		if (!valid.contains(terminalMode) && !valid.contains(terminalMode.toLowerCase())) {
-			classLogger.warn("Invalid terminal mode = {}. Switching to cmd for windows and bash for mac/linux.",
-					terminalMode);
-		}
-
 		return terminalMode;
 	}
 
 	/**
-	 * Determine if We need to show Welcome Dialog on Application Load
-	 * 
-	 * @return
+	 * Reads whether the welcome dialog is shown when the application opens, from
+	 * the setting {@link Constants#SHOW_WELCOME_BANNER}.
+	 *
+	 * @return the setting, or true when it is not set
 	 */
 	public static boolean getWelcomeBannerOption() {
 		String welcomeDialog = Utility.getDIHelperProperty(Constants.SHOW_WELCOME_BANNER);
@@ -2485,11 +3075,12 @@ public final class Utility {
 	}
 
 	/**
-	 * Get the application time zone
-	 * 
-	 * Switch to using Utility.getApplicationZoneId()
-	 * 
-	 * @return
+	 * Reads the time zone of the application, from the setting
+	 * {@link Constants#DEFAULT_TIME_ZONE}, with US Eastern time as the default.
+	 *
+	 * @return the id of the zone, or America/New_York when the setting is blank
+	 * @deprecated use {@link #getApplicationZoneId()}, whose default is the zone of
+	 *             the server
 	 */
 	@Deprecated
 	public static String getApplicationTimeZoneId() {
@@ -2503,9 +3094,11 @@ public final class Utility {
 	}
 
 	/**
-	 * Get the application zone id
-	 * 
-	 * @return
+	 * Reads the time zone of the application, from the setting
+	 * {@link Constants#DEFAULT_TIME_ZONE}, with the zone of the server as the
+	 * default.
+	 *
+	 * @return the id of the zone
 	 */
 	public static String getApplicationZoneId() {
 		String timeZone = Utility.getDIHelperProperty(Constants.DEFAULT_TIME_ZONE);
@@ -2517,14 +3110,23 @@ public final class Utility {
 		return timeZone.trim();
 	}
 
+	/**
+	 * Gives the time zone of the application, which {@link #getApplicationZoneId()}
+	 * reads, as a {@link ZoneId}.
+	 *
+	 * @return the zone
+	 * @throws java.time.DateTimeException when the setting is not the id of a zone
+	 */
 	public static ZoneId getApplicationZoneIdObj() {
 		return ZoneId.of(getApplicationZoneId());
 
 	}
 
 	/**
-	 * 
-	 * @return
+	 * Reads whether only admins can create an API user, from the setting
+	 * {@link Constants#ADMIN_ONLY_CREATE_API_USER}.
+	 *
+	 * @return the setting, or true when it is blank
 	 */
 	public static Boolean getApplicationAdminOnlyCreateAPIUser() {
 		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_CREATE_API_USER);
@@ -2537,8 +3139,12 @@ public final class Utility {
 	}
 
 	/**
-	 * 
-	 * @return
+	 * Reads the SameSite value of the cookies the server sets, from the setting
+	 * {@link Constants#SAMESITE_COOKIE}. A value other than strict, lax or none is
+	 * logged as a warning and not used.
+	 *
+	 * @return strict, lax or none as the setting writes it, or none when it is
+	 *         blank or not one of them
 	 */
 	public static String getSameSiteCookieValue() {
 		String sameSiteString = Utility.getDIHelperProperty(Constants.SAMESITE_COOKIE);
@@ -2558,8 +3164,14 @@ public final class Utility {
 	}
 
 	/**
-	 * 
-	 * @return
+	 * Gives the scheme, host and port that users reach the server at, taken from
+	 * the redirect address in social.properties.
+	 *
+	 * @return the URL without a path, such as https://example.com:8443, or null
+	 *         when the redirect address is malformed
+	 * @throws IllegalArgumentException when the redirect address has no scheme,
+	 *                                  such as example.com/Monolith
+	 * @throws NullPointerException     when there is no redirect address
 	 */
 	public static String getApplicationBaseUrl() {
 		// derived from the social.properties redirect value
@@ -2582,6 +3194,12 @@ public final class Utility {
 		return null;
 	}
 
+	/**
+	 * Gives the context path the web application runs under, such as Monolith.
+	 *
+	 * @return the path without a slash at its start and end, or null when it is not
+	 *         known
+	 */
 	public static String getApplicationContextPath() {
 		String contextPath = (String) DIHelper.getInstance().getLocalProp(Constants.CONTEXT_PATH_KEY);
 		if (contextPath == null || (contextPath = contextPath.trim()).isEmpty()) {
@@ -2597,6 +3215,14 @@ public final class Utility {
 		return contextPath;
 	}
 
+	/**
+	 * Reads the route in front of the context path, for a server that is reached
+	 * through one. It comes from the setting {@link Constants#MONOLITH_ROUTE} or,
+	 * when that is not set, from the environment variable of the same name.
+	 *
+	 * @return the route without a slash at its start and end, or null when there is
+	 *         none
+	 */
 	public static String getApplicationOptionalRoutePath() {
 		String route = Utility.getDIHelperProperty(Constants.MONOLITH_ROUTE);
 		// Without an RDF_Map value, the route comes from the environment variable of
@@ -2621,8 +3247,12 @@ public final class Utility {
 	}
 
 	/**
-	 * 
-	 * @return
+	 * Gives the URL that users reach the web application at:
+	 * {@link #getApplicationBaseUrl()}, the route of
+	 * {@link #getApplicationOptionalRoutePath()} when there is one, and
+	 * {@link #getApplicationContextPath()}.
+	 *
+	 * @return the URL, without a slash at its end
 	 */
 	public static String getApplicationUrl() {
 		// derived from the social.properties redirect value
@@ -2638,8 +3268,11 @@ public final class Utility {
 	}
 
 	/**
-	 * 
-	 * @return
+	 * Gives the path of the web application on its server: the route of
+	 * {@link #getApplicationOptionalRoutePath()} when there is one, and
+	 * {@link #getApplicationContextPath()}.
+	 *
+	 * @return the path, with a slash at its start and none at its end
 	 */
 	public static String getApplicationRouteAndContextPath() {
 		String optionalRoute = getApplicationOptionalRoutePath();
@@ -2652,9 +3285,10 @@ public final class Utility {
 	}
 
 	/**
-	 * Get the name of the FE webapp. Default to SemossWeb
-	 * 
-	 * @return
+	 * Reads the name of the web application that serves the user interface, from
+	 * the setting {@link Constants#FE_WEB_APP_NAME}.
+	 *
+	 * @return the name, or SemossWeb when the setting is blank
 	 */
 	public static String getFEWebAppName() {
 		String feWebAppName = "SemossWeb";
@@ -2668,9 +3302,11 @@ public final class Utility {
 	}
 
 	/**
-	 * Default value is public_home
-	 * 
-	 * @return
+	 * Reads the name of the folder that published projects are served from, from
+	 * the setting {@link Settings#PUBLIC_HOME}.
+	 *
+	 * @return the folder without a slash at its start and end, or public_home when
+	 *         the setting is not set
 	 */
 	public static String getPublicHomeFolder() {
 		String publicHomeFolder = "public_home";
@@ -2688,18 +3324,20 @@ public final class Utility {
 	}
 
 	/**
-	 * Checks each object value is null(for all types) or NaN (for double type)
-	 * 
-	 * @param obj
-	 * @return boolean
+	 * Checks whether a value counts as missing, which is null or a Double that is
+	 * not a number.
+	 *
+	 * @param obj the value
+	 * @return whether it is missing
 	 */
 	public static boolean isNullValue(Object obj) {
 		return (Objects.isNull(obj) || (obj instanceof Double && Double.isNaN((Double) obj)));
 	}
 
 	/**
-	 * 
-	 * @return
+	 * Gives the current date and time in UTC.
+	 *
+	 * @return the current date and time
 	 */
 	public static ZonedDateTime getCurrentZonedDateTimeUTC() {
 		ZonedDateTime zdt = ZonedDateTime.now();
@@ -2707,9 +3345,10 @@ public final class Utility {
 	}
 
 	/**
-	 * 
-	 * @param zdt
-	 * @return
+	 * Converts a date and time to UTC. It stays the same moment.
+	 *
+	 * @param zdt the date and time, in any zone
+	 * @return the same moment in UTC
 	 */
 	public static ZonedDateTime convertZonedDateTimeToUTC(ZonedDateTime zdt) {
 		ZonedDateTime gmt = zdt.withZoneSameInstant(ZoneId.of("UTC"));
@@ -2717,18 +3356,21 @@ public final class Utility {
 	}
 
 	/**
-	 * Get the current timestamp
-	 * 
-	 * @return currentTimestamp
+	 * Gives the current date and time in UTC as a SQL timestamp, for storing in a
+	 * database.
+	 *
+	 * @return a timestamp that reads as the current UTC date and time
 	 */
 	public static java.sql.Timestamp getCurrentSqlTimestampUTC() {
 		return java.sql.Timestamp.valueOf(getCurrentZonedDateTimeUTC().toLocalDateTime());
 	}
 
 	/**
-	 * Get the current timestamp
-	 * 
-	 * @return currentTimestamp
+	 * Converts a date and time to UTC and gives it as a SQL timestamp, for storing
+	 * in a database.
+	 *
+	 * @param zdt the date and time, in any zone
+	 * @return a timestamp that reads as the UTC date and time of the same moment
 	 */
 	public static java.sql.Timestamp getSqlTimestampUTC(ZonedDateTime zdt) {
 		ZonedDateTime gmt = zdt.withZoneSameInstant(ZoneId.of("UTC"));
@@ -2736,9 +3378,12 @@ public final class Utility {
 	}
 
 	/**
-	 * Get the current timestamp
-	 * 
-	 * @return currentTimestamp
+	 * Gives a date and time that is already in UTC as a SQL timestamp, for storing
+	 * in a database. Nothing is converted, since a {@link LocalDateTime} has no
+	 * zone.
+	 *
+	 * @param ldt the date and time, in UTC
+	 * @return a timestamp that reads as the same date and time
 	 */
 	public static java.sql.Timestamp getSqlTimestampUTC(LocalDateTime ldt) {
 		ZonedDateTime gmt = ldt.atZone(ZoneId.of("UTC"));
@@ -2746,9 +3391,12 @@ public final class Utility {
 	}
 
 	/**
-	 * Get the current timestamp
-	 * 
-	 * @return currentTimestamp
+	 * Gives the date and time of a {@link SemossDate}, taken as UTC, as a SQL
+	 * timestamp, for storing in a database. The zone of the date is not looked at,
+	 * so nothing is converted.
+	 *
+	 * @param semossdate the date
+	 * @return a timestamp that reads as the same date and time
 	 */
 	public static java.sql.Timestamp getSqlTimestampUTC(SemossDate semossdate) {
 		ZonedDateTime gmt = semossdate.getLocalDateTime().atZone(ZoneId.of("UTC"));
@@ -2767,19 +3415,22 @@ public final class Utility {
 	}
 
 	/**
-	 * Get the current LocalDateTime
-	 * 
-	 * @return currentTimestamp
+	 * Converts a date and time in the server's time zone, such as
+	 * {@code LocalDateTime.now()}, to UTC.
+	 *
+	 * @param ldt the date and time, in the server's time zone
+	 * @return the same moment as a date and time in UTC
 	 */
 	public static LocalDateTime getLocalDateTimeUTC(LocalDateTime ldt) {
-		ZonedDateTime gmt = ldt.atZone(ZoneId.of("UTC"));
-		return gmt.toLocalDateTime();
+		return convertZonedDateTimeToUTC(ldt.atZone(ZoneId.systemDefault())).toLocalDateTime();
 	}
 
 	/**
-	 * 
-	 * @param user
-	 * @return
+	 * Gives the current date and time in the user's time zone.
+	 *
+	 * @param user the user, or null
+	 * @return the current date and time, in UTC when there is no user or the user's
+	 *         zone is not known
 	 */
 	public static ZonedDateTime getCurrentZonedDateTimeForUser(User user) {
 		ZoneId zoneId = ZoneId.of("UTC");
@@ -2793,7 +3444,14 @@ public final class Utility {
 		return ZonedDateTime.now(zoneId);
 	}
 
-	// helper to validate names across webapp
+	/**
+	 * Checks whether a name can be given to something users create, such as an
+	 * engine. It has to start with a letter, and can hold letters, digits, spaces,
+	 * underscores and dashes.
+	 *
+	 * @param name the name, not null
+	 * @return whether the name is allowed
+	 */
 	public static Boolean validateName(String name) {
 		String regex = "^[a-zA-Z][a-zA-Z0-9 _-]*$";
 		return name.matches(regex);
@@ -2828,25 +3486,28 @@ public final class Utility {
 	}
 
 	/**
-	 * 
-	 * @param size
-	 * @return
+	 * Writes a file size the way people read it, with at most one decimal and a
+	 * unit from B to EB, such as 1.5 KB for 1536.
+	 *
+	 * @param size the size in bytes
+	 * @return the size with its unit, or 0 B for a size of zero or less
 	 */
 	public static String getReadableFileSize(long size) {
 		if (size <= 0) {
 			return "0 B";
 		}
-		final String[] units = new String[] { "B", "KB", "MB", "GB", "TB" };
-		// The whole part of the size's log base 1024 picks the unit, so 1536 reads as
-		// 1.5 KB
-		int digitGroups = (int) (Math.log10(size) / Math.log10(1024));
-		return new DecimalFormat("#,##0.#").format(size / Math.pow(1024, digitGroups)) + " " + units[digitGroups];
+		final String[] units = new String[] { "B", "KB", "MB", "GB", "TB", "PB", "EB" };
+		// Each unit is 1024, or 2 to the power of 10, times the one before it, so the
+		// position of the size's highest bit picks the unit
+		int unit = (Long.SIZE - 1 - Long.numberOfLeadingZeros(size)) / 10;
+		return new DecimalFormat("#,##0.#").format(size / Math.pow(1024, unit)) + " " + units[unit];
 	}
 
 	/**
-	 * Determine if admins only are able to view left hand menu
-	 * 
-	 * @return
+	 * Reads whether only admins see the menu on the left, from the setting
+	 * {@link Constants#ADMIN_ONLY_VIEW_MENU_BAR}.
+	 *
+	 * @return the setting, or true when it is not set
 	 */
 	public static boolean getAdminOnlyViewMenuBarFlag() {
 		String coreFlag = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_VIEW_MENU_BAR);
@@ -2859,9 +3520,10 @@ public final class Utility {
 	}
 
 	/**
-	 * Determine if admins only are able to create non approved engines
-	 * 
-	 * @return
+	 * Reads whether only admins can create engines that are not approved, from the
+	 * setting {@link Constants#ADMIN_ONLY_NON_APPROVED_PROD_ITEM}.
+	 *
+	 * @return the setting, or true when it is not set
 	 */
 	public static boolean getAdminOnlyNonApprovedFlag() {
 		String nonApprovedFlag = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_NON_APPROVED_PROD_ITEM);
@@ -2874,10 +3536,12 @@ public final class Utility {
 	}
 
 	/**
-	 * Returns true only if the folder contains at least one direct non-directory
-	 * file. Use this when you specifically need to confirm flat files exist (e.g.,
-	 * validating that a folder has been populated with data files, not just
-	 * sub-folders).
+	 * Checks whether a folder has at least one file directly in it. Folders inside
+	 * it do not count, so this tells whether a folder was filled with files;
+	 * {@link #folderIsNotEmpty(String)} counts anything.
+	 *
+	 * @param folderPath the path of the folder
+	 * @return whether the folder exists and has a file directly in it
 	 */
 	public static boolean folderHasAnyFiles(String folderPath) {
 		File folder = new File(folderPath);
@@ -2890,11 +3554,13 @@ public final class Utility {
 	}
 
 	/**
-	 * Returns true if the folder exists and contains any entries - files,
-	 * sub-directories, hidden files, dot files, etc. Use this when you just need to
-	 * know the folder is non-empty regardless of whether its contents are files or
-	 * directories (e.g., before syncing a room folder to cloud storage where the
-	 * room may store data in sub-directories).
+	 * Checks whether a folder has anything in it: a file, a folder or a hidden
+	 * file. It is for a caller that only needs to know there is something there,
+	 * such as before a room's folder, which can hold its data in folders of its
+	 * own, is pushed to cloud storage.
+	 *
+	 * @param folderPath the path of the folder
+	 * @return whether the folder exists and is not empty
 	 */
 	public static boolean folderIsNotEmpty(String folderPath) {
 		File folder = new File(folderPath);
@@ -2906,9 +3572,10 @@ public final class Utility {
 	}
 
 	/**
-	 * Determine if notification db is enabled
-	 * 
-	 * @return
+	 * Reads whether the notification database is on, from the setting
+	 * {@link Constants#NOTIFICATION_DATABASE_ENABLED}.
+	 *
+	 * @return the setting, or false when it is not set
 	 */
 	public static boolean isNotificationDatabaseEnabled() {
 		String notificationDb = Utility.getDIHelperProperty(Constants.NOTIFICATION_DATABASE_ENABLED);
@@ -2921,9 +3588,10 @@ public final class Utility {
 	}
 
 	/**
-	 * Determine if collaboration db is enabled
-	 * 
-	 * @return
+	 * Reads whether the collaboration database is on, from the setting
+	 * {@link Constants#COLLABORATION_DATABASE_ENABLED}.
+	 *
+	 * @return the setting, or false when it is not set
 	 */
 	public static boolean isCollaborationDatabaseEnabled() {
 		String collaborationDb = Utility.getDIHelperProperty(Constants.COLLABORATION_DATABASE_ENABLED);
@@ -2936,11 +3604,11 @@ public final class Utility {
 	}
 
 	/**
-	 * Determine if the web search platform MCP is enabled. It needs a SearXNG
-	 * service that not every instance runs, so it stays off unless RDF_Map turns it
-	 * on.
+	 * Reads whether the web search platform MCP is on, from the setting
+	 * {@link Constants#WEB_SEARCH_ENABLED}. It needs a SearXNG service that not
+	 * every server has, so it is off by default.
 	 *
-	 * @return
+	 * @return the setting, or false when it is not set
 	 */
 	public static boolean isWebSearchEnabled() {
 		String webSearch = Utility.getDIHelperProperty(Constants.WEB_SEARCH_ENABLED);
@@ -2952,6 +3620,16 @@ public final class Utility {
 		return Boolean.parseBoolean(webSearch.trim());
 	}
 
+	/**
+	 * Makes a factory for parsers that can safely read XML from outside. A document
+	 * type declaration is refused, and external entities, external DTDs and
+	 * includes are not loaded, so a document cannot make the server read other
+	 * files or addresses.
+	 *
+	 * @return the factory
+	 * @throws IllegalArgumentException when the XML parser does not support one of
+	 *                                  these limits
+	 */
 	public static DocumentBuilderFactory getDocumentBuilderFactory() {
 		DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
 		try {

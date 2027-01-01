@@ -36,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static prerna.auth.utils.UnitTestUsageLimits.saveLimit;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -46,9 +47,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.javatuples.Pair;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -56,6 +57,7 @@ import org.mockito.Mockito;
 
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AuthProvider;
+import prerna.auth.PasswordRequirements;
 import prerna.auth.User;
 import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.ModelUsageLimitKey;
@@ -64,32 +66,24 @@ import prerna.auth.access.ModelUsageLimitRule.Counts;
 import prerna.auth.access.ModelUsageLimitRule.Metric;
 import prerna.auth.access.ModelUsageLimitRule.Window;
 import prerna.engine.api.IEngine;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.util.QueryExecutionUtility;
-import prerna.util.SystemEngineRegistry;
 
-public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+/**
+ * What an admin does across the platform, whatever access they have themselves:
+ * to people, projects, engines, insights and access requests.
+ */
+class SecurityAdminUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
-	private IRDBMSEngine securityDb;
-	private List<String> tables = new ArrayList<>();
+	private static final int OWNER_LEVEL = 1;
+	private static final int READ_ONLY_LEVEL = 3;
 
 	private User adminUser;
 	private SecurityAdminUtils instance;
 
 	@BeforeEach
 	void setup() {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		assertNotNull(this.securityDb);
-
 		adminUser = UnitTestSecurityAuthUtils.createUser("admin", true);
 		instance = SecurityAdminUtils.getInstance(adminUser);
-	}
-
-	@AfterEach
-	void cleanup() throws SQLException {
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
 	///
@@ -97,18 +91,18 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetInstance_userNull() {
+	void getInstance_isNullForNoUser() {
 		assertNull(SecurityAdminUtils.getInstance(null));
 	}
 
 	@Test
-	void testGetInstance_userNotAdmin() {
+	void getInstance_isNullForSomeoneWhoIsNotAnAdmin() {
 		User nonAdmin = UnitTestSecurityAuthUtils.createUser("nonAdmin", false);
 		assertNull(SecurityAdminUtils.getInstance(nonAdmin));
 	}
 
 	@Test
-	void testGetInstance_userAdmin() {
+	void getInstance_isNotNullForAnAdmin() {
 		assertNotNull(SecurityAdminUtils.getInstance(adminUser));
 	}
 
@@ -116,26 +110,19 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	/// userIsAdmin (static)
 	///
 
-	private static void saveLimit(ModelUsageLimitKey key, ModelUsageLimit limit) throws Exception {
-		QueryExecutionUtility.write(SystemEngineRegistry.getSecurityDb(), connection -> {
-			SecurityModelUsageLimitUtils.setLimit(connection, key, limit, null);
-			return null;
-		});
-	}
-
 	@Test
-	void testUserIsAdmin_adminUser() {
+	void userIsAdmin_isTrueForAnAdmin() {
 		assertTrue(SecurityAdminUtils.userIsAdmin(adminUser));
 	}
 
 	@Test
-	void testUserIsAdmin_nonAdminUser() {
+	void userIsAdmin_isFalseForSomeoneWhoIsNotAnAdmin() {
 		User nonAdmin = UnitTestSecurityAuthUtils.createUser("nonAdmin", false);
 		assertFalse(SecurityAdminUtils.userIsAdmin(nonAdmin));
 	}
 
 	@Test
-	void testUserIsAdmin_nullUser() {
+	void userIsAdmin_isFalseForNoUser() {
 		assertFalse(SecurityAdminUtils.userIsAdmin(null));
 	}
 
@@ -144,18 +131,18 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testUserIsAdminInstance_isAdmin() {
+	void userIsAdmin_isTrueForTheIdAndLoginTypeOfAnAdmin() {
 		assertTrue(instance.userIsAdmin("adminid", "NATIVE"));
 	}
 
 	@Test
-	void testUserIsAdminInstance_notAdmin() {
+	void userIsAdmin_isFalseForTheIdOfSomeoneWhoIsNotAnAdmin() {
 		User nonAdmin = UnitTestSecurityAuthUtils.createUser("nonAdmin", false);
 		assertFalse(instance.userIsAdmin("nonAdminid", "NATIVE"));
 	}
 
 	@Test
-	void testUserIsAdminInstance_wrongType() {
+	void userIsAdmin_isFalseForAnAdminsIdWithAnotherLoginType() {
 		assertFalse(instance.userIsAdmin("adminid", "WRONG"));
 	}
 
@@ -164,12 +151,12 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testOtherAdminsExist_noOtherAdmins() {
+	void otherAdminsExist_isFalseForTheOnlyAdmin() {
 		assertFalse(instance.otherAdminsExist("adminid", "NATIVE"));
 	}
 
 	@Test
-	void testOtherAdminsExist_hasOtherAdmin() {
+	void otherAdminsExist_isTrueWhenThereIsAnotherAdmin() {
 		User admin2 = UnitTestSecurityAuthUtils.createUser("admin2", true);
 		assertTrue(instance.otherAdminsExist("adminid", "NATIVE"));
 	}
@@ -179,7 +166,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetAllUsers_empty() {
+	void getAllUsers_returnsOneRowWhenOnlyTheAdminExists() {
 		// Admin user is already created
 		List<Map<String, Object>> users = instance.getAllUsers(null, 10, 0);
 		assertNotNull(users);
@@ -187,7 +174,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testGetAllUsers_multipleUsers() {
+	void getAllUsers_returnsARowForEveryAccount() {
 		UnitTestSecurityAuthUtils.createUser("user1", false);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 
@@ -197,7 +184,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testGetAllUsers_withSearchTerm() {
+	void getAllUsers_searchReturnsOneRowForOneMatch() {
 		UnitTestSecurityAuthUtils.createUser("searchuser", false);
 		UnitTestSecurityAuthUtils.createUser("otheruser", false);
 
@@ -207,7 +194,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testGetAllUsers_withLimit() {
+	void getAllUsers_limitCapsTheNumberOfRows() {
 		UnitTestSecurityAuthUtils.createUser("user1", false);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -218,7 +205,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testGetAllUsers_withOffset() {
+	void getAllUsers_offsetSkipsThatManyRows() {
 		UnitTestSecurityAuthUtils.createUser("user1", false);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 
@@ -228,7 +215,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testGetAllUsers_allModelsDefault() throws Exception {
+	void getAllUsers_givesTheModelUsageLimitOfAPersonOrNull() throws Exception {
 		UnitTestSecurityAuthUtils.createUser("limited", false);
 		saveLimit(ModelUsageLimitKey.allModels("limitedid", "NATIVE"), ModelUsageLimit
 				.of(List.of(new ModelUsageLimitRule(Metric.COMPUTE_TIME, 1500L, Window.MONTH, Counts.EACH_PERSON))));
@@ -249,7 +236,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testGetAllUsers_namesWhoMadeTheAccount() throws Exception {
+	void getAllUsers_namesWhoMadeTheAccount() throws Exception {
 		assertTrue(SecurityUpdateUtils.registerUser(adminUser, "addedid", "Added", "added@test.com", "Test123!",
 				AuthProvider.NATIVE.getLabel(), null, null, null, false, false, false, null));
 		// another login with the admin's id, which the account does not name
@@ -279,14 +266,14 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetAllUserEngines_empty() {
+	void getAllUserEngines_isEmptyWhenThereAreNoEngines() {
 		List<Map<String, Object>> engines = instance.getAllUserEngines("adminid", null, null, null, -1, -1);
 		assertNotNull(engines);
 		assertTrue(engines.isEmpty());
 	}
 
 	@Test
-	void testGetAllUserEngines_hasEngines() {
+	void getAllUserEngines_returnsOneRowForOneEngine() {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 
 		List<Map<String, Object>> engines = instance.getAllUserEngines("adminid", null, null, null, -1, -1);
@@ -295,7 +282,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testGetAllUserEngines_withTypeFilter() {
+	void getAllUserEngines_typeFilterLeavesOutOtherTypes() {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 		UnitTestSecurityAuthUtils.createEngine("model1", "Model One", IEngine.CATALOG_TYPE.MODEL, adminUser);
 
@@ -310,14 +297,14 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetAllUserProjects_empty() {
+	void getAllUserProjects_isEmptyWhenThereAreNoProjects() {
 		List<Map<String, Object>> projects = instance.getAllUserProjects("adminid", null, null, null, -1, -1);
 		assertNotNull(projects);
 		assertTrue(projects.isEmpty());
 	}
 
 	@Test
-	void testGetAllUserProjects_hasProjects() {
+	void getAllUserProjects_returnsOneRowForOneProject() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 
 		List<Map<String, Object>> projects = instance.getAllUserProjects("adminid", null, null, null, -1, -1);
@@ -330,8 +317,8 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testEditUser_updateName() {
-		User user = UnitTestSecurityAuthUtils.createUser("testuser", false);
+	void editUser_savesANewName() throws Exception {
+		UnitTestSecurityAuthUtils.createUser("testuser", false);
 
 		Map<String, Object> userInfo = new HashMap<>();
 		userInfo.put("id", "testuserid");
@@ -340,12 +327,12 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		userInfo.put("email", "testuser@test.com");
 		userInfo.put("username", "testuserid");
 
-		boolean result = instance.editUser(userInfo);
-		assertTrue(result);
+		assertTrue(instance.editUser(userInfo));
+		assertEquals("Updated Name", queryValue("SELECT NAME FROM SMSS_USER WHERE ID=?", "testuserid"));
 	}
 
 	@Test
-	void testEditUser_missingId() {
+	void editUser_refusesAPersonWithNoId() {
 		Map<String, Object> userInfo = new HashMap<>();
 		userInfo.put("type", "NATIVE");
 
@@ -353,7 +340,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testEditUser_missingType() {
+	void editUser_refusesAPersonWithNoLoginType() {
 		Map<String, Object> userInfo = new HashMap<>();
 		userInfo.put("id", "testuserid");
 
@@ -361,7 +348,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testEditUser_makeAdmin() {
+	void editUser_makesSomeoneAnAdmin() {
 		User user = UnitTestSecurityAuthUtils.createUser("testuser", false);
 		assertFalse(SecurityAdminUtils.userIsAdmin(user));
 
@@ -378,7 +365,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testEditUser_withoutRolesKeepsThem() {
+	void editUser_keepsTheAdminRoleWhenItNamesNoRoles() {
 		User user = UnitTestSecurityAuthUtils.createUser("testuser", true);
 
 		Map<String, Object> userInfo = testUserInfo();
@@ -388,7 +375,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testEditUser_changesOnlyTheRolesItNames() {
+	void editUser_changesOnlyTheRolesItNames() {
 		User user = UnitTestSecurityAuthUtils.createUser("testuser", true);
 
 		Map<String, Object> userInfo = testUserInfo();
@@ -406,7 +393,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testEditUser_savesANewPasswordWithItsHistoryOrNeither() throws Exception {
+	void editUser_savesANewPasswordWithItsHistoryOrNeither() throws Exception {
 		UnitTestSecurityAuthUtils.createUser("testuser", false);
 		String passwordBefore = storedPassword("testuserid");
 		List<String> historyBefore = passwordHistory("testuserid");
@@ -430,8 +417,8 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testEditUser_makePublisher() {
-		User user = UnitTestSecurityAuthUtils.createUser("testuser", false);
+	void editUser_makesSomeoneAPublisher() throws Exception {
+		UnitTestSecurityAuthUtils.createUser("testuser", false);
 
 		Map<String, Object> userInfo = new HashMap<>();
 		userInfo.put("id", "testuserid");
@@ -441,12 +428,12 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		userInfo.put("username", "testuserid");
 		userInfo.put("publisher", true);
 
-		boolean result = instance.editUser(userInfo);
-		assertTrue(result);
+		assertTrue(instance.editUser(userInfo));
+		assertEquals(true, queryValue("SELECT PUBLISHER FROM SMSS_USER WHERE ID=?", "testuserid"));
 	}
 
 	@Test
-	void testEditUser_modelUsageLimitAsMap() {
+	void editUser_savesAModelUsageLimitGivenAsAMap() {
 		UnitTestSecurityAuthUtils.createUser("testuser", false);
 
 		Map<String, Object> rule = new HashMap<>();
@@ -471,7 +458,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testEditUser_modelUsageLimitAsJsonAndRemoved() {
+	void editUser_savesAModelUsageLimitGivenAsJsonAndNullRemovesIt() {
 		UnitTestSecurityAuthUtils.createUser("testuser", false);
 
 		Map<String, Object> userInfo = testUserInfo();
@@ -486,7 +473,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testEditUser_modelUsageLimitNotValid() {
+	void editUser_refusesASharedRuleInAPersonsModelUsageLimit() {
 		UnitTestSecurityAuthUtils.createUser("testuser", false);
 
 		// a person's own limit has no shared rules
@@ -498,7 +485,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testEditUser_withoutModelUsageLimitKeepsTheDefault() throws Exception {
+	void editUser_keepsTheModelUsageLimitWhenNoneIsSent() throws Exception {
 		UnitTestSecurityAuthUtils.createUser("testuser", false);
 		saveLimit(ModelUsageLimitKey.allModels("testuserid", "NATIVE"),
 				ModelUsageLimit
@@ -550,7 +537,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testDeleteUser_removesModelUsageLimits() throws Exception {
+	void deleteUser_removesTheModelUsageLimitsOfThePerson() throws Exception {
 		UnitTestSecurityAuthUtils.createUser("todelete", false);
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", IEngine.CATALOG_TYPE.MODEL, adminUser);
 		SecurityEngineUtils.addEngineUser(adminUser, "todeleteid", null, "engine1", "READ_ONLY", null, null);
@@ -566,7 +553,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testDeleteUser_requiresTheLoginType() {
+	void deleteUser_refusesAMissingLoginType() {
 		UnitTestSecurityAuthUtils.createUser("todelete", false);
 
 		assertThrows(IllegalArgumentException.class, () -> instance.deleteUser("todeleteid", null));
@@ -575,7 +562,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testDeleteUser_deletesNothingWhenAPartFails() throws Exception {
+	void deleteUser_deletesNothingWhenAPartFails() throws Exception {
 		UnitTestSecurityAuthUtils.createUser("keep", false);
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 		SecurityEngineUtils.addEngineUser(adminUser, "keepid", "NATIVE", "engine1", "EDIT", null, null);
@@ -595,7 +582,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testDeleteUser_keepsThePermissionsOfTheIdsOtherLogin() throws Exception {
+	void deleteUser_keepsTheAccountAndAccessOfTheIdsOtherLogin() throws Exception {
 		UnitTestSecurityAuthUtils.createUser("shared", false);
 		registerMicrosoftLogin("sharedid");
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
@@ -640,7 +627,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testDeleteUser() {
+	void deleteUser_removesTheAccount() {
 		User user = UnitTestSecurityAuthUtils.createUser("todelete", false);
 
 		// Delete the user
@@ -657,7 +644,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testSetUserPublisher_enable() {
+	void setUserPublisher_makesSomeoneAPublisher() {
 		User user = UnitTestSecurityAuthUtils.createUser("testuser", false);
 
 		instance.setUserPublisher("testuserid", "NATIVE", true);
@@ -668,8 +655,8 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testSetUserPublisher_disable() {
-		User user = UnitTestSecurityAuthUtils.createUser("testuser", false);
+	void setUserPublisher_takesThePublisherRoleAway() {
+		UnitTestSecurityAuthUtils.createUser("testuser", false);
 		instance.setUserPublisher("testuserid", "NATIVE", true);
 		instance.setUserPublisher("testuserid", "NATIVE", false);
 
@@ -679,7 +666,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testSetUserPublisher_changesOnlyTheLoginItNames() throws Exception {
+	void setUserPublisher_changesOnlyTheLoginItNames() throws Exception {
 		UnitTestSecurityAuthUtils.createUser("shared", false);
 		registerMicrosoftLogin("sharedid");
 
@@ -693,7 +680,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testSetUserPublisher_refusesAnIdAndLoginTypeWithNoAccount() {
+	void setUserPublisher_refusesAnIdAndLoginTypeWithNoAccount() {
 		UnitTestSecurityAuthUtils.createUser("testuser", false);
 
 		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
@@ -704,51 +691,11 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	///
-	/// setUserExporter
-	///
-
-	@Test
-	void testSetUserExporter_refusesAnIdAndLoginTypeWithNoAccount() {
-		UnitTestSecurityAuthUtils.createUser("testuser", false);
-
-		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
-				() -> instance.setUserExporter("otherid", "NATIVE", true));
-
-		assertEquals("No account has the user id otherid and the login type NATIVE", refused.getMessage());
-		assertFalse((Boolean) instance.getAllUsers("testuser", 10, 0).get(0).get("exporter"));
-	}
-
-	@Test
-	void testSetUserExporter_changesOnlyTheLoginItNames() throws Exception {
-		UnitTestSecurityAuthUtils.createUser("shared", false);
-		registerMicrosoftLogin("sharedid");
-
-		instance.setUserExporter("sharedid", "MICROSOFT", true);
-
-		Map<String, Boolean> exporterByType = new HashMap<>();
-		for (Map<String, Object> row : instance.getAllUsers("shared", 10, 0)) {
-			exporterByType.put((String) row.get("type"), (Boolean) row.get("exporter"));
-		}
-		assertEquals(Map.of("NATIVE", false, "MICROSOFT", true), exporterByType);
-	}
-
-	@Test
-	void testSetUserExporter_enable() {
-		User user = UnitTestSecurityAuthUtils.createUser("testuser", false);
-
-		// Just verify no exception is thrown
-		instance.setUserExporter("testuserid", "NATIVE", true);
-
-		List<Map<String, Object>> users = instance.getAllUsers("testuser", 10, 0);
-		assertEquals(1, users.size());
-	}
-
-	///
 	/// setUserLock
 	///
 
 	@Test
-	void testSetUserLock_lock() {
+	void setUserLock_locksAnAccount() {
 		UnitTestSecurityAuthUtils.createUser("testuser", false);
 
 		instance.setUserLock("testuserid", "NATIVE", true);
@@ -759,7 +706,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testSetUserLock_unlock() {
+	void setUserLock_unlocksALockedAccount() {
 		UnitTestSecurityAuthUtils.createUser("testuser", false);
 		instance.setUserLock("testuserid", "NATIVE", true);
 
@@ -771,7 +718,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testSetUserLock_refusesAnIdAndLoginTypeWithNoAccount() {
+	void setUserLock_refusesAnIdAndLoginTypeWithNoAccount() {
 		UnitTestSecurityAuthUtils.createUser("testuser", false);
 
 		IllegalArgumentException wrongType = assertThrows(IllegalArgumentException.class,
@@ -790,7 +737,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testSetEngineGlobal_enable() {
+	void setEngineGlobal_makesAnEngineGlobal() {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 		assertFalse(SecurityEngineUtils.engineIsGlobal("engine1"));
 
@@ -800,7 +747,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testSetEngineGlobal_disable() {
+	void setEngineGlobal_stopsAnEngineBeingGlobal() {
 		UnitTestSecurityAuthUtils.createEngineGlobal("engine1", "Engine One", adminUser);
 		assertTrue(SecurityEngineUtils.engineIsGlobal("engine1"));
 
@@ -814,7 +761,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testSetEngineDiscoverable_enable() {
+	void setEngineDiscoverable_makesAnEngineDiscoverable() {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 		assertFalse(SecurityEngineUtils.engineIsDiscoverable("engine1"));
 
@@ -824,7 +771,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testSetEngineDiscoverable_disable() {
+	void setEngineDiscoverable_stopsAnEngineBeingDiscoverable() {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 		instance.setEngineDiscoverable("engine1", true);
 
@@ -838,7 +785,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testSetProjectGlobal_enable() {
+	void setProjectGlobal_makesAProjectGlobal() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		assertFalse(SecurityProjectUtils.projectIsGlobal("project1"));
 
@@ -848,7 +795,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testSetProjectGlobal_disable() {
+	void setProjectGlobal_stopsAProjectBeingGlobal() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		instance.setProjectGlobal("project1", true);
 
@@ -862,7 +809,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testSetProjectDiscoverable_enable() {
+	void setProjectDiscoverable_makesAProjectDiscoverable() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		assertFalse(SecurityProjectUtils.projectIsDiscoverable("project1"));
 
@@ -872,7 +819,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testSetProjectDiscoverable_disable() {
+	void setProjectDiscoverable_stopsAProjectBeingDiscoverable() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		instance.setProjectDiscoverable("project1", true);
 
@@ -886,7 +833,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetEngineUsers_empty() {
+	void getEngineUsers_returnsOneRowWhenOnlyTheOwnerHasAccess() {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 
 		List<Map<String, Object>> users = instance.getEngineUsers("engine1", null, null, 10, 0);
@@ -895,7 +842,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testGetEngineUsers_multipleUsers() throws IllegalAccessException {
+	void getEngineUsers_returnsARowForEachPersonWithAccess() throws IllegalAccessException {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		SecurityEngineUtils.addEngineUser(adminUser, "user2id", null, "engine1", "READ_ONLY", null, null);
@@ -910,7 +857,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetEngineUsersCount() throws IllegalAccessException {
+	void getEngineUsersCount_countsEveryoneWithAccess() throws IllegalAccessException {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		SecurityEngineUtils.addEngineUser(adminUser, "user2id", null, "engine1", "READ_ONLY", null, null);
@@ -924,7 +871,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetProjectUsers() {
+	void getProjectUsers_returnsOneRowWhenOnlyTheOwnerHasAccess() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 
 		List<Map<String, Object>> users = instance.getProjectUsers("project1", null, null, 10, 0);
@@ -937,7 +884,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetProjectUsersCount() throws IllegalAccessException {
+	void getProjectUsersCount_countsEveryoneWithAccess() throws IllegalAccessException {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		SecurityProjectUtils.addProjectUser(adminUser, "user2id", null, "project1", "READ_ONLY", null);
@@ -951,7 +898,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testAddEngineUser() {
+	void addEngineUser_letsThePersonViewTheEngine() {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 
@@ -961,7 +908,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testAddEngineUser_withOwnerPermission() {
+	void addEngineUser_savesTheOwnerLevel() {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 
@@ -976,7 +923,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testAddProjectUser() {
+	void addProjectUser_letsThePersonViewTheProject() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 
@@ -990,7 +937,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testEditEngineUserPermission() throws IllegalAccessException {
+	void editEngineUserPermission_makesAReadOnlyPersonAnEditor() throws IllegalAccessException {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		SecurityEngineUtils.addEngineUser(adminUser, "user2id", null, "engine1", "READ_ONLY", null, null);
@@ -1005,7 +952,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testEditProjectUserPermission() throws IllegalAccessException {
+	void editProjectUserPermission_makesAReadOnlyPersonAnEditor() throws IllegalAccessException {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		SecurityProjectUtils.addProjectUser(adminUser, "user2id", null, "project1", "READ_ONLY", null);
@@ -1020,7 +967,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testRemoveEngineUser() throws IllegalAccessException {
+	void removeEngineUser_takesTheAccessAway() throws IllegalAccessException {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		SecurityEngineUtils.addEngineUser(adminUser, "user2id", null, "engine1", "READ_ONLY", null, null);
@@ -1036,7 +983,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testRemoveProjectUser() throws IllegalAccessException {
+	void removeProjectUser_takesTheAccessAway() throws IllegalAccessException {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		SecurityProjectUtils.addProjectUser(adminUser, "user2id", null, "project1", "READ_ONLY", null);
@@ -1052,7 +999,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testRemoveEngineUsers_batch() throws IllegalAccessException {
+	void removeEngineUsers_takesAwayTheAccessOfEveryoneListed() throws IllegalAccessException {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		User user3 = UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -1071,7 +1018,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testRemoveProjectUsers_batch() throws IllegalAccessException {
+	void removeProjectUsers_takesAwayTheAccessOfEveryoneListed() throws IllegalAccessException {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		User user3 = UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -1090,7 +1037,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetProjectInsights_empty() {
+	void getProjectInsights_isEmptyForAProjectWithNoInsights() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 
 		List<Map<String, Object>> insights = instance.getProjectInsights("project1");
@@ -1099,7 +1046,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testGetProjectInsights_hasInsights() {
+	void getProjectInsights_returnsOneRowForOneInsight() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
 
@@ -1113,12 +1060,18 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetInsightUsers() {
+	void getInsightUsers_listsThePeopleGivenAccessWithTheirLevel() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
+		UnitTestSecurityAuthUtils.createUser("user2", false);
+		assertTrue(instance.getInsightUsers("project1", "insight1", null, null, 10, 0).isEmpty());
+
+		instance.addInsightUser("user2id", null, "project1", "insight1", "READ_ONLY", adminUser, null);
 
 		List<Map<String, Object>> users = instance.getInsightUsers("project1", "insight1", null, null, 10, 0);
-		assertNotNull(users);
+		assertEquals(1, users.size());
+		assertEquals("user2id", users.getFirst().get("id"));
+		assertEquals("READ_ONLY", users.getFirst().get("permission"));
 	}
 
 	///
@@ -1126,7 +1079,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testAddInsightUser() throws IllegalAccessException {
+	void addInsightUser_letsThePersonViewTheInsight() throws IllegalAccessException {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
@@ -1141,7 +1094,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testEditInsightUserPermission() throws IllegalAccessException {
+	void editInsightUserPermission_makesAReadOnlyPersonAnEditor() throws IllegalAccessException {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
@@ -1157,7 +1110,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testRemoveInsightUser() throws IllegalAccessException {
+	void removeInsightUser_takesTheAccessAway() throws IllegalAccessException {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
@@ -1174,7 +1127,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testSetInsightGlobalWithinProject() {
+	void setInsightGlobalWithinProject_makesAnInsightGlobal() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
 
@@ -1184,7 +1137,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testSetInsightGlobalWithinProject_disable() {
+	void setInsightGlobalWithinProject_stopsAnInsightBeingGlobal() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
 		instance.setInsightGlobalWithinProject("project1", "insight1", true);
@@ -1199,7 +1152,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetProjectsUserHasExplicitAccess_empty() {
+	void getProjectsUserHasExplicitAccess_isEmptyForSomeoneWithNoAccess() {
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 
 		List<String> projects = instance.getProjectsUserHasExplicitAccess("user2id", null);
@@ -1208,7 +1161,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testGetProjectsUserHasExplicitAccess_hasAccess() throws IllegalAccessException {
+	void getProjectsUserHasExplicitAccess_listsAProjectThePersonWasGiven() throws IllegalAccessException {
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		SecurityProjectUtils.addProjectUser(adminUser, "user2id", null, "project1", "READ_ONLY", null);
@@ -1220,42 +1173,17 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	///
-	/// getEnginesUserHasExplicitAccess
-	///
-
-	@Test
-	void testGetEnginesUserHasExplicitAccess_empty() {
-		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
-
-		List<String> engines = instance.getEnginesUserHasExplicitAccess("user2id", null, null);
-		assertNotNull(engines);
-		assertTrue(engines.isEmpty());
-	}
-
-	@Test
-	void testGetEnginesUserHasExplicitAccess_hasAccess() throws IllegalAccessException {
-		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
-		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
-		SecurityEngineUtils.addEngineUser(adminUser, "user2id", null, "engine1", "READ_ONLY", null, null);
-
-		List<String> engines = instance.getEnginesUserHasExplicitAccess("user2id", null, null);
-		assertNotNull(engines);
-		assertEquals(1, engines.size());
-		assertTrue(engines.contains("engine1"));
-	}
-
-	///
 	/// getNumAdmins
 	///
 
 	@Test
-	void testGetNumAdmins() {
+	void getNumAdmins_isOneWhenThereIsOneAdmin() {
 		int count = instance.getNumAdmins();
 		assertEquals(1, count);
 	}
 
 	@Test
-	void testGetNumAdmins_multipleAdmins() {
+	void getNumAdmins_countsEveryAdmin() {
 		UnitTestSecurityAuthUtils.createUser("admin2", true);
 
 		int count = instance.getNumAdmins();
@@ -1267,7 +1195,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetAdminUserIdAndType() {
+	void getAdminUserIdAndType_givesTheIdAndLoginTypeOfTheAdmin() {
 		Object[] result = instance.getAdminUserIdAndType();
 		assertNotNull(result);
 		assertEquals(2, result.length);
@@ -1280,13 +1208,13 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetNumUsers() {
+	void getNumUsers_isOneWhenOnlyTheAdminExists() {
 		Long count = instance.getNumUsers();
 		assertEquals(1L, count);
 	}
 
 	@Test
-	void testGetNumUsers_multiple() {
+	void getNumUsers_countsEveryAccount() {
 		UnitTestSecurityAuthUtils.createUser("user1", false);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 
@@ -1295,44 +1223,18 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	///
-	/// updateUserEmail
-	///
-
-	@Test
-	void testUpdateUserEmail() {
-		User user = UnitTestSecurityAuthUtils.createUser("testuser", false);
-
-		instance.updateUserEmail("testuserid", "NATIVE", "newemail@test.com");
-
-		List<Map<String, Object>> users = instance.getAllUsers("testuser", 10, 0);
-		assertEquals(1, users.size());
-		assertEquals("newemail@test.com", users.get(0).get("email"));
-	}
-
-	@Test
-	void testUpdateUserEmail_refusesAnIdAndLoginTypeWithNoAccount() {
-		UnitTestSecurityAuthUtils.createUser("testuser", false);
-
-		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
-				() -> instance.updateUserEmail("testuserid", AuthProvider.MICROSOFT.getLabel(), "new@test.com"));
-
-		assertEquals("No account has the user id testuserid and the login type MICROSOFT", refused.getMessage());
-		assertEquals("testuser@test.com", instance.getAllUsers("testuser", 10, 0).get(0).get("email"));
-	}
-
-	///
 	/// getAllEngineSettings
 	///
 
 	@Test
-	void testGetAllEngineSettings_empty() {
+	void getAllEngineSettings_isEmptyWhenThereAreNoEngines() {
 		List<Map<String, Object>> settings = instance.getAllEngineSettings(null, null, null, null, null, null);
 		assertNotNull(settings);
 		assertTrue(settings.isEmpty());
 	}
 
 	@Test
-	void testGetAllEngineSettings_hasEngines() {
+	void getAllEngineSettings_returnsOneRowForOneEngine() {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 
 		List<Map<String, Object>> settings = instance.getAllEngineSettings(null, null, null, null, null, null);
@@ -1341,7 +1243,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testGetAllEngineSettings_withFilter() {
+	void getAllEngineSettings_engineFilterLeavesOutOtherEngines() {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 		UnitTestSecurityAuthUtils.createEngine("engine2", "Engine Two", adminUser);
 
@@ -1352,7 +1254,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testGetAllEngineSettings_sortsByDisplayName() throws Exception {
+	void getAllEngineSettings_sortsByDisplayName() throws Exception {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "alpha", adminUser);
 		UnitTestSecurityAuthUtils.createEngine("engine2", "beta", adminUser);
 		QueryExecutionUtility.executeUpdate(securityDb, "UPDATE ENGINE SET ENGINEDISPLAYNAME=? WHERE ENGINEID=?",
@@ -1369,7 +1271,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testGetAllEngineSettings_permissionUserCountsGrantsInEffectForTheLogin() throws Exception {
+	void getAllEngineSettings_permissionUserListsOnlyWhatTheLoginHasAccessToNow() throws Exception {
 		UnitTestSecurityAuthUtils.createUser("member", false);
 		AdminSecurityGroupUtils groups = joinTeam();
 		UnitTestSecurityAuthUtils.createEngine("teamengine", "Team Engine", adminUser);
@@ -1400,14 +1302,14 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetAllProjectSettings_empty() {
+	void getAllProjectSettings_isEmptyWhenThereAreNoProjects() {
 		List<Map<String, Object>> settings = instance.getAllProjectSettings(null, null, null, null, null, null);
 		assertNotNull(settings);
 		assertTrue(settings.isEmpty());
 	}
 
 	@Test
-	void testGetAllProjectSettings_hasProjects() {
+	void getAllProjectSettings_returnsOneRowForOneProject() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 
 		List<Map<String, Object>> settings = instance.getAllProjectSettings(null, null, null, null, null, null);
@@ -1416,7 +1318,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testGetAllProjectSettings_sortsByDisplayName() throws Exception {
+	void getAllProjectSettings_sortsByDisplayName() throws Exception {
 		UnitTestSecurityAuthUtils.createProject("project1", "alpha", adminUser);
 		UnitTestSecurityAuthUtils.createProject("project2", "beta", adminUser);
 		QueryExecutionUtility.executeUpdate(securityDb, "UPDATE PROJECT SET PROJECTDISPLAYNAME=? WHERE PROJECTID=?",
@@ -1431,7 +1333,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testGetAllProjectSettings_permissionUserCountsTheTeamsOfTheLogin() throws Exception {
+	void getAllProjectSettings_permissionUserListsWhatTheTeamsOfTheLoginGive() throws Exception {
 		UnitTestSecurityAuthUtils.createUser("member", false);
 		AdminSecurityGroupUtils groups = joinTeam();
 		UnitTestSecurityAuthUtils.createProject("teamproject", "Team Project", adminUser);
@@ -1442,11 +1344,22 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 				instance.getAllProjectSettings(null, null, null, null, null, null, null, "memberid",
 						AuthProvider.NATIVE.getLabel(), readOnly, null).stream().map(s -> s.get("project_id"))
 						.toList());
-		assertEquals(List.of("teamproject"), instance
-				.getAllProjectSettings(null, null, null, null, null, null, null, "memberid", null, readOnly, null)
-				.stream().map(s -> s.get("project_id")).toList());
 		assertTrue(instance.getAllProjectSettings(null, null, null, null, null, null, null, "memberid",
 				AuthProvider.MICROSOFT.getLabel(), readOnly, null).isEmpty());
+	}
+
+	/**
+	 * The same id under another login type is another person, so the id alone is
+	 * refused.
+	 */
+	@Test
+	void engineAndProjectSettingsRefuseAPermissionUserWithNoLoginType() {
+		for (String type : new String[] { null, " " }) {
+			assertThrows(IllegalArgumentException.class, () -> instance.getAllEngineSettings(null, null, null, null,
+					null, null, null, "memberid", type, List.of(3), null));
+			assertThrows(IllegalArgumentException.class, () -> instance.getAllProjectSettings(null, null, null, null,
+					null, null, null, "memberid", type, null, null));
+		}
 	}
 
 	/**
@@ -1467,17 +1380,17 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGrantAllProjects() {
-		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+	void grantAllProjects_givesProjectsThePersonHasNoAccessToOnlyWhenAddingNew() {
+		UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createProject("project2", "Project Two", adminUser);
 
-		// isAddNew=false means grant access to all existing projects
-		instance.grantAllProjects("user2id", null, "READ_ONLY", false, adminUser);
+		instance.grantAllProjects("user2id", null, "READ_ONLY", false, adminUser, null);
+		assertTrue(instance.getProjectsUserHasExplicitAccess("user2id", null).isEmpty());
 
-		// Verify no exception was thrown and user has projects in their access list
-		List<String> userProjects = instance.getProjectsUserHasExplicitAccess("user2id", null);
-		assertNotNull(userProjects);
+		instance.grantAllProjects("user2id", null, "READ_ONLY", true, adminUser, null);
+		assertEquals(Set.of("project1", "project2"),
+				Set.copyOf(instance.getProjectsUserHasExplicitAccess("user2id", null)));
 	}
 
 	///
@@ -1485,17 +1398,17 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGrantAllEngines() {
+	void grantAllEngines_withoutAddNewGivesNothingToSomeoneWithNoAccess() {
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 		UnitTestSecurityAuthUtils.createEngine("engine2", "Engine Two", adminUser);
 
-		// isAddNew=false means grant access to all existing engines
-		instance.grantAllEngines("user2id", null, "READ_ONLY", false, null, adminUser);
+		// without isAddNew only the engines the person has access to change, so a
+		// person with none is given none
+		instance.grantAllEngines("user2id", null, "READ_ONLY", false, null, adminUser, null);
 
-		// Verify no exception was thrown and user has engines in their access list
-		List<String> userEngines = instance.getEnginesUserHasExplicitAccess("user2id", null, null);
-		assertNotNull(userEngines);
+		assertNull(SecurityEngineUtils.getUserEnginePermission("user2id", null, "engine1"));
+		assertNull(SecurityEngineUtils.getUserEnginePermission("user2id", null, "engine2"));
 	}
 
 	///
@@ -1503,12 +1416,12 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetEngineUsersNoCredentials() {
+	void getEngineUsersNoCredentials_listsOnlyThePeopleWithNoAccess() {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
+		UnitTestSecurityAuthUtils.createUser("user2", false);
 
-		List<Map<String, Object>> users = instance.getEngineUsersNoCredentials("engine1", null, 10, 0);
-		assertNotNull(users);
-		// Method may exclude credential users, so just check it doesn't throw
+		assertEquals(List.of("user2id"), instance.getEngineUsersNoCredentials("engine1", null, 10, 0).stream()
+				.map(row -> row.get("id")).toList());
 	}
 
 	///
@@ -1516,12 +1429,12 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetProjectUsersNoCredentials() {
+	void getProjectUsersNoCredentials_listsOnlyThePeopleWithNoAccess() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
+		UnitTestSecurityAuthUtils.createUser("user2", false);
 
-		List<Map<String, Object>> users = instance.getProjectUsersNoCredentials("project1", null, 10, 0);
-		assertNotNull(users);
-		// Method may exclude credential users, so just check it doesn't throw
+		assertEquals(List.of("user2id"), instance.getProjectUsersNoCredentials("project1", null, 10, 0).stream()
+				.map(row -> row.get("id")).toList());
 	}
 
 	///
@@ -1529,12 +1442,33 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetInsightUsersNoCredentials() {
+	void getInsightUsersNoCredentials_listsOnlyThePeopleWithNoAccess() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
+		UnitTestSecurityAuthUtils.createUser("user2", false);
+		instance.addInsightUser("user2id", null, "project1", "insight1", "READ_ONLY", adminUser, null);
 
-		List<Map<String, Object>> users = instance.getInsightUsersNoCredentials("project1", "insight1", null, 10, 0);
-		assertNotNull(users);
+		assertEquals(List.of("adminid"), insightStrangers(null, 10, 0));
+	}
+
+	@Test
+	void getInsightUsersNoCredentials_searchesAndPagesInIdOrder() {
+		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
+		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
+		for (String name : List.of("pagec", "pagea", "pageb")) {
+			UnitTestSecurityAuthUtils.createUser(name, false);
+		}
+
+		assertEquals(List.of("pageaid", "pagebid", "pagecid"), insightStrangers("page", -1, -1));
+		assertEquals(List.of("pageaid", "pagebid"), insightStrangers("page", 2, 0));
+		assertEquals(List.of("pagecid"), insightStrangers("page", 2, 2));
+		assertTrue(insightStrangers("nobody", 10, 0).isEmpty());
+	}
+
+	/** The ids of the people without access to insight1 a search finds. */
+	private List<Object> insightStrangers(String searchTerm, long limit, long offset) {
+		return instance.getInsightUsersNoCredentials("project1", "insight1", searchTerm, limit, offset).stream()
+				.map(row -> row.get("id")).toList();
 	}
 
 	///
@@ -1542,7 +1476,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testAddEngineUserPermissions_batch() {
+	void addEngineUserPermissions_letsEveryoneListedViewTheEngine() {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		User user3 = UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -1568,7 +1502,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testAddProjectUserPermissions_batch() {
+	void addProjectUserPermissions_letsEveryoneListedViewTheProject() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		User user3 = UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -1583,7 +1517,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		perm2.put("permission", "READ_ONLY");
 		permissions.add(perm2);
 
-		instance.addProjectUserPermissions("project1", permissions, adminUser);
+		instance.addProjectUserPermissions("project1", permissions, adminUser, null);
 
 		assertTrue(SecurityProjectUtils.userCanViewProject(user2, "project1"));
 		assertTrue(SecurityProjectUtils.userCanViewProject(user3, "project1"));
@@ -1594,7 +1528,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testAddInsightUserPermissions_batch() {
+	void addInsightUserPermissions_letsEveryoneListedViewTheInsight() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
@@ -1621,7 +1555,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testEditEngineUserPermissions_batch() throws IllegalAccessException {
+	void editEngineUserPermissions_makesAReadOnlyPersonAnEditor() throws IllegalAccessException {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		SecurityEngineUtils.addEngineUser(adminUser, "user2id", null, "engine1", "READ_ONLY", null, null);
@@ -1642,7 +1576,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testEditProjectUserPermissions_batch() throws IllegalAccessException {
+	void editProjectUserPermissions_makesAReadOnlyPersonAnEditor() throws IllegalAccessException {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		SecurityProjectUtils.addProjectUser(adminUser, "user2id", null, "project1", "READ_ONLY", null);
@@ -1663,7 +1597,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testEditInsightUserPermissions_batch() throws IllegalAccessException {
+	void editInsightUserPermissions_makesAReadOnlyPersonAnEditor() throws IllegalAccessException {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
@@ -1685,7 +1619,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testRemoveInsightUsers_batch() throws IllegalAccessException {
+	void removeInsightUsers_takesAwayTheAccessOfEveryoneListed() throws IllegalAccessException {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
@@ -1705,7 +1639,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testAddAllEngineUsers() {
+	void addAllEngineUsers_letsEveryoneViewTheEngine() {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		User user3 = UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -1721,7 +1655,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testAddAllProjectUsers() {
+	void addAllProjectUsers_letsEveryoneViewTheProject() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		User user3 = UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -1737,7 +1671,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testAddAllInsightUsers() {
+	void addAllInsightUsers_letsEveryoneViewTheInsight() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
@@ -1754,7 +1688,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testUpdateEngineUserPermissions() throws IllegalAccessException {
+	void updateEngineUserPermissions_makesAReadOnlyPersonAnEditor() throws IllegalAccessException {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		SecurityEngineUtils.addEngineUser(adminUser, "user2id", null, "engine1", "READ_ONLY", null, null);
@@ -1769,7 +1703,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testUpdateProjectUserPermissions() throws IllegalAccessException {
+	void updateProjectUserPermissions_makesAReadOnlyPersonAnEditor() throws IllegalAccessException {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		SecurityProjectUtils.addProjectUser(adminUser, "user2id", null, "project1", "READ_ONLY", null);
@@ -1784,7 +1718,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testUpdateInsightUserPermissions() throws IllegalAccessException {
+	void updateInsightUserPermissions_makesAReadOnlyPersonAnEditor() throws IllegalAccessException {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
@@ -1800,14 +1734,14 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetAllUserInsights_empty() {
+	void getAllUserInsights_isEmptyWhenThereAreNoInsights() {
 		List<Map<String, Object>> insights = instance.getAllUserInsights(adminUser, null, null, 10, 0);
 		assertNotNull(insights);
 		assertTrue(insights.isEmpty());
 	}
 
 	@Test
-	void testGetAllUserInsights_hasInsights() {
+	void getAllUserInsights_returnsOneRowForOneInsight() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
 
@@ -1817,7 +1751,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testGetAllUserInsights_withProjectFilter() {
+	void getAllUserInsights_projectFilterLeavesOutOtherProjects() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createProject("project2", "Project Two", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
@@ -1829,7 +1763,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testGetAllUserInsights_withSearchTerm() {
+	void getAllUserInsights_searchReturnsOneRowForOneMatch() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "SearchableInsight", "grid");
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight2", "OtherInsight", "grid");
@@ -1844,27 +1778,29 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetAllUserInsightAccess_empty() {
+	void getAllUserInsightAccess_isEmptyForAProjectWithNoInsights() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 
-		List<Map<String, Object>> access = instance.getAllUserInsightAccess("project1", "adminid", null);
-		assertNotNull(access);
+		assertTrue(instance.getAllUserInsightAccess("project1", "adminid", null).isEmpty());
 	}
 
 	@Test
-	void testGetAllUserInsightAccess_hasAccess() {
+	void getAllUserInsightAccess_listsEveryInsightWithThePersonsLevelOrNull() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
-		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createInsight("project1", "insight2", "Insight Two", "grid");
+		UnitTestSecurityAuthUtils.createUser("user2", false);
 		instance.addInsightUser("user2id", null, "project1", "insight1", "READ_ONLY", adminUser, null);
 
 		List<Map<String, Object>> access = instance.getAllUserInsightAccess("project1", "user2id", null);
-		assertNotNull(access);
-		assertTrue(access.stream().anyMatch(m -> "insight1".equals(m.get("insight_id"))));
+
+		assertEquals(List.of("insight1", "insight2"), access.stream().map(row -> row.get("insight_id")).toList());
+		assertEquals("READ_ONLY", access.getFirst().get("insight_permission"));
+		assertNull(access.getLast().get("insight_permission"));
 	}
 
 	@Test
-	void testGetAllUserInsightAccess_quotesInTheIdAreReadAsText() {
+	void getAllUserInsightAccess_quotesInTheIdAreReadAsText() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
 		UnitTestSecurityAuthUtils.createUser("user2", false);
@@ -1883,26 +1819,32 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testUpdateUserMetadata() {
-		User user = UnitTestSecurityAuthUtils.createUser("testuser", false);
+	void updateUserMetadata_savesTheValueOfAField() throws Exception {
+		UnitTestSecurityAuthUtils.createUser("testuser", false);
 
-		Map<String, Object> metadata = new HashMap<>();
-		metadata.put("customField", "customValue");
+		instance.updateUserMetadata("testuserid", AuthProvider.NATIVE, Map.of("customField", "customValue"));
 
-		// Just verify no exception is thrown
-		instance.updateUserMetadata("testuserid", AuthProvider.NATIVE, metadata);
+		assertEquals(List.of("customValue"), userMetadata("testuserid", "customField"));
 	}
 
 	@Test
-	void testUpdateUserMetadata_multipleValues() {
-		User user = UnitTestSecurityAuthUtils.createUser("testuser", false);
+	void updateUserMetadata_savesAListOfValuesInOrder() throws Exception {
+		UnitTestSecurityAuthUtils.createUser("testuser", false);
 
-		Map<String, Object> metadata = new HashMap<>();
-		metadata.put("field1", "value1");
-		metadata.put("field2", List.of("val1", "val2"));
+		instance.updateUserMetadata("testuserid", AuthProvider.NATIVE,
+				Map.of("field1", "value1", "field2", List.of("val1", "val2")));
 
-		// Just verify no exception is thrown
-		instance.updateUserMetadata("testuserid", AuthProvider.NATIVE, metadata);
+		assertEquals(List.of("value1"), userMetadata("testuserid", "field1"));
+		assertEquals(List.of("val1", "val2"), userMetadata("testuserid", "field2"));
+	}
+
+	/** Reads the values a person has for a metadata key, in their order. */
+	private List<String> userMetadata(String userId, String key) throws Exception {
+		return QueryExecutionUtility.queryList(securityDb,
+				"SELECT METAVALUE FROM USERMETA WHERE USERID=? AND METAKEY=? ORDER BY METAORDER", ps -> {
+					ps.setString(1, userId);
+					ps.setString(2, key);
+				}, rs -> rs.getString(1));
 	}
 
 	///
@@ -1910,16 +1852,17 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGrantNewUsersEngineAccess() {
+	void grantNewUsersEngineAccess_givesTheLevelToEveryoneWithNoAccess() {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
-		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
-		User user3 = UnitTestSecurityAuthUtils.createUser("user3", false);
+		UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createUser("user3", false);
 
-		// Grant access to users who don't have access
 		instance.grantNewUsersEngineAccess("engine1", "READ_ONLY", adminUser, null);
 
-		// Verify no exception was thrown
-		assertNotNull(instance);
+		assertEquals(READ_ONLY_LEVEL, SecurityEngineUtils.getUserEnginePermission("user2id", null, "engine1"));
+		assertEquals(READ_ONLY_LEVEL, SecurityEngineUtils.getUserEnginePermission("user3id", null, "engine1"));
+		// the owner has access already
+		assertEquals(OWNER_LEVEL, SecurityEngineUtils.getUserEnginePermission("adminid", null, "engine1"));
 	}
 
 	///
@@ -1927,16 +1870,17 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGrantNewUsersProjectAccess() {
+	void grantNewUsersProjectAccess_givesTheLevelToEveryoneWithNoAccess() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
-		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
-		User user3 = UnitTestSecurityAuthUtils.createUser("user3", false);
+		UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createUser("user3", false);
 
-		// Grant access to users who don't have access
 		instance.grantNewUsersProjectAccess("project1", "READ_ONLY", adminUser, null);
 
-		// Verify no exception was thrown
-		assertNotNull(instance);
+		assertEquals(READ_ONLY_LEVEL, SecurityProjectUtils.getUserProjectPermission("user2id", null, "project1"));
+		assertEquals(READ_ONLY_LEVEL, SecurityProjectUtils.getUserProjectPermission("user3id", null, "project1"));
+		// the owner has access already
+		assertEquals(OWNER_LEVEL, SecurityProjectUtils.getUserProjectPermission("adminid", null, "project1"));
 	}
 
 	///
@@ -1944,13 +1888,13 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGrantAllProjectInsights() {
+	void grantAllProjectInsights_letsThePersonViewEveryInsightOfTheProject() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight2", "Insight Two", "grid");
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 
-		instance.grantAllProjectInsights("project1", "user2id", null, "READ_ONLY", adminUser);
+		instance.grantAllProjectInsights("project1", "user2id", null, "READ_ONLY", adminUser, null);
 
 		// Verify user now has access to insights
 		assertTrue(SecurityInsightUtils.userCanViewInsight(user2, "project1", "insight1"));
@@ -1962,7 +1906,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetInsightUsersCount_empty() {
+	void getInsightUsersCount_isZeroForANewInsight() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
 
@@ -1971,7 +1915,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testGetInsightUsersCount_hasUsers() {
+	void getInsightUsersCount_isOneWhenOnePersonHasAccess() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
@@ -1981,22 +1925,45 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		assertEquals(1, count);
 	}
 
+	/**
+	 * The admin list and its count find people by the same id, name, username and
+	 * email.
+	 */
+	@Test
+	void getInsightUsersCount_countsThePeopleTheSearchLists() {
+		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
+		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
+		UnitTestSecurityAuthUtils.createUser("jane", false);
+		UnitTestSecurityAuthUtils.createUser("omar", false);
+		instance.addInsightUser("janeid", null, "project1", "insight1", "READ_ONLY", adminUser, null);
+		instance.addInsightUser("omarid", null, "project1", "insight1", "READ_ONLY", adminUser, null);
+
+		for (String search : List.of("janeid", "janename", "jane@test.com", " jane ")) {
+			List<Map<String, Object>> users = instance.getInsightUsers("project1", "insight1", search, null, 10, 0);
+			assertEquals(1, users.size(), search);
+			assertEquals("janeid", users.getFirst().get("id"), search);
+			assertEquals(1, instance.getInsightUsersCount("project1", "insight1", search, null), search);
+		}
+		assertEquals(0, instance.getInsightUsersCount("project1", "insight1", "nobody", null));
+	}
+
 	///
 	/// grantNewUsersInsightAccess
 	///
 
 	@Test
-	void testGrantNewUsersInsightAccess() {
+	void grantNewUsersInsightAccess_givesTheLevelToEveryoneWithNoAccess() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
-		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
-		User user3 = UnitTestSecurityAuthUtils.createUser("user3", false);
+		UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createUser("user3", false);
 
-		// Grant access to users who don't have access
 		instance.grantNewUsersInsightAccess("project1", "insight1", "READ_ONLY", adminUser, null);
 
-		// Verify no exception was thrown
-		assertNotNull(instance);
+		assertEquals(READ_ONLY_LEVEL,
+				SecurityInsightUtils.getUserInsightPermission("user2id", null, "project1", "insight1"));
+		assertEquals(READ_ONLY_LEVEL,
+				SecurityInsightUtils.getUserInsightPermission("user3id", null, "project1", "insight1"));
 	}
 
 	///
@@ -2004,15 +1971,18 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testLockAccounts() {
-		// Create a user - they will be created with lastLogin = null or current time
-		User user = UnitTestSecurityAuthUtils.createUser("testuser", false);
+	void lockAccounts_locksOnlyThePeopleWhoLastSignedInBeforeThen() throws Exception {
+		// the admin and cara have never signed in
+		UnitTestSecurityAuthUtils.createUser("ana", false);
+		UnitTestSecurityAuthUtils.createUser("ben", false);
+		UnitTestSecurityAuthUtils.createUser("cara", false);
+		lastSignedIn("anaid", 80);
+		lastSignedIn("benid", 5);
 
-		// Lock accounts that haven't logged in for 0 days (all accounts)
-		int numLocked = instance.lockAccounts(0);
+		assertEquals(1, instance.lockAccounts(30));
 
-		// Verify no exception was thrown and method returns a count
-		assertTrue(numLocked >= 0);
+		assertEquals(1, count("SELECT COUNT(*) FROM SMSS_USER WHERE LOCKED=TRUE"));
+		assertEquals(true, queryValue("SELECT LOCKED FROM SMSS_USER WHERE ID=?", "anaid"));
 	}
 
 	///
@@ -2020,25 +1990,54 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetUserEmailsGettingLocked() {
-		// This method depends on PasswordRequirements configuration
-		List<Object[]> emails = instance.getUserEmailsGettingLocked();
-		assertNotNull(emails);
+	void getUserEmailsGettingLocked_isEmptyWhenAccountsAreNeverLocked() throws Exception {
+		UnitTestSecurityAuthUtils.createUser("ana", false);
+		lastSignedIn("anaid", 1000);
+
+		PasswordRequirements requirements = Mockito.mock(PasswordRequirements.class);
+		Mockito.when(requirements.getDaysToLock()).thenReturn(-1);
+		Mockito.when(requirements.getDaysToLockEmail()).thenReturn(14);
+		try (MockedStatic<PasswordRequirements> settings = Mockito.mockStatic(PasswordRequirements.class)) {
+			settings.when(PasswordRequirements::getInstance).thenReturn(requirements);
+			assertTrue(instance.getUserEmailsGettingLocked().isEmpty());
+		}
 	}
 
-	///
-	/// setLockAccountsAndRecalculate
-	///
-
+	/**
+	 * An account that has never signed in, as an admin's new account is until its
+	 * first sign in, is not warned and does not stop the warnings to the others.
+	 */
 	@Test
-	void testSetLockAccountsAndRecalculate() {
-		User user = UnitTestSecurityAuthUtils.createUser("testuser", false);
+	void getUserEmailsGettingLocked_anAccountThatNeverSignedInDoesNotStopTheOthers() throws Exception {
+		// the admin and ben have never signed in
+		UnitTestSecurityAuthUtils.createUser("ana", false);
+		UnitTestSecurityAuthUtils.createUser("ben", false);
+		UnitTestSecurityAuthUtils.createUser("cara", false);
+		UnitTestSecurityAuthUtils.createUser("dan", false);
+		lastSignedIn("anaid", 80);
+		lastSignedIn("caraid", 85);
+		lastSignedIn("danid", 5);
 
-		// Recalculate lock status based on days since last login
-		int numUpdated = instance.setLockAccountsAndRecalculate(365);
+		// accounts lock after 90 days, and the warning starts 14 days before
+		PasswordRequirements requirements = Mockito.mock(PasswordRequirements.class);
+		Mockito.when(requirements.getDaysToLock()).thenReturn(90);
+		Mockito.when(requirements.getDaysToLockEmail()).thenReturn(14);
+		List<Object[]> rows;
+		try (MockedStatic<PasswordRequirements> settings = Mockito.mockStatic(PasswordRequirements.class)) {
+			settings.when(PasswordRequirements::getInstance).thenReturn(requirements);
+			rows = instance.getUserEmailsGettingLocked();
+		}
 
-		// Verify no exception was thrown and method returns a count
-		assertTrue(numUpdated >= 0);
+		List<Object> emails = rows.stream().map(row -> row[0]).sorted().toList();
+		assertEquals(List.of("ana@test.com", "cara@test.com"), emails);
+	}
+
+	/** Records that an account last signed in some days ago */
+	private void lastSignedIn(String userId, int daysAgo) throws Exception {
+		QueryExecutionUtility.executeUpdate(securityDb, "UPDATE SMSS_USER SET LASTLOGIN=? WHERE ID=?", ps -> {
+			ps.setTimestamp(1, Timestamp.from(Instant.now().minus(daysAgo, ChronoUnit.DAYS)));
+			ps.setString(2, userId);
+		});
 	}
 
 	///
@@ -2046,24 +2045,19 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testApproveEngineUserAccessRequests() {
+	void approveEngineUserAccessRequests_givesTheAccessAndMarksTheRequestApproved() throws Exception {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
-		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		User requester = UnitTestSecurityAuthUtils.createUser("user2", false);
+		SecurityEngineUtils.setUserAccessRequest("user2id", "NATIVE", "engine1", "to read it", READ_ONLY_LEVEL,
+				requester);
+		String requestId = newRequestId("ENGINEACCESSREQUEST");
 
-		List<Map<String, Object>> requests = new ArrayList<>();
-		Map<String, Object> request = new HashMap<>();
-		request.put("userid", "user2id");
-		request.put("permission", "READ_ONLY");
-		request.put("requestid", "req1");
-		requests.add(request);
+		instance.approveEngineUserAccessRequests("adminid", "NATIVE", "engine1", List.of(readOnlyApproval(requestId)),
+				null);
 
-		// This will fail if ENGINEACCESSREQUEST table doesn't have the request, but
-		// should not throw
-		try {
-			instance.approveEngineUserAccessRequests("adminid", "NATIVE", "engine1", requests, null);
-		} catch (IllegalArgumentException e) {
-			// Expected if no access request exists - just verify the method can be called
-		}
+		assertEquals(READ_ONLY_LEVEL, queryValue(
+				"SELECT PERMISSION FROM ENGINEPERMISSION WHERE USERID=? AND ENGINEID=?", "user2id", "engine1"));
+		assertEquals("APPROVED", requestDecision("ENGINEACCESSREQUEST", requestId));
 	}
 
 	///
@@ -2071,17 +2065,18 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testDenyEngineUserAccessRequests() {
+	void denyEngineUserAccessRequests_givesNoAccessAndMarksTheRequestDenied() throws Exception {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
+		User requester = UnitTestSecurityAuthUtils.createUser("user2", false);
+		SecurityEngineUtils.setUserAccessRequest("user2id", "NATIVE", "engine1", "to read it", READ_ONLY_LEVEL,
+				requester);
+		String requestId = newRequestId("ENGINEACCESSREQUEST");
 
-		List<String> requestIds = List.of("req1");
+		instance.denyEngineUserAccessRequests("adminid", "NATIVE", "engine1", List.of(requestId));
 
-		// This will update ENGINEACCESSREQUEST table
-		try {
-			instance.denyEngineUserAccessRequests("adminid", "NATIVE", "engine1", requestIds);
-		} catch (IllegalArgumentException e) {
-			// Expected if no access request exists
-		}
+		assertEquals(0,
+				count("SELECT COUNT(*) FROM ENGINEPERMISSION WHERE USERID=? AND ENGINEID=?", "user2id", "engine1"));
+		assertEquals("DENIED", requestDecision("ENGINEACCESSREQUEST", requestId));
 	}
 
 	///
@@ -2089,22 +2084,19 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testApproveProjectUserAccessRequests() {
+	void approveProjectUserAccessRequests_givesTheAccessAndMarksTheRequestApproved() throws Exception {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
-		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		User requester = UnitTestSecurityAuthUtils.createUser("user2", false);
+		SecurityProjectUtils.setUserAccessRequest("user2id", "NATIVE", "project1", "to read it", READ_ONLY_LEVEL,
+				requester);
+		String requestId = newRequestId("PROJECTACCESSREQUEST");
 
-		List<Map<String, Object>> requests = new ArrayList<>();
-		Map<String, Object> request = new HashMap<>();
-		request.put("userid", "user2id");
-		request.put("permission", "READ_ONLY");
-		request.put("requestid", "req1");
-		requests.add(request);
+		instance.approveProjectUserAccessRequests("adminid", "NATIVE", "project1", List.of(readOnlyApproval(requestId)),
+				null);
 
-		try {
-			instance.approveProjectUserAccessRequests("adminid", "NATIVE", "project1", requests, null);
-		} catch (IllegalArgumentException e) {
-			// Expected if no access request exists
-		}
+		assertEquals(READ_ONLY_LEVEL, queryValue(
+				"SELECT PERMISSION FROM PROJECTPERMISSION WHERE USERID=? AND PROJECTID=?", "user2id", "project1"));
+		assertEquals("APPROVED", requestDecision("PROJECTACCESSREQUEST", requestId));
 	}
 
 	///
@@ -2112,16 +2104,18 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testDenyProjectUserAccessRequests() {
+	void denyProjectUserAccessRequests_givesNoAccessAndMarksTheRequestDenied() throws Exception {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
+		User requester = UnitTestSecurityAuthUtils.createUser("user2", false);
+		SecurityProjectUtils.setUserAccessRequest("user2id", "NATIVE", "project1", "to read it", READ_ONLY_LEVEL,
+				requester);
+		String requestId = newRequestId("PROJECTACCESSREQUEST");
 
-		List<String> requestIds = List.of("req1");
+		instance.denyProjectUserAccessRequests("adminid", "NATIVE", "project1", List.of(requestId));
 
-		try {
-			instance.denyProjectUserAccessRequests("adminid", "NATIVE", "project1", requestIds);
-		} catch (IllegalArgumentException e) {
-			// Expected if no access request exists
-		}
+		assertEquals(0,
+				count("SELECT COUNT(*) FROM PROJECTPERMISSION WHERE USERID=? AND PROJECTID=?", "user2id", "project1"));
+		assertEquals("DENIED", requestDecision("PROJECTACCESSREQUEST", requestId));
 	}
 
 	///
@@ -2129,23 +2123,20 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testApproveInsightUserAccessRequests() {
+	void approveInsightUserAccessRequests_givesTheAccessAndMarksTheRequestApproved() throws Exception {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
-		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		User requester = UnitTestSecurityAuthUtils.createUser("user2", false);
+		SecurityInsightUtils.setUserAccessRequest("user2id", "NATIVE", "project1", "to read it", "insight1",
+				READ_ONLY_LEVEL, requester);
+		String requestId = newRequestId("INSIGHTACCESSREQUEST");
 
-		List<Map<String, Object>> requests = new ArrayList<>();
-		Map<String, Object> request = new HashMap<>();
-		request.put("userid", "user2id");
-		request.put("permission", "READ_ONLY");
-		request.put("requestid", "req1");
-		requests.add(request);
+		instance.approveInsightUserAccessRequests("adminid", "NATIVE", "project1", "insight1",
+				List.of(readOnlyApproval(requestId)), null);
 
-		try {
-			instance.approveInsightUserAccessRequests("adminid", "NATIVE", "project1", "insight1", requests, null);
-		} catch (IllegalArgumentException e) {
-			// Expected if no access request exists
-		}
+		assertEquals(READ_ONLY_LEVEL, queryValue(
+				"SELECT PERMISSION FROM USERINSIGHTPERMISSION WHERE USERID=? AND INSIGHTID=?", "user2id", "insight1"));
+		assertEquals("APPROVED", requestDecision("INSIGHTACCESSREQUEST", requestId));
 	}
 
 	///
@@ -2153,17 +2144,32 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testDenyInsightUserAccessRequests() {
+	void denyInsightUserAccessRequests_givesNoAccessAndMarksTheRequestDenied() throws Exception {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
+		User requester = UnitTestSecurityAuthUtils.createUser("user2", false);
+		SecurityInsightUtils.setUserAccessRequest("user2id", "NATIVE", "project1", "to read it", "insight1",
+				READ_ONLY_LEVEL, requester);
+		String requestId = newRequestId("INSIGHTACCESSREQUEST");
 
-		List<String> requestIds = List.of("req1");
+		instance.denyInsightUserAccessRequests("adminid", "NATIVE", "project1", "insight1", List.of(requestId));
 
-		try {
-			instance.denyInsightUserAccessRequests("adminid", "NATIVE", "project1", "insight1", requestIds);
-		} catch (IllegalArgumentException e) {
-			// Expected if no access request exists
-		}
+		assertEquals(0, count("SELECT COUNT(*) FROM USERINSIGHTPERMISSION WHERE USERID=? AND INSIGHTID=?", "user2id",
+				"insight1"));
+		assertEquals("DENIED", requestDecision("INSIGHTACCESSREQUEST", requestId));
+	}
+
+	private String newRequestId(String table) throws Exception {
+		return (String) queryValue("SELECT ID FROM " + table + " WHERE APPROVER_DECISION='NEW_REQUEST'");
+	}
+
+	private Object requestDecision(String table, String requestId) throws Exception {
+		return queryValue("SELECT APPROVER_DECISION FROM " + table + " WHERE ID=?", requestId);
+	}
+
+	/** Makes the approval of a request as the endpoint receives it. */
+	private static Map<String, Object> readOnlyApproval(String requestId) {
+		return Map.of("requestid", requestId, "userid", "user2id", "permission", "READ_ONLY");
 	}
 
 	///
@@ -2171,7 +2177,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetProjectMarkdown_noMarkdown() {
+	void getProjectMarkdown_isNullWhenNoneIsSet() {
 		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
 
 		String markdown = instance.getProjectMarkdown("project1");
@@ -2184,7 +2190,7 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	///
 
 	@Test
-	void testGetEngineMarkdown_noMarkdown() {
+	void getEngineMarkdown_isNullWhenNoneIsSet() {
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 
 		String markdown = instance.getEngineMarkdown("engine1");

@@ -107,6 +107,14 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 		return instance;
 	}
 
+	/**
+	 * The team methods for an admin. Only admins get the instance, so its methods
+	 * do not check again that the caller is one.
+	 *
+	 * @param user the signed in user
+	 * @return the team methods, or null when there is no user or the user is not an
+	 *         admin
+	 */
 	public static AdminSecurityGroupUtils getInstance(User user) {
 		if (user == null) {
 			return null;
@@ -119,12 +127,13 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Filter a collection of typed groups to those that are in the SMSS_GROUP table
-	 * 
-	 * @param groupIds
-	 * @param groupType
-	 * @return
-	 * @throws Exception
+	 * Finds which of the given team ids SEMOSS has a team for, among the teams of
+	 * one type.
+	 *
+	 * @param groupIds  the team ids to look for
+	 * @param groupType the teams' type, such as {@code CUSTOM}
+	 * @return the ids that were found; empty when none were
+	 * @throws Exception when the query fails
 	 */
 	public static Set<String> getMatchingGroupsByType(Collection<String> groupIds, String groupType) throws Exception {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -165,12 +174,16 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Add a group with description
-	 * 
-	 * @param groupId
-	 * @param groupType
-	 * @param description
-	 * @throws Exception
+	 * Adds a team. The admin who creates a custom team is its first manager, and
+	 * members and managers left under its id by an earlier team are deleted.
+	 *
+	 * @param user        the admin creating the team, recorded as its creator by
+	 *                    their primary login
+	 * @param groupId     the new team's id
+	 * @param groupType   the team's type, such as {@code CUSTOM}
+	 * @param description what the team is for, or null
+	 * @throws Exception when the id is blank or has a single quote, a team has the
+	 *                   id and type already, or the team cannot be saved
 	 */
 	public void addGroup(User user, String groupId, String groupType, String description) throws Exception {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -222,12 +235,14 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Delete a new group and its references across the tables, including its model
-	 * usage limits: its limits on models and its total
-	 * 
-	 * @param groupId
-	 * @param groupType
-	 * @throws Exception
+	 * Deletes a team and everything kept for it, in one transaction: the access it
+	 * was given, its model usage limits (on models and its total) and, for a custom
+	 * team, its members and managers.
+	 *
+	 * @param groupId   the team's id
+	 * @param groupType the team's type
+	 * @throws Exception when the team does not exist or cannot be deleted; a
+	 *                   failure deletes nothing
 	 */
 	public void deleteGroupAndPropagate(String groupId, String groupType) throws Exception {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -278,18 +293,25 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 			classLogger.error("Unable to delete the group and clean up related permissions.", e);
 			throw e;
 		}
-		// the team's grants and limits are gone, so the cached limits are read again
-		SecurityModelUsageLimitUtils.markChanged();
+		// The team's grants and limits are gone, so the cached access and limits are
+		// read again
+		AccessChangeVersion.markChanged();
 	}
 
 	/**
-	 * Edit an existing group across all the tables
-	 * 
-	 * @param curGroupId
-	 * @param curGroupType
-	 * @param newGroupId
-	 * @param newDescription
-	 * @throws Exception
+	 * Changes a team's id and description, and moves everything kept under the old
+	 * id to the new one, in one transaction: the access it was given, its model
+	 * usage limits and, for a custom team, its members and managers. The team keeps
+	 * its type.
+	 *
+	 * @param user           the admin making the change
+	 * @param curGroupId     the team's id now
+	 * @param curGroupType   the team's type
+	 * @param newGroupId     the id to give it, or the same id to keep it
+	 * @param newDescription the description to give it, or null for none
+	 * @throws Exception when the team does not exist, the new id is not valid or
+	 *                   belongs to another team of the type, or the change cannot
+	 *                   be saved; a failure changes nothing
 	 */
 	public void editGroupDetailsAndPropagate(User user, String curGroupId, String curGroupType, String newGroupId,
 			String newDescription) throws Exception {
@@ -357,14 +379,15 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 				}
 				return null;
 			});
-			SecurityModelUsageLimitUtils.markChanged();
+			AccessChangeVersion.markChanged();
 			Map<String, Object> newDetails = new HashMap<>();
 			newDetails.put("groupId", newGroupId);
 			newDetails.put("description", newDescription);
 			UserAuditTrailUtils.recordGroupAdmin(user, true, AuditEventType.GROUP_UPDATE, newGroupId, curGroupType,
 					null, null, Map.of("groupId", curGroupId), newDetails, null);
 		} catch (Exception e) {
-			classLogger.error("Unable to delete the group and clean up related permissions.", e);
+			classLogger.error("Unable to update the group {} of type {}", Utility.cleanLogString(curGroupId),
+					Utility.cleanLogString(curGroupType), e);
 			throw e;
 		}
 	}
@@ -377,6 +400,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	 * @param userId   the new member's user id
 	 * @param userType the new member's login type
 	 * @param endDate  when the membership ends, or null
+	 * @throws Exception                when a person picked from the Microsoft
+	 *                                  directory cannot be looked up
 	 * @throws IllegalArgumentException when the group does not exist, or the person
 	 *                                  is already a member or does not exist
 	 */
@@ -391,6 +416,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	 * @param groupId  the custom group
 	 * @param userId   the member's user id
 	 * @param userType the member's login type
+	 * @throws Exception                when the change is refused or cannot be
+	 *                                  saved
 	 * @throws IllegalArgumentException when the group does not exist, or the person
 	 *                                  is not a member
 	 */
@@ -400,6 +427,15 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Adds or removes a member in admin mode, with these methods' own messages.
+	 *
+	 * @param user     the admin, or null when the caller does not give one
+	 * @param action   whether to add or remove the member
+	 * @param groupId  the custom group
+	 * @param userId   the person's user id
+	 * @param userType the person's login type
+	 * @param endDate  when the membership ends, or null
+	 * @throws IllegalAccessException when a person picked from the Microsoft
+	 *                                directory cannot be looked up
 	 */
 	private static void changeMember(User user, PermissionChange.Action action, String groupId, String userId,
 			String userType, String endDate) throws IllegalAccessException {
@@ -417,9 +453,17 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get all groups
-	 * 
-	 * @return
+	 * Lists the teams kept in SEMOSS, of every type, sorted by type and id and one
+	 * page at a time.
+	 *
+	 * @param searchTerm text to find in the team's id, or null or blank for every
+	 *                   team
+	 * @param limit      the most teams to return, or 0 or less for all
+	 * @param offset     how many teams to skip
+	 * @return one map per team, with {@code id}, {@code type}, {@code
+	 *         description}, {@code created_by_userid},
+	 *         {@code created_by_useridtype}, {@code dateadded} and, for a custom
+	 *         team, {@code member_count}
 	 */
 	public List<Map<String, Object>> getGroups(String searchTerm, long limit, long offset) {
 		SelectQueryStruct qs = new SelectQueryStruct();
@@ -496,9 +540,14 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get specific group details
-	 * 
-	 * @return
+	 * Reads one team by its id and type.
+	 *
+	 * @param groupId   the team's id
+	 * @param groupType the team's type
+	 * @return the team's {@code id}, {@code type}, {@code description}, {@code
+	 *         created_by_userid}, {@code created_by_useridtype} and
+	 *         {@code dateadded}
+	 * @throws IllegalArgumentException when no team has the id and type
 	 */
 	public Map<String, Object> getGroupDetails(String groupId, String groupType) {
 		SelectQueryStruct qs = new SelectQueryStruct();
@@ -520,9 +569,12 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get number of groups
-	 * 
-	 * @return
+	 * Counts the teams that {@link #getGroups} lists for the same search, for
+	 * paging that list.
+	 *
+	 * @param searchTerm text to find in the team's id, or null or blank for every
+	 *                   team
+	 * @return how many teams match
 	 */
 	public Long getNumGroups(String searchTerm) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -544,7 +596,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	 * @param limit      page size, or 0 or less for all
 	 * @param offset     rows to skip
 	 * @return the members, with the keys {@code userid}, {@code type},
-	 *         {@code dateadded}, {@code name}, {@code username} and {@code email}
+	 *         {@code dateadded}, {@code enddate} when their membership ends or null
+	 *         for never, {@code name}, {@code username} and {@code email}
 	 */
 	public List<Map<String, Object>> getGroupMembers(String groupId, String searchTerm, long limit, long offset) {
 		if (!groupExists(groupId, "CUSTOM")) {
@@ -555,6 +608,7 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("CUSTOMGROUPASSIGNMENT__USERID"));
 		qs.addSelector(new QueryColumnSelector("CUSTOMGROUPASSIGNMENT__TYPE"));
 		qs.addSelector(new QueryColumnSelector("CUSTOMGROUPASSIGNMENT__DATEADDED"));
+		qs.addSelector(new QueryColumnSelector("CUSTOMGROUPASSIGNMENT__ENDDATE"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL"));
@@ -581,9 +635,15 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * This is only valid for members assigned to custom group assignments
-	 * 
-	 * @return
+	 * Counts the members of a custom team, for paging its member list. Only custom
+	 * teams have members kept in SEMOSS. With no search, members whose user account
+	 * no longer exists are counted too.
+	 *
+	 * @param groupId    the custom team
+	 * @param searchTerm text to find in the member's id, name, username or email,
+	 *                   or null or blank for every member
+	 * @return how many members match
+	 * @throws IllegalArgumentException when no custom team has the id
 	 */
 	public Long getNumMembersInGroup(String groupId, String searchTerm) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -633,13 +693,15 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL"));
 		// Leave out each user whose id and type, joined into one value, match a
-		// member row, so another login with the same id is still listed
+		// member row that has not ended, so another login with the same id, and
+		// someone whose membership has ended, are still listed
 		{
 			SelectQueryStruct exisitngMembersQs = new SelectQueryStruct();
 			exisitngMembersQs.addSelector(QueryFunctionSelector.makeConcat2ColumnsFunction(
 					"CUSTOMGROUPASSIGNMENT__USERID", "CUSTOMGROUPASSIGNMENT__TYPE", "UUID"));
 			exisitngMembersQs.addExplicitFilter(
 					SimpleQueryFilter.makeColToValFilter("CUSTOMGROUPASSIGNMENT__GROUPID", "==", groupId));
+			exisitngMembersQs.addExplicitFilter(getUnexpiredFilter("CUSTOMGROUPASSIGNMENT__ENDDATE"));
 
 			// add the subqs to the main qs
 			qs.addExplicitFilter(SimpleQueryFilter.makeQuerySelectorToSubQuery(
@@ -677,7 +739,7 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 			String endDate) {
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.project(projectId),
 				List.of(PermissionChange.add(PermissionSubject.ofTeam(groupId, groupType),
-						new PermissionGrant(AccessPermissionEnum.getPermissionValueById(permission), endDate))),
+						new PermissionGrant(AccessPermissionEnum.getLevelNameByIdOrReadOnly(permission), endDate))),
 				PermissionBatchOptions.adminMode().keepingTeamType(),
 				new PermissionErrorRules(endDate)
 						.illegalArgument(PermissionProblem.ErrorCode.SUBJECT_MISSING,
@@ -685,36 +747,40 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 						.illegalArgument(PermissionProblem.ErrorCode.ALREADY_HAS_ACCESS,
 								() -> "Group " + groupId + " already has access to project " + projectId
 										+ " with permission = "
-										+ AccessPermissionEnum.getPermissionValueById(
+										+ AccessPermissionEnum.getLevelNameByIdOrReadOnly(
 												groupProjectPermission(groupId, groupType, projectId)))
 						.illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
 								"Error occurred adding the group permission"));
 	}
 
 	/**
-	 * Changes a team's access to a project in admin mode, as a permission batch.
-	 * The team must not have the level already.
+	 * Changes a team's level, end date or both on a project in admin mode, as a
+	 * permission batch, keeping what is not given. A change that gives no end date
+	 * must give a level other than the one the team has.
 	 *
 	 * @param user       the admin
 	 * @param groupId    the team
 	 * @param groupType  the team's type
 	 * @param projectId  the project
-	 * @param permission the level's id; anything but 1, 2 or 3 is Read-Only
-	 * @param endDate    when the access ends, or null
+	 * @param permission the level's id, or null to keep the one the team has;
+	 *                   anything but 1, 2 or 3 is Read-Only
+	 * @param endDate    when the access ends, an ISO date and time with a zone;
+	 *                   blank removes the end date the team has, and null keeps it
 	 */
 	public void editGroupProjectPermission(User user, String groupId, String groupType, String projectId,
-			int permission, String endDate) {
+			Integer permission, String endDate) {
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.project(projectId),
 				List.of(PermissionChange.change(PermissionSubject.ofTeam(groupId, groupType),
-						new PermissionGrant(AccessPermissionEnum.getPermissionValueById(permission), endDate))),
-				PermissionBatchOptions.adminMode().keepingTeamType().rejectingSameLevel(),
+						new PermissionGrant(levelName(permission), endDate))),
+				PermissionBatchOptions.adminMode().keepingTeamType().rejectingSameLevel().keepingLevels()
+						.keepingEndDates(),
 				new PermissionErrorRules(endDate)
 						.illegalArgument(PermissionProblem.ErrorCode.NO_ACCESS,
 								"Group " + groupId + " does not currently have access to project " + projectId
 										+ " to edit")
 						.illegalArgument(PermissionProblem.ErrorCode.SAME_LEVEL,
 								() -> "Group " + groupId + " already has permission level "
-										+ AccessPermissionEnum.getPermissionValueById(
+										+ AccessPermissionEnum.getLevelNameByIdOrReadOnly(
 												groupProjectPermission(groupId, groupType, projectId))
 										+ " to project " + projectId)
 						.illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
@@ -746,14 +812,17 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	 * Lists the projects the team holds a grant on, with the grant's level and end
 	 * date and the project's details, sorted by name, one page at a time. The
 	 * search matches project id or name.
-	 * 
-	 * @param groupId
-	 * @param searchTerm
-	 * @param limit
-	 * @param offset
+	 *
+	 * @param groupId      the team's id
+	 * @param groupType    the team's type
+	 * @param searchTerm   text to find in the project's id or name, or null or
+	 *                     blank for every project
+	 * @param limit        the most projects to return, or 0 or less for all
+	 * @param offset       how many projects to skip
 	 * @param projectTypes keep only the projects of these types; null or empty for
 	 *                     every type
-	 * @return
+	 * @return one map per project, with the team's grant and the project's details
+	 * @throws IllegalArgumentException when the team does not exist
 	 */
 	public List<Map<String, Object>> getProjectsForGroup(String groupId, String groupType, String searchTerm,
 			long limit, long offset, List<String> projectTypes) {
@@ -830,12 +899,15 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	/**
 	 * Counts the projects the team holds a grant on, with the same search as
 	 * getProjectsForGroup, for paging that list.
-	 * 
-	 * @param groupId
-	 * @param searchTerm
+	 *
+	 * @param groupId      the team's id
+	 * @param groupType    the team's type
+	 * @param searchTerm   text to find in the project's id or name, or null or
+	 *                     blank for every project
 	 * @param projectTypes keep only the projects of these types; null or empty for
 	 *                     every type
-	 * @return
+	 * @return how many projects match
+	 * @throws IllegalArgumentException when the team does not exist
 	 */
 	public Long getNumProjectsForGroup(String groupId, String groupType, String searchTerm, List<String> projectTypes) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -880,14 +952,18 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	 * Lists the projects the team holds no grant on yet, so an admin can pick ones
 	 * to add, sorted by name, one page at a time. The search matches project id or
 	 * name.
-	 * 
-	 * @param groupId
-	 * @param searchTerm
-	 * @param limit
-	 * @param offset
+	 *
+	 * @param groupId      the team's id
+	 * @param groupType    the team's type
+	 * @param searchTerm   text to find in the project's id or name, or null or
+	 *                     blank for every project
+	 * @param limit        the most projects to return, or 0 or less for all
+	 * @param offset       how many projects to skip
 	 * @param projectTypes keep only the projects of these types; null or empty for
 	 *                     every type
-	 * @return
+	 * @return one map per project, with its details; a project where the team's
+	 *         access has ended is listed
+	 * @throws IllegalArgumentException when the team does not exist
 	 */
 	public List<Map<String, Object>> getAvailableProjectsForGroup(String groupId, String groupType, String searchTerm,
 			long limit, long offset, List<String> projectTypes) {
@@ -945,6 +1021,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(groupProjectPermission + "ID", "==", groupId));
 			subQs.addExplicitFilter(
 					SimpleQueryFilter.makeColToValFilter(groupProjectPermission + "TYPE", "==", groupType));
+			// a grant that has ended is no access, so its project can be added again
+			subQs.addExplicitFilter(getUnexpiredFilter(groupProjectPermission + "ENDDATE"));
 			// filter out from engine list
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery(projectPrefix + "PROJECTID", "!=", subQs));
 		}
@@ -990,48 +1068,51 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	 */
 	public void addGroupEnginePermission(User user, String groupId, String groupType, String engineId, int permission,
 			String endDate, ModelUsageLimit usageLimit) {
-		PermissionBatchUtils
-				.saveChangesNoCheckedException(user, PermissionTargetResource.engine(engineId),
-						List.of(PermissionChange.add(PermissionSubject.ofTeam(groupId, groupType),
-								new PermissionGrant(AccessPermissionEnum.getPermissionValueById(permission), endDate)
-										.withUsageLimit(usageLimit))),
-						PermissionBatchOptions.adminMode().keepingTeamType(),
-						new PermissionErrorRules(endDate)
-								.illegalArgument(PermissionProblem.ErrorCode.SUBJECT_MISSING,
-										"Group " + groupId + " with type " + groupType + " does not exist")
-								.illegalArgument(PermissionProblem.ErrorCode.ALREADY_HAS_ACCESS,
-										() -> "Group " + groupId + " already has access to engine " + engineId
-												+ " with permission = "
-												+ AccessPermissionEnum.getPermissionValueById(
-														groupEnginePermission(groupId, groupType, engineId)))
-								.illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
-										"Error occurred adding the group permission"));
+		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.engine(engineId),
+				List.of(PermissionChange.add(PermissionSubject.ofTeam(groupId, groupType),
+						new PermissionGrant(AccessPermissionEnum.getLevelNameByIdOrReadOnly(permission), endDate)
+								.withUsageLimit(usageLimit))),
+				PermissionBatchOptions.adminMode().keepingTeamType(),
+				new PermissionErrorRules(endDate)
+						.illegalArgument(PermissionProblem.ErrorCode.SUBJECT_MISSING,
+								"Group " + groupId + " with type " + groupType + " does not exist")
+						.illegalArgument(PermissionProblem.ErrorCode.ALREADY_HAS_ACCESS,
+								() -> "Group " + groupId + " already has access to engine " + engineId
+										+ " with permission = "
+										+ AccessPermissionEnum.getLevelNameByIdOrReadOnly(
+												groupEnginePermission(groupId, groupType, engineId)))
+						.illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
+								"Error occurred adding the group permission"));
 	}
 
 	/**
-	 * Changes a team's access to an engine in admin mode, as a permission batch.
-	 * The team must not have the level already.
+	 * Changes a team's level, end date or both on an engine in admin mode, as a
+	 * permission batch, keeping what is not given. A change that gives no end date
+	 * must give a level other than the one the team has.
 	 *
 	 * @param user       the admin
 	 * @param groupId    the team
 	 * @param groupType  the team's type
 	 * @param engineId   the engine
-	 * @param permission the level's id; anything but 1, 2 or 3 is Read-Only
-	 * @param endDate    when the access ends, or null
+	 * @param permission the level's id, or null to keep the one the team has;
+	 *                   anything but 1, 2 or 3 is Read-Only
+	 * @param endDate    when the access ends, an ISO date and time with a zone;
+	 *                   blank removes the end date the team has, and null keeps it
 	 */
-	public void editGroupEnginePermission(User user, String groupId, String groupType, String engineId, int permission,
-			String endDate) {
+	public void editGroupEnginePermission(User user, String groupId, String groupType, String engineId,
+			Integer permission, String endDate) {
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.engine(engineId),
 				List.of(PermissionChange.change(PermissionSubject.ofTeam(groupId, groupType),
-						new PermissionGrant(AccessPermissionEnum.getPermissionValueById(permission), endDate))),
-				PermissionBatchOptions.adminMode().keepingTeamType().rejectingSameLevel().keepingModelLimits(),
+						new PermissionGrant(levelName(permission), endDate))),
+				PermissionBatchOptions.adminMode().keepingTeamType().rejectingSameLevel().keepingLevels()
+						.keepingModelLimits().keepingEndDates(),
 				new PermissionErrorRules(endDate)
 						.illegalArgument(PermissionProblem.ErrorCode.NO_ACCESS,
 								"Group " + groupId + " does not currently have access to engine " + engineId
 										+ " to edit")
 						.illegalArgument(PermissionProblem.ErrorCode.SAME_LEVEL,
 								() -> "Group " + groupId + " already has permission level "
-										+ AccessPermissionEnum.getPermissionValueById(
+										+ AccessPermissionEnum.getLevelNameByIdOrReadOnly(
 												groupEnginePermission(groupId, groupType, engineId))
 										+ " to engine " + engineId)
 						.illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
@@ -1063,12 +1144,15 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	 * Lists the engines the team holds a grant on, with the grant's level and end
 	 * date and the engine's details, sorted by name, one page at a time. The search
 	 * matches engine id or name.
-	 * 
-	 * @param groupId
-	 * @param searchTerm
-	 * @param limit
-	 * @param offset
-	 * @return
+	 *
+	 * @param groupId    the team's id
+	 * @param groupType  the team's type
+	 * @param searchTerm text to find in the engine's id or name, or null or blank
+	 *                   for every engine
+	 * @param limit      the most engines to return, or 0 or less for all
+	 * @param offset     how many engines to skip
+	 * @return one map per engine, with the team's grant and the engine's details
+	 * @throws IllegalArgumentException when the team does not exist
 	 */
 	public List<Map<String, Object>> getEnginesForGroup(String groupId, String groupType, String searchTerm, long limit,
 			long offset) {
@@ -1133,10 +1217,13 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	/**
 	 * Counts the engines the team holds a grant on, with the same search as
 	 * getEnginesForGroup, for paging that list.
-	 * 
-	 * @param groupId
-	 * @param searchTerm
-	 * @return
+	 *
+	 * @param groupId    the team's id
+	 * @param groupType  the team's type
+	 * @param searchTerm text to find in the engine's id or name, or null or blank
+	 *                   for every engine
+	 * @return how many engines match
+	 * @throws IllegalArgumentException when the team does not exist
 	 */
 	public Long getNumEnginesForGroup(String groupId, String groupType, String searchTerm) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -1172,12 +1259,16 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	 * Lists the engines the team holds no grant on yet, so an admin can pick ones
 	 * to add, sorted by name, one page at a time. The search matches engine id or
 	 * name.
-	 * 
-	 * @param groupId
-	 * @param searchTerm
-	 * @param limit
-	 * @param offset
-	 * @return
+	 *
+	 * @param groupId    the team's id
+	 * @param groupType  the team's type
+	 * @param searchTerm text to find in the engine's id or name, or null or blank
+	 *                   for every engine
+	 * @param limit      the most engines to return, or 0 or less for all
+	 * @param offset     how many engines to skip
+	 * @return one map per engine, with its details; an engine where the team's
+	 *         access has ended is listed
+	 * @throws IllegalArgumentException when the team does not exist
 	 */
 	public List<Map<String, Object>> getAvailableEnginesForGroup(String groupId, String groupType, String searchTerm,
 			long limit, long offset) {
@@ -1224,6 +1315,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(groupEnginePermission + "ID", "==", groupId));
 			subQs.addExplicitFilter(
 					SimpleQueryFilter.makeColToValFilter(groupEnginePermission + "TYPE", "==", groupType));
+			// a grant that has ended is no access, so its engine can be added again
+			subQs.addExplicitFilter(getUnexpiredFilter(groupEnginePermission + "ENDDATE"));
 			// filter out from engine list
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery(enginePrefix + "ENGINEID", "!=", subQs));
 		}
@@ -1272,38 +1365,22 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	 */
 
 	/**
-	 * Whether the login with this id and type is assigned to the custom team,
-	 * whatever the assignment's end date.
-	 * 
-	 * @param groupId
-	 * @param userId
-	 * @param userType
-	 * @return
+	 * The name of the level an edit of a team's access gives.
+	 *
+	 * @param permission the level's id, or null for an edit that keeps the level
+	 * @return the level's name, Read-Only for an id that is not a level, or null
+	 *         when no level is given
 	 */
-	public boolean userInCustomGroup(String groupId, String userId, String userType) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("CUSTOMGROUPASSIGNMENT__GROUPID"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("CUSTOMGROUPASSIGNMENT__GROUPID", "==", groupId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("CUSTOMGROUPASSIGNMENT__USERID", "==", userId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("CUSTOMGROUPASSIGNMENT__TYPE", "==", userType));
-
-		boolean inGroup = false;
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			inGroup = wrapper.hasNext();
-		} catch (Exception e) {
-			classLogger.error("Unable to verify whether the user belongs to the custom group.", e);
-		}
-
-		return inGroup;
+	private static String levelName(Integer permission) {
+		return permission == null ? null : AccessPermissionEnum.getLevelNameByIdOrReadOnly(permission.intValue());
 	}
 
 	/**
 	 * Whether a team with this id and type exists.
-	 * 
-	 * @param groupId
-	 * @param groupType
-	 * @return
+	 *
+	 * @param groupId   the team's id
+	 * @param groupType the team's type
+	 * @return whether the team exists; false also when the check fails
 	 */
 
 	public boolean groupExists(String groupId, String groupType) {
@@ -1324,10 +1401,9 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Whether a custom team with this id exists.
-	 * 
-	 * @param groupId
-	 * @return
-	 * @throws Exception
+	 *
+	 * @param groupId the team's id
+	 * @return whether a custom team has the id; false also when the check fails
 	 */
 
 	public boolean isCustomGroup(String groupId) {
@@ -1349,10 +1425,10 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Whether a user with this id and login type exists.
-	 * 
-	 * @param userId
-	 * @param userType
-	 * @return
+	 *
+	 * @param userId   the user's id
+	 * @param userType the user's login type
+	 * @return whether the user exists; false also when the check fails
 	 */
 	public boolean userExists(String userId, String userType) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -1374,11 +1450,11 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	/**
 	 * The level id of the team's grant on the project, whatever its end date, or -1
 	 * when the team has no grant there.
-	 * 
-	 * @param groupId
-	 * @param groupType
-	 * @param projectId
-	 * @return
+	 *
+	 * @param groupId   the team's id
+	 * @param groupType the team's type
+	 * @param projectId the project
+	 * @return the level's id, or -1 when the team has no grant or it cannot be read
 	 */
 	public int groupProjectPermission(String groupId, String groupType, String projectId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -1403,11 +1479,11 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	/**
 	 * The level id of the team's grant on the engine, whatever its end date, or -1
 	 * when the team has no grant there.
-	 * 
-	 * @param groupId
-	 * @param groupType
-	 * @param engineId
-	 * @return
+	 *
+	 * @param groupId   the team's id
+	 * @param groupType the team's type
+	 * @param engineId  the engine
+	 * @return the level's id, or -1 when the team has no grant or it cannot be read
 	 */
 	public int groupEnginePermission(String groupId, String groupType, String engineId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();

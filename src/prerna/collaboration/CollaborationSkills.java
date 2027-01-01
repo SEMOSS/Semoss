@@ -178,9 +178,6 @@ public final class CollaborationSkills {
 				ids.add(skillId);
 			}
 		}
-		if (ids.size() > 10) {
-			throw new IllegalArgumentException("Use at most 10 skills");
-		}
 		return new ArrayList<>(ids);
 	}
 

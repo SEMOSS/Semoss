@@ -48,7 +48,7 @@ its factories:
 | Factory | Source | `type` | `engineId` | `subjectId` / `subjectType` |
 | --- | --- | --- | --- | --- |
 | `direct(engineId, userId, type)` | Direct Limit | `USER` | the model | user id / login type |
-| `allModels(userId, type)` | User's Total Model Limit | `USER` | null | user id / login type |
+| `allModels(userId, type)` | User's General Limit | `USER` | null | user id / login type |
 | `team(engineId, teamId, teamType)` | Team Limit | `TEAM` | the model | team id / team type |
 | `teamTotal(teamId, teamType)` | Team Total (ceiling) | `TEAM` | null | team id / team type |
 | `publicUse(engineId)` | Public Use Limit | `PUBLIC` | the model | null / null |
@@ -102,7 +102,6 @@ Every read and write of a limit goes through
 | `setPlatformDefault(adminUtils, ...)`, `setTeamTotal(adminUtils, ...)` | Admin writes, with `SecurityAdminUtils` as proof of an admin |
 | `setLimit(connection, key, limit, by)` | Package-private write, in the caller's transaction |
 | `readJson(json)`, `normalize(limit)`, `findProblem(limit, key, costLimitsAvailable)`, `requireValid(...)` | Parsing and validation |
-| `version()` | The change version the guard caches paths by |
 
 **Writes go through permission batches.** `setLimit` is package-private, so a
 limit on a grant is written only by
@@ -112,12 +111,13 @@ in the same transaction as the grant it belongs to (see
 and inserts one new row with its rules, keeping who first added the limit. A
 `null` limit deletes the key and writes nothing.
 
-**The change version.** Each server keeps a counter in memory. A write commits
-first, then calls `markChanged()`, which moves the version. The guard caches
-each person's path under the version it was read at and reads it again as soon
-as the version differs, so a change applies on the next call on that server.
-Other servers of a cluster read it within 30 seconds, when their cached path
-expires.
+**The change version.** Each server keeps a counter in memory,
+[AccessChangeVersion](../../src/prerna/auth/utils/AccessChangeVersion.java). A
+write commits first, then calls `AccessChangeVersion.markChanged()`, which moves
+the version. The guard caches each person's path under the version it was read
+at and reads it again as soon as the version differs, so a change applies on the
+next call on that server. Other servers of a cluster read it within 30 seconds,
+when their cached path expires.
 
 **Finding a Direct Limit.** `findDirectLimit` looks up the limit kept with the
 login type asked. With no type asked, it returns the untyped limit, or the only
@@ -150,13 +150,3 @@ problem as an `IllegalArgumentException`.
 Limits across all models (`engineId` null) can always have cost rules; they
 count only the models with known prices
 ([cost and prices](cost_and_prices.md#where-cost-counts)).
-
-## Column migration
-
-[ModelUsageLimitColumnMigration](../../src/prerna/auth/utils/ModelUsageLimitColumnMigration.java)
-runs at startup on a security database that still has the earlier limit
-columns on `ENGINEPERMISSION` and `SMSS_USER`. It copies each row's limit into
-`MODELUSAGELIMIT` as one `EACH_PERSON` rule (an `ALL_TIME` frequency becomes
-`YEAR`), in one transaction that locks the rows so two servers starting together
-copy once, then drops the columns. A limit already set on a key is kept and not
-overwritten by the copy.

@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.util.git.reactors;
 
+import java.io.File;
+
 import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -36,14 +38,26 @@ import prerna.util.AssetUtility;
 import prerna.util.Utility;
 import prerna.util.git.GitAssetUtils;
 
+/**
+ * Finds the files and folders of a space by name, in the given folder and every
+ * folder below it that is not hidden. The space is the current insight, the
+ * user's own assets or a project. The search term stands for the whole name and
+ * can hold {@code *} for any text and {@code ?} for any one character.
+ *
+ * @deprecated kept for the BI client. Use {@code SearchAppAssets},
+ *             {@code SearchInsightAssets} or {@code SearchUserAssets}.
+ */
+@Deprecated
 public class SearchAssetReactor extends AbstractReactor {
 
+	@Deprecated
 	public SearchAssetReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.SEARCH.getKey(), ReactorKeysEnum.FILE_PATH.getKey(),
 				ReactorKeysEnum.SPACE.getKey() };
 		this.keyRequired = new int[] { 1, 0, 0 };
 	}
 
+	@Deprecated
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
@@ -56,8 +70,11 @@ public class SearchAssetReactor extends AbstractReactor {
 		// get specific search location
 		String location = assetFolder;
 		if (keyValue.containsKey(keysToGet[1])) {
-			location = assetFolder + "/" + Utility.normalizePath(keyValue.get(keysToGet[1]));
-			location = location.replace("\\", "/");
+			File folder = Utility.fileInFolder(assetFolder, keyValue.get(keysToGet[1]));
+			if (!folder.isDirectory()) {
+				throw new IllegalArgumentException("Cannot find the folder " + keyValue.get(keysToGet[1]));
+			}
+			location = folder.getPath().replace("\\", "/");
 		}
 
 		return new NounMetadata(GitAssetUtils.listAssetMetadata(location, search, assetFolder, null, null),

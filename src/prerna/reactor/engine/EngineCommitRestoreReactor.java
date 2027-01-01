@@ -47,6 +47,7 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
+import prerna.util.git.GitRepoGuard;
 
 /**
  * This reactor reverts an engine's git repository to a previous commit by
@@ -88,7 +89,7 @@ public class EngineCommitRestoreReactor extends AbstractReactor {
 		String versionFolder = EngineUtility.getSpecificEngineVersionFolder(engine.getCatalogType(), engineId,
 				engine.getEngineName());
 
-		try (Git thisGit = Git.open(new File(versionFolder))) {
+		try (Git thisGit = GitRepoGuard.open(new File(versionFolder))) {
 			ObjectId commitObjectId = thisGit.getRepository().resolve(commitId);
 			if (commitObjectId == null) {
 				throw new IllegalArgumentException("Commit id " + commitId + " not found");

@@ -30,12 +30,18 @@ package prerna.reactor.utils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.ds.r.RSyntaxHelper;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.frame.r.util.AbstractRJavaTranslator;
 import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
 
+/**
+ * Checks whether the R libraries that a script in the insight folder uses are
+ * installed, and returns text that names the missing ones.
+ */
 public class ValidateRReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(ValidateRReactor.class);
@@ -58,12 +64,13 @@ public class ValidateRReactor extends AbstractReactor {
 		String rFolder = baseFolder + "/R/util/smssutil.r";
 		rFolder = rFolder.replace("\\", "/");
 
+		// canLoad is a function of this R file, and names the libraries that are
+		// missing
 		rJavaTranslator.runR("source('" + rFolder + "');");
 
 		try {
-			String rScript = insight.getInsightFolder() + "/" + keyValue.get(keysToGet[0]);
-			rScript = rScript.replace("\\", "/");
-			Object outObject = rJavaTranslator.executeR("canLoad('" + rScript + "')");
+			String rScript = getInsightFile(keyValue.get(keysToGet[0])).getPath().replace("\\", "/");
+			Object outObject = rJavaTranslator.executeR("canLoad(" + RSyntaxHelper.quote(rScript) + ")");
 
 			String output = "";
 			if (outObject instanceof org.rosuda.REngine.REXPString) {
@@ -81,8 +88,14 @@ public class ValidateRReactor extends AbstractReactor {
 						.append(output).append("]");
 				result = library.toString();
 			}
+		} catch (SemossPixelException | IllegalArgumentException e) {
+			// the message already says what is wrong with the path of the script
+			throw e;
 		} catch (Exception e) {
-			classLogger.error("Failed to validate R libraries for script {}", keyValue.get(keysToGet[0]), e);
+			classLogger.error("Failed to validate R libraries for script {}",
+					Utility.cleanLogString(keyValue.get(keysToGet[0])), e);
+			throw new IllegalArgumentException(
+					"Could not check the R libraries of script " + keyValue.get(keysToGet[0]), e);
 		}
 		return new NounMetadata(result, PixelDataType.CONST_STRING);
 	}

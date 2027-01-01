@@ -46,6 +46,7 @@ import prerna.collaboration.CollaborationBrand;
 import prerna.engine.api.IEngine.CATALOG_TYPE;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.pipeline.PlatformOperation;
+import prerna.reactor.agent.skill.SkillStager;
 import prerna.reactor.security.CatalogDependencySync;
 
 /**
@@ -242,7 +243,8 @@ public class SystemAgentSeeder {
 			return "System agent for building platform apps.";
 		}
 		if (Constants.AGENT_COLLABORATION.equals(agentId)) {
-			return "System agent for " + CollaborationBrand.name() + ": the owner's assistant for mail, chats, meetings and files.";
+			return "System agent for " + CollaborationBrand.name()
+					+ ": the owner's assistant for mail, chats, meetings and files.";
 		}
 		if (Constants.AGENT_WORKFLOW_AUTOMATION_BUILDER.equals(agentId)) {
 			return "System agent for authoring and troubleshooting Automation workflows.";
@@ -370,8 +372,8 @@ public class SystemAgentSeeder {
 							.put("default_tools",
 									new JSONObject().put("disabled",
 											new JSONArray(List.of("InspectPptx", "ExecuteNodeCode"))))
-							.put("read_only_paths",
-									new JSONArray(List.of(".claude/skills/pptx", ".semoss/pptx-workflow"))));
+							.put("read_only_paths", new JSONArray(
+									List.of(SkillStager.STAGED_SKILLS_DIR + "/pptx", ".semoss/pptx-workflow"))));
 			config.put("pptx_workflow",
 					new JSONObject().put("enabled", true).put("review_enabled", false)
 							.put("reviewer_alias", "agent_pptx_reviewer").put("repair_turns", 6)
@@ -435,9 +437,10 @@ public class SystemAgentSeeder {
 
 			If BuildPptx returns repair_required, address its structural error or significant visual findings in one batch of generator edits. Then call BuildPptx with the same generator, filename and slide count before the stated repair budget expires. Prefer MultiEdit for several known changes. Read the affected lines after an exact-text edit fails. Prioritize saving and checking the repair over optional refinement. When visual review is enabled, advisory structural warnings are passed to the reviewer automatically. Provider failures and incomplete reviews end with an accurate disclosure; they do not authorize redesign or repeated reviewer calls.
 
-			Packaged files under .claude/skills/pptx are read-only. Use documented component options or native editable objects for layout fixes. Top-level x,y,w,h and nested geometry:{x,y,w,h} are supported for components. Do not run local rendering commands, install packages, or modify the helper implementation.
+			Packaged files under %s/pptx are read-only. Use documented component options or native editable objects for layout fixes. Top-level x,y,w,h and nested geometry:{x,y,w,h} are supported for components. Do not run local rendering commands, install packages, or modify the helper implementation.
 
-			BuildPptx owns the review cycle and final delivery. ExecuteNodeCode and manual reviewer delegation are unavailable in this managed workflow. A source-code edit is not part of the delivered presentation until BuildPptx saves and checks it. The platform reports the actual saved file, check coverage, and any unresolved findings.""";
+			BuildPptx owns the review cycle and final delivery. ExecuteNodeCode and manual reviewer delegation are unavailable in this managed workflow. A source-code edit is not part of the delivered presentation until BuildPptx saves and checks it. The platform reports the actual saved file, check coverage, and any unresolved findings."""
+			.formatted(SkillStager.STAGED_SKILLS_DIR);
 
 	/**
 	 * Keep the documented reviewer prompt in docs/agents/pptx-reviewer-prompt.txt

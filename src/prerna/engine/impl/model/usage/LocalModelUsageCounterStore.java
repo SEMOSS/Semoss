@@ -62,6 +62,10 @@ public class LocalModelUsageCounterStore implements IModelUsageCounterStore {
 	/** Each mark, with when it expires in epoch milliseconds */
 	private final Cache<String, Long> marks;
 
+	/**
+	 * Makes a store that keeps its counters in this server's memory, by the system
+	 * clock.
+	 */
 	public LocalModelUsageCounterStore() {
 		this(Clock.systemUTC());
 	}
@@ -96,25 +100,30 @@ public class LocalModelUsageCounterStore implements IModelUsageCounterStore {
 	}
 
 	@Override
-	public synchronized ModelUsageReservation reserve(List<ModelUsageHold> holds, Duration expiry) {
+	public synchronized ModelUsageReservation reserve(List<ModelUsageAmountToReserve> amountsToReserve,
+			Duration expiry) {
 		long nowMillis = clock.millis();
 		long nowMinute = Math.floorDiv(nowMillis, ModelUsageWindows.MINUTE_MILLIS);
-		// every hold is checked before any is reserved, so it is all or none
-		for (ModelUsageHold hold : holds) {
-			Counter counter = live(hold.key(), nowMillis);
-			if (!hold.fits(counter == null ? ModelUsageCount.EMPTY : counter.count(nowMinute))) {
+		// Every amount is checked before any is reserved, so it is all or none. live()
+		// gives the counter unless it has expired, and fits() compares what it holds
+		// plus the amount with the rule's limit
+		for (ModelUsageAmountToReserve amountToReserve : amountsToReserve) {
+			Counter counter = live(amountToReserve.key(), nowMillis);
+			if (!amountToReserve.fits(counter == null ? ModelUsageCount.EMPTY : counter.count(nowMinute))) {
 				return null;
 			}
 		}
+		// They all fit. Each amount is held under the minute the reservation expires,
+		// so a call that never ends stops holding usage then
 		long expiryMinute = expiryMinute(nowMinute, expiry);
 		Map<String, Long> amounts = new LinkedHashMap<>();
-		for (ModelUsageHold hold : holds) {
-			if (hold.amount() <= 0) {
+		for (ModelUsageAmountToReserve amountToReserve : amountsToReserve) {
+			if (amountToReserve.amount() <= 0) {
 				continue;
 			}
-			Counter counter = liveOrCreate(hold.key(), hold.expiresAtMillis(), nowMillis);
-			counter.reserved.merge(expiryMinute, hold.amount(), Long::sum);
-			amounts.merge(hold.key(), hold.amount(), Long::sum);
+			Counter counter = liveOrCreate(amountToReserve.key(), amountToReserve.expiresAtMillis(), nowMillis);
+			counter.reserved.merge(expiryMinute, amountToReserve.amount(), Long::sum);
+			amounts.merge(amountToReserve.key(), amountToReserve.amount(), Long::sum);
 		}
 		return new ModelUsageReservation(expiryMinute, amounts);
 	}
@@ -125,6 +134,8 @@ public class LocalModelUsageCounterStore implements IModelUsageCounterStore {
 		long nowMillis = clock.millis();
 		long nowMinute = Math.floorDiv(nowMillis, ModelUsageWindows.MINUTE_MILLIS);
 		if (reservation != null) {
+			// What the call held is given back first. takeFrom never gives back more than
+			// the reservation still holds
 			Map<String, Long> taken = takeFrom(reservation, released);
 			for (Map.Entry<String, Long> entry : taken.entrySet()) {
 				Counter counter = live(entry.getKey(), nowMillis);
@@ -145,6 +156,7 @@ public class LocalModelUsageCounterStore implements IModelUsageCounterStore {
 				}
 			}
 		}
+		// Then what the call used is added
 		if (charges != null) {
 			for (ModelUsageCharge charge : charges) {
 				if (charge.amount() <= 0) {
@@ -217,8 +229,10 @@ public class LocalModelUsageCounterStore implements IModelUsageCounterStore {
 	/**
 	 * Reads a counter, dropping it once it has expired by the store's clock.
 	 *
-	 * @return the counter, or null when it has expired by the store's clock, which
-	 *         the cache's own expiry does not follow
+	 * @param key       the counter's key
+	 * @param nowMillis the store's clock now, in epoch milliseconds
+	 * @return the counter, or null when there is none or it has expired; the
+	 *         cache's own expiry does not follow the store's clock
 	 */
 	private Counter live(String key, long nowMillis) {
 		Counter counter = counters.getIfPresent(key);
@@ -229,6 +243,14 @@ public class LocalModelUsageCounterStore implements IModelUsageCounterStore {
 		return counter;
 	}
 
+	/**
+	 * Reads a counter, or makes an empty one when there is none or it has expired.
+	 *
+	 * @param key             the counter's key
+	 * @param expiresAtMillis when a new counter expires, in epoch milliseconds
+	 * @param nowMillis       the store's clock now, in epoch milliseconds
+	 * @return the counter
+	 */
 	private Counter liveOrCreate(String key, long expiresAtMillis, long nowMillis) {
 		Counter counter = live(key, nowMillis);
 		if (counter == null) {
@@ -246,6 +268,11 @@ public class LocalModelUsageCounterStore implements IModelUsageCounterStore {
 		/** what is reserved, by the epoch minute it expires in */
 		private final TreeMap<Long, Long> reserved = new TreeMap<>();
 
+		/**
+		 * Makes an empty counter.
+		 *
+		 * @param expiresAtMillis when it expires, in epoch milliseconds
+		 */
 		private Counter(long expiresAtMillis) {
 			this.expiresAtMillis = expiresAtMillis;
 		}
@@ -253,6 +280,7 @@ public class LocalModelUsageCounterStore implements IModelUsageCounterStore {
 		/**
 		 * Reads what the counter has used and what its reservations hold now.
 		 *
+		 * @param nowMinute the epoch minute now, by which reservations expire
 		 * @return what the counter holds, dropping the reservations that have expired,
 		 *         since their calls are gone or never settled
 		 */

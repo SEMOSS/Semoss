@@ -27,9 +27,9 @@
  *******************************************************************************/
 package prerna.reactor.qs.source;
 
-import java.io.File;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -58,6 +58,12 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.util.Utility;
 
+/**
+ * Writes one result of a runPixel response to a CSV file in the insight and
+ * returns a query struct that reads that file, so the result can be imported
+ * into a frame. The response is passed in as JSON text, and the result has to
+ * hold task data: headers, header types and rows.
+ */
 public class ConvertRunPixelTaskDataToQueryStructReactor extends AbstractQueryStructReactor {
 
 	private static String DELETE_AFTER_INSIGHT_CLOSE = "deleteAfterInsightClose";
@@ -111,19 +117,14 @@ public class ConvertRunPixelTaskDataToQueryStructReactor extends AbstractQuerySt
 		InsightFile insightFile = new InsightFile();
 		insightFile.setFileKey(downloadKey);
 
-		// get a random file name
+		// the name of the file is the requested name with the time after it
 		String prefixName = Utility.normalizePath(this.keyValue.get(ReactorKeysEnum.FILE_NAME.getKey()));
 		String exportName = AbstractExportTxtReactor.getExportFileName(user, prefixName, "csv");
 		// grab file path to write the file
-		String insightFolder = this.insight.getInsightFolder();
-		File f = new File(insightFolder);
-		if (!f.exists()) {
-			f.mkdirs();
-		}
-		String fileLocation = insightFolder + DIR_SEPARATOR + exportName;
+		String fileLocation = getExportFile(exportName).getPath();
 		insightFile.setFilePath(fileLocation);
-		// if the file location is not defined generate a random path and set
-		// location so that the front end will download
+		// unless the caller says otherwise, the file goes away with an insight that is
+		// not saved
 		Boolean deleteOnClose = null;
 		if (this.keyValue.containsKey(DELETE_AFTER_INSIGHT_CLOSE)) {
 			deleteOnClose = Boolean.parseBoolean(this.keyValue.get(DELETE_AFTER_INSIGHT_CLOSE));
@@ -156,7 +157,8 @@ public class ConvertRunPixelTaskDataToQueryStructReactor extends AbstractQuerySt
 	}
 
 	/**
-	 * 
+	 * Goes through the rows of task data that is held as JSON, with each value
+	 * converted to the type of its column.
 	 */
 	public static class RunPixelTaskDataIterator implements Iterator<IHeadersDataRow> {
 
@@ -168,6 +170,14 @@ public class ConvertRunPixelTaskDataToQueryStructReactor extends AbstractQuerySt
 		private int numRows = 0;
 		private int numColumns = 0;
 
+		/**
+		 * Starts at the first row.
+		 *
+		 * @param valuesJson the rows, each an array with one value for every column
+		 * @param headers    the names of the columns
+		 * @param types      the type of each column, at the same index as in {@code
+		 *         headers}, where null is read as text
+		 */
 		public RunPixelTaskDataIterator(JsonArray valuesJson, String[] headers, SemossDataType[] types) {
 			this.valuesJson = valuesJson;
 
@@ -191,7 +201,7 @@ public class ConvertRunPixelTaskDataToQueryStructReactor extends AbstractQuerySt
 				if (element.isJsonNull()) {
 					rowValue[i] = null;
 				} else if (types[i] == SemossDataType.INT) {
-					rowValue[i] = element.getAsInt();
+					rowValue[i] = element.getAsLong();
 				} else if (types[i] == SemossDataType.DOUBLE) {
 					rowValue[i] = element.getAsDouble();
 				} else if (types[i] == SemossDataType.BOOLEAN) {
@@ -213,8 +223,11 @@ public class ConvertRunPixelTaskDataToQueryStructReactor extends AbstractQuerySt
 	}
 
 	/**
-	 * 
-	 * @return
+	 * Gets the JSON text of the response from the value key, or from the first text
+	 * that is passed without a key.
+	 *
+	 * @return the JSON text
+	 * @throws IllegalArgumentException when there is no text
 	 */
 	private String getStringInput() {
 		GenRowStruct valGrs = this.store.getGenRowStruct(this.keysToGet[0]);
@@ -234,6 +247,11 @@ public class ConvertRunPixelTaskDataToQueryStructReactor extends AbstractQuerySt
 		throw new IllegalArgumentException("No valid string input to serialize");
 	}
 
+	/**
+	 * Gets which result of the response to use.
+	 *
+	 * @return the index that was passed in, or -1 for the last result
+	 */
 	private int getIndex() {
 		GenRowStruct valGrs = this.store.getGenRowStruct(this.keysToGet[1]);
 		if (valGrs != null && !valGrs.isEmpty()) {
@@ -241,7 +259,10 @@ public class ConvertRunPixelTaskDataToQueryStructReactor extends AbstractQuerySt
 		}
 
 		if (curRow != null && !curRow.isEmpty()) {
-			return (int) ((Number) valGrs.getAllNumericColumns().get(0)).intValue();
+			List<Object> numbers = curRow.getAllNumericColumns();
+			if (!numbers.isEmpty()) {
+				return ((Number) numbers.get(0)).intValue();
+			}
 		}
 
 		return -1;

@@ -174,7 +174,6 @@ The Python side consists of a TCP server that listens for requests from Java, a 
         *   The final result of the execution (or any exception traceback) is then sent back to Java as a "response" message.
     *   **Response Handling (`handle_response`)**: If the incoming message from Java is a response to a request *initiated by Python* (via `gaas_server_proxy.py`), this method is triggered. It uses a `threading.Condition` object (stored in a shared `monitors` dictionary, keyed by the original `epoc`) to wake up the Python thread that made the callback to Java and deliver the response.
     *   **Output Formatting (`send_output`)**: Packages Python results (or errors) into a JSON payload (again, mirroring `PayloadStruct`), prefixes it with size and the original `epoc`, and sends it back over the socket to the Java client.
-    *   **Shell Command Execution (`handle_shell`)**: Contains limited, experimental functionality to execute shell commands like `cd`, `ls`, `git` within a sandboxed environment related to the `insight_folder`. This is not the primary purpose of the server.
 
 ### 3.3. `gaas_server_proxy.py`
 

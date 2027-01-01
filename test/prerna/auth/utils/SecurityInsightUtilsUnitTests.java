@@ -32,54 +32,47 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
-import java.sql.SQLException;
-import java.util.ArrayList;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.ZonedDateTime;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.javatuples.Pair;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import prerna.algorithm.api.DataFrameTypeEnum;
+import prerna.algorithm.api.ITableDataFrame;
+import prerna.algorithm.api.SemossDataType;
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
-import prerna.engine.api.IRDBMSEngine;
+import prerna.ds.OwlTemporalEngineMeta;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.engine.impl.pipeline.PlatformOperation;
 import prerna.util.QueryExecutionUtility;
-import prerna.util.SystemEngineRegistry;
 
-public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
-
-	private IRDBMSEngine securityDb;
-
-	private List<String> tables = new ArrayList<>();
-
-	@BeforeEach
-	void setup() {
-		securityDb = SystemEngineRegistry.getSecurityDb();
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		assertNotNull(this.securityDb);
-	}
-
-	@AfterEach
-	void cleanup() throws SQLException {
-		assertTrue(securityDb.getOwlFilePath().contains("junit"));
-		// clear test database inside of temp directory
-		// quicker than deleting and recreating
-		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
-	}
+/**
+ * Insights in the security database: adding, changing and deleting them, who
+ * can see and change them, and access requests.
+ */
+class SecurityInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
 	///
 	/// getInsight
 	///
 
 	@Test
-	void testGetInsight_doesNotExist() {
+	void getInsight_refusesAnInsightThatDoesNotExist() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -92,7 +85,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetUserInsightIdList_noInsights() {
+	void getUserInsightIdList_isEmptyWhenTheProjectHasNoInsights() {
 		User user = UnitTestSecurityAuthUtils.createUser("user1", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -102,14 +95,14 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetUserInsightIdList_withInsights() throws IllegalAccessException {
+	void getUserInsightIdList_listsTheInsightsOfAProjectThePersonOwns() throws IllegalAccessException {
 		User user1 = UnitTestSecurityAuthUtils.createUser("user1", false);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user1);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "insight1", "Insight One", "grid");
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "insight2", "Insight Two", "grid");
 
-		// Give user2 access to insight1
+		// user2 owns the project too
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(user1, "testProjectId", "user2id", "OWNER");
 
 		List<String> insightIds = SecurityInsightUtils.getUserInsightIdList(user2, true, true);
@@ -119,14 +112,19 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetUserInsightIdList_excludeGlobal() {
+	void getUserInsightIdList_listsAPublicInsightOfAPublicProjectOnlyWhenAsked() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("user1", false);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "insight1", "Insight One", "grid");
+		UnitTestSecurityAuthUtils.createProject("project1", "Project One", user);
+		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createProject("project2", "Project Two", user2);
+		UnitTestSecurityAuthUtils.createInsight("project2", "insight2", "Insight Two", "grid");
+		SecurityProjectUtils.setProjectGlobal(user2, "project2", true);
+		SecurityInsightUtils.setInsightGlobalWithinProject(user2, "project2", "insight2", true);
 
-		List<String> insightIds = SecurityInsightUtils.getUserInsightIdList(user, false, true);
-		assertNotNull(insightIds);
-		assertEquals("insight1", insightIds.getFirst());
+		assertEquals(List.of("insight1"), SecurityInsightUtils.getUserInsightIdList(user, false, true));
+		assertEquals(Set.of("insight1", "insight2"),
+				Set.copyOf(SecurityInsightUtils.getUserInsightIdList(user, true, true)));
 	}
 
 	///
@@ -134,7 +132,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testInsightNameExists_doesNotExist() {
+	void insightNameExists_isNullForANameNoInsightHas() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -143,7 +141,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testInsightNameExists() {
+	void insightNameExists_returnsTheIdOfTheInsightWithTheName() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -153,7 +151,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testInsightNameExists_caseInsensitive() {
+	void insightNameExists_ignoresCase() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -167,7 +165,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testInsightNameExistsMinusId_doesNotExist() {
+	void insightNameExistsMinusId_isFalseForANameNoInsightHas() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -178,7 +176,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testInsightNameExistsMinusId() {
+	void insightNameExistsMinusId_isTrueWhenAnotherInsightHasTheName() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -190,7 +188,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testInsightNameExistsMinusId_sameInsightReturnsTrue() {
+	void insightNameExistsMinusId_isFalseForTheInsightsOwnName() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -205,7 +203,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetUserEditableInsights_noPermission() {
+	void getUserEditableInsights_isEmptyForSomeoneWithNoProjectAccess() {
 		User owner = UnitTestSecurityAuthUtils.createUser("owner", false);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", owner);
@@ -217,7 +215,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetUserEditableInsights_ownerPermission() {
+	void getUserEditableInsights_listsEveryInsightForAProjectOwner() {
 		User owner = UnitTestSecurityAuthUtils.createUser("owner", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", owner);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "insight1", "Insight One", "grid");
@@ -229,42 +227,23 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetUserEditableInsights_editorPermission() throws IllegalAccessException {
+	void getUserEditableInsights_listsOnlyTheInsightsAProjectEditorWasGiven() throws IllegalAccessException {
 		User owner = UnitTestSecurityAuthUtils.createUser("owner", false);
 		User editor = UnitTestSecurityAuthUtils.createUser("editor", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", owner);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "insight1", "Insight One", "grid");
-
-		// Give editor permission to the project
+		UnitTestSecurityAuthUtils.createInsight("testProjectId", "insight2", "Insight Two", "grid");
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(owner, "testProjectId", "editorid", "EDIT");
+		assertTrue(SecurityInsightUtils.getUserEditableInsights(editor, "testProjectId").isEmpty());
 
-		List<Map<String, Object>> insights = SecurityInsightUtils.getUserEditableInsights(editor, "testProjectId");
-		assertNotNull(insights);
+		SecurityInsightUtils.addInsightUser(owner, "editorid", "NATIVE", "testProjectId", "insight2", "EDIT", null);
+
+		assertEquals(List.of("insight2"),
+				insightIds(SecurityInsightUtils.getUserEditableInsights(editor, "testProjectId")));
 	}
 
-	///
-	/// getAllInsightIds
-	///
-
-	@Test
-	void testGetAllInsightIds_empty() {
-		List<String> insightIds = SecurityInsightUtils.getAllInsightIds();
-		assertEquals(0, insightIds.size());
-	}
-
-	@Test
-	void testGetAllInsightIds() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "insightId1", "Insight1", "grid");
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "insightId2", "Insight2", "grid");
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "insightId3", "Insight3", "grid");
-
-		List<String> insightIds = SecurityInsightUtils.getAllInsightIds();
-		assertEquals(3, insightIds.size());
-		assertTrue(insightIds.contains("insightId1"));
-		assertTrue(insightIds.contains("insightId2"));
-		assertTrue(insightIds.contains("insightId3"));
+	private static List<Object> insightIds(List<Map<String, Object>> rows) {
+		return rows.stream().map(row -> row.get("project_insight_id")).toList();
 	}
 
 	///
@@ -272,7 +251,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testInsightIsGlobal_notGlobal() {
+	void insightIsGlobal_isFalseForAPrivateInsight() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -282,15 +261,20 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testInsightIsGlobal() throws IllegalAccessException {
+	void setInsightGlobalWithinProject_aFailedSaveIsAnError() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
 
-		SecurityInsightUtils.setInsightGlobalWithinProject(user, "testProjectId", "testInsightId", true);
-
-		boolean isGlobal = SecurityInsightUtils.insightIsGlobal("testProjectId", "testInsightId");
-		assertTrue(isGlobal);
+		addCheck("TEST_REFUSE_GLOBAL", "INSIGHT", "GLOBAL = FALSE");
+		try {
+			IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> SecurityInsightUtils
+					.setInsightGlobalWithinProject(user, "testProjectId", "testInsightId", true));
+			assertEquals("An error occurred saving whether the insight is public", ex.getMessage());
+		} finally {
+			dropCheck("TEST_REFUSE_GLOBAL", "INSIGHT");
+		}
+		assertFalse(SecurityInsightUtils.insightIsGlobal("testProjectId", "testInsightId"));
 	}
 
 	///
@@ -298,7 +282,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUserCanViewInsight_owner() {
+	void userCanViewInsight_isTrueForAProjectOwner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -308,7 +292,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testUserCanViewInsight_noAccess() {
+	void userCanViewInsight_isFalseForSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -319,7 +303,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testUserCanViewInsight_globalInsight() throws IllegalAccessException {
+	void userCanViewInsight_letsSomeoneWithNoAccessViewAGlobalInsight() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -336,7 +320,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUserCanEditInsight_owner() {
+	void userCanEditInsight_isTrueForAProjectOwner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -346,7 +330,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testUserCanEditInsight_noAccess() {
+	void userCanEditInsight_isFalseForSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -361,7 +345,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUserIsInsightOwner_projectOwner() {
+	void userIsInsightOwner_isTrueForAProjectOwner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -371,7 +355,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testUserIsInsightOwner_notOwner() {
+	void userIsInsightOwner_isFalseForSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -386,7 +370,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testSetInsightGlobalWithinProject_notOwner() {
+	void setInsightGlobalWithinProject_refusesSomeoneWhoIsNotAnOwner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -400,7 +384,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testSetInsightGlobalWithinProject() throws IllegalAccessException {
+	void setInsightGlobalWithinProject_makesAPrivateInsightGlobal() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -417,7 +401,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testSetInsightFavorite_noAccess() {
+	void setInsightFavorite_refusesSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -429,22 +413,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testSetInsightFavorite() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
-
-		SecurityInsightUtils.addUserInsightCreator(user, "testProjectId", "testInsightId");
-
-		SecurityInsightUtils.setInsightFavorite(user, "testProjectId", "testInsightId", true);
-
-		// We can't easily verify the favorite status without querying the database
-		// but at least we verify no exception is thrown
-		assertTrue(SecurityInsightUtils.userIsInsightOwner(user, "testProjectId", "testInsightId"));
-	}
-
-	@Test
-	void testSetInsightFavorite_listsOnlyFavorites() throws Exception {
+	void setInsightFavorite_addsTheInsightToTheFavoritesAndTakesItOut() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "insight1", "Insight One", "grid");
@@ -463,7 +432,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testSetInsightFavorite_givesNoAccess() throws Exception {
+	void setInsightFavorite_givesNoAccess() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -475,10 +444,8 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		// the favorite is kept apart from the permissions, so the private insight
 		// stays private
 		assertFalse(SecurityInsightUtils.userCanViewInsight(user2, "testProjectId", "testInsightId"));
-		assertEquals(0L,
-				((Number) UnitTestGroupTables.queryValue(securityDb,
-						"SELECT COUNT(*) FROM USERINSIGHTPERMISSION WHERE USERID=? AND INSIGHTID=?",
-						user2.getPrimaryLoginToken().getId(), "testInsightId")).longValue());
+		assertEquals(0L, count("SELECT COUNT(*) FROM USERINSIGHTPERMISSION WHERE USERID=? AND INSIGHTID=?",
+				user2.getPrimaryLoginToken().getId(), "testInsightId"));
 	}
 
 	///
@@ -486,7 +453,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testSetInsightVisibility_noAccess() {
+	void setInsightVisibility_refusesSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -498,7 +465,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testSetInsightVisibility_onlyChangesThatInsight() throws Exception {
+	void setInsightVisibility_hidesAndShowsOnlyThatInsight() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "insight1", "Insight One", "grid");
@@ -521,7 +488,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testAddInsight() {
+	void addInsight_savesTheInsightUnderItsName() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -539,7 +506,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testAddUserInsightCreator() {
+	void addUserInsightCreator_makesTheCreatorAnOwner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -563,7 +530,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUpdateInsight() {
+	void updateInsight_changesTheNameAndMakesTheInsightGlobal() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "OriginalName", "grid");
@@ -585,7 +552,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUpdateInsightName() {
+	void updateInsightName_replacesTheOldName() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "OriginalName", "grid");
@@ -603,16 +570,21 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUpdateInsightCache() {
+	void updateInsightCache_savesTheCacheSettings() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
 
-		// Update cache settings
-		SecurityInsightUtils.updateInsightCache(user, "testProjectId", "testInsightId", true, 60, null, null, false);
+		SecurityInsightUtils.updateInsightCache(user, "testProjectId", "testInsightId", true, 60, "0 0 * * *", null,
+				true);
 
-		// Verify insight still exists
-		assertNotNull(SecurityInsightUtils.insightNameExists("testProjectId", "TestInsightName"));
+		Map<String, Object> details = SecurityInsightUtils.getSpecificInsightCacheDetails("testProjectId",
+				"testInsightId");
+		assertEquals(true, details.get("cacheable"));
+		assertEquals(60, ((Number) details.get("cacheMinutes")).intValue());
+		assertEquals("0 0 * * *", details.get("cacheCron"));
+		assertNull(details.get("cacheOn"));
+		assertEquals(true, details.get("cacheEncrypt"));
 	}
 
 	///
@@ -620,16 +592,18 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUpdateInsightCachedOn() {
+	void updateInsightCachedOn_savesTheTimeInUtcAndNoTimeRemovesIt() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		String cachedOn = "SELECT CACHEDON FROM INSIGHT WHERE INSIGHTID=?";
 
-		// Update cached on timestamp
+		SecurityInsightUtils.updateInsightCachedOn("testProjectId", "testInsightId",
+				ZonedDateTime.parse("2026-05-04T10:00:00-04:00"));
+		assertEquals(Timestamp.valueOf("2026-05-04 14:00:00"), queryValue(cachedOn, "testInsightId"));
+
 		SecurityInsightUtils.updateInsightCachedOn("testProjectId", "testInsightId", null);
-
-		// Verify insight still exists
-		assertNotNull(SecurityInsightUtils.insightNameExists("testProjectId", "TestInsightName"));
+		assertNull(queryValue(cachedOn, "testInsightId"));
 	}
 
 	///
@@ -637,18 +611,18 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUpdateInsightMetadata() {
+	void updateInsightMetadata_replacesOnlyTheKeysGiven() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		SecurityInsightUtils.updateInsightMetadata(user, "testProjectId", "testInsightId",
+				Map.of("description", "First description", "domain", "Sales"));
 
-		// Update metadata
-		Map<String, Object> metadata = new HashMap<>();
-		metadata.put("testKey", "testValue");
-		SecurityInsightUtils.updateInsightMetadata(user, "testProjectId", "testInsightId", metadata);
+		SecurityInsightUtils.updateInsightMetadata(user, "testProjectId", "testInsightId",
+				Map.of("description", "Second description"));
 
-		// Verify insight still exists
-		assertNotNull(SecurityInsightUtils.insightNameExists("testProjectId", "TestInsightName"));
+		assertEquals(Map.of("description", "Second description", "domain", "Sales"), SecurityInsightUtils
+				.getSpecificInsightMetadata("testProjectId", "testInsightId", List.of("description", "domain")));
 	}
 
 	///
@@ -656,7 +630,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testDeleteInsight() {
+	void deleteInsight_removesTheInsight() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -673,7 +647,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testAddInsightUser_notOwner() {
+	void addInsightUser_refusesSomeoneWithNoAccessToTheInsight() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createUser("user3", true);
@@ -686,7 +660,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAddInsightUser() throws IllegalAccessException {
+	void addInsightUser_readOnlyLetsThePersonViewTheInsight() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -701,7 +675,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAddInsightUserWithProjectAccess_givesTheInsightAndReadOnlyProjectAccess() throws IllegalAccessException {
+	void addInsightUserWithProjectAccess_givesTheInsightAndReadOnlyProjectAccess() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		createInsightOf(user);
@@ -715,7 +689,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAddInsightUserWithProjectAccess_keepsTheProjectAccessAPersonHas() throws IllegalAccessException {
+	void addInsightUserWithProjectAccess_keepsTheProjectAccessAPersonHas() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 		createInsightOf(user);
@@ -729,7 +703,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAddInsightUserWithProjectAccess_refusesWhenTheUserCannotGiveProjectAccess() throws IllegalAccessException {
+	void addInsightUserWithProjectAccess_refusesSomeoneWhoCannotGiveProjectAccess() throws IllegalAccessException {
 		User owner = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User insightOwner = UnitTestSecurityAuthUtils.createUser("reader", false);
 		UnitTestSecurityAuthUtils.createUser("user3", false);
@@ -748,7 +722,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAddInsightUserWithProjectAccess_givesNeitherWhenTheInsightAddIsRefused() {
+	void addInsightUserWithProjectAccess_givesNoProjectAccessWhenTheInsightAddIsRefused() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 		createInsightOf(user);
@@ -762,7 +736,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAddUserInsightCreator_refusesAnInsightThatAlreadyHasOwners() throws IllegalAccessException {
+	void addUserInsightCreator_refusesAnInsightThatAlreadyHasOwners() throws IllegalAccessException {
 		User owner = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User editor = UnitTestSecurityAuthUtils.createUser("editor", false);
 		createInsightOf(owner);
@@ -774,7 +748,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testUpdateInsightName_refusesAUserWhoCannotEditTheInsight() {
+	void updateInsightName_refusesAUserWhoCannotEditTheInsight() {
 		User owner = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User other = UnitTestSecurityAuthUtils.createUser("other", false);
 		createInsightOf(owner);
@@ -795,7 +769,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testEditInsightUserPermission_notOwner() {
+	void editInsightUserPermission_refusesSomeoneWithNoAccessToTheInsight() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createUser("user3", true);
@@ -808,7 +782,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testEditInsightUserPermission() throws IllegalAccessException {
+	void editInsightUserPermission_letsAReadOnlyPersonEditOnceTheyAreAnEditor() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -830,7 +804,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testRemoveInsightUser_notOwner() {
+	void removeInsightUser_refusesSomeoneWithNoAccessToTheInsight() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createUser("user3", true);
@@ -843,7 +817,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testRemoveInsightUser() throws IllegalAccessException {
+	void removeInsightUser_takesAwayThePersonsAccess() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -863,37 +837,34 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testSearchUserInsights_noInsights() {
-		User user = UnitTestSecurityAuthUtils.createUser("user1", false);
+	void searchUserInsights_isEmptyWhenThereAreNoInsights() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
-		List<Map<String, Object>> results = SecurityInsightUtils.searchUserInsights(user, null, null, false, null, null,
-				null, null);
-		assertNotNull(results);
+		assertTrue(SecurityInsightUtils.searchUserInsights(user, null, null, false, null, null, null, null).isEmpty());
 	}
 
 	@Test
-	void testSearchUserInsights_withSearchTerm() {
-		User user = UnitTestSecurityAuthUtils.createUser("user1", false);
+	void searchUserInsights_searchKeepsOnlyTheInsightsItMatches() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "insight1", "MyInsight", "grid");
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "insight2", "OtherInsight", "grid");
 
-		List<Map<String, Object>> results = SecurityInsightUtils.searchUserInsights(user, null, "MyInsight", false,
-				null, null, null, null);
-		assertNotNull(results);
+		assertEquals(List.of("insight1"), insightIds(
+				SecurityInsightUtils.searchUserInsights(user, null, "MyInsight", false, null, null, null, null)));
 	}
 
 	@Test
-	void testSearchUserInsights_withProjectFilter() {
-		User user = UnitTestSecurityAuthUtils.createUser("user1", false);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "insight1", "Insight One", "grid");
+	void searchUserInsights_projectFilterLeavesOutOtherProjects() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createProject("project1", "Project One", user);
+		UnitTestSecurityAuthUtils.createProject("project2", "Project Two", user);
+		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
+		UnitTestSecurityAuthUtils.createInsight("project2", "insight2", "Insight Two", "grid");
 
-		List<String> projectFilter = List.of("testProjectId");
-		List<Map<String, Object>> results = SecurityInsightUtils.searchUserInsights(user, projectFilter, null, false,
-				null, null, null, null);
-		assertNotNull(results);
+		assertEquals(List.of("insight1"), insightIds(SecurityInsightUtils.searchUserInsights(user, List.of("project1"),
+				null, false, null, null, null, null)));
 	}
 
 	///
@@ -901,12 +872,12 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetInsightAliasForId_doesNotExist() {
+	void getInsightAliasForId_isNullForAnInsightThatDoesNotExist() {
 		assertNull(SecurityInsightUtils.getInsightAliasForId("testProjectId", "nonExistentId"));
 	}
 
 	@Test
-	void testGetInsightAliasForId() {
+	void getInsightAliasForId_isTheNameOfTheInsight() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -919,23 +890,17 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	/// getAllMetakeys
 	///
 
-	@Test
-	void testGetAllMetakeys() {
-		List<String> metakeys = SecurityInsightUtils.getAllMetakeys();
-		assertNotNull(metakeys);
-	}
-
 	///
 	/// getInsightSchemaName
 	///
 
 	@Test
-	void testGetInsightSchemaName_doesNotExist() {
+	void getInsightSchemaName_isNullForAnInsightThatDoesNotExist() {
 		assertNull(SecurityInsightUtils.getInsightSchemaName("nonExistentProject", "nonExistentInsight"));
 	}
 
 	@Test
-	void testGetInsightSchemaName_noSchemaName() {
+	void getInsightSchemaName_isNullForAnInsightWithNoSchemaName() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -949,12 +914,12 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testMakeInsightSchemaNameUnique_nullSchemaName() {
+	void makeInsightSchemaNameUnique_isNullWhenNoNameIsGiven() {
 		assertNull(SecurityInsightUtils.makeInsightSchemaNameUnique("testProjectId", null));
 	}
 
 	@Test
-	void testMakeInsightSchemaNameUnique_uniqueName() {
+	void makeInsightSchemaNameUnique_keepsANameNoInsightHas() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -963,7 +928,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testMakeInsightSchemaNameUnique_cleansSpaces() {
+	void makeInsightSchemaNameUnique_turnsSpacesIntoUnderscores() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -972,7 +937,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testMakeInsightSchemaNameUnique_cleansNonAlphanumeric() {
+	void makeInsightSchemaNameUnique_removesSpecialCharacters() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
@@ -980,12 +945,27 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		assertEquals("MySchemaName", schemaName);
 	}
 
+	/**
+	 * The names in use cannot be read while the INSIGHT table is away, which ends
+	 * the search for a free name with an error.
+	 */
+	@Test
+	void makeInsightSchemaNameUnique_aQueryThatFailsIsAnError() throws Exception {
+		securityDb.insertData("ALTER TABLE INSIGHT RENAME TO INSIGHT_AWAY");
+		try {
+			assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertThrows(IllegalArgumentException.class,
+					() -> SecurityInsightUtils.makeInsightSchemaNameUnique("testProjectId", "MySchema")));
+		} finally {
+			securityDb.insertData("ALTER TABLE INSIGHT_AWAY RENAME TO INSIGHT");
+		}
+	}
+
 	///
 	/// getUserInsightPermission
 	///
 
 	@Test
-	void testGetUserInsightPermission_noPermission() {
+	void getUserInsightPermission_isNullForSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -998,7 +978,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetUserInsightPermission() throws IllegalAccessException {
+	void getUserInsightPermission_isEditForAnEditor() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1017,7 +997,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetUserInsightPermissions_noPermissions() {
+	void getUserInsightPermissions_isEmptyWhenNoneOfThePeopleHaveAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1032,7 +1012,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetUserInsightPermissions_multipleUsers() throws IllegalAccessException {
+	void getUserInsightPermissions_givesTheLevelOfEachPerson() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createUser("user3", true);
@@ -1056,7 +1036,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetUserInsightPermissionsWrapper_noPermissions() throws Exception {
+	void getUserInsightPermissionsWrapper_hasNoRowForSomeoneWithNoAccess() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1072,7 +1052,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetUserInsightPermissionsWrapper_withPermissions() throws Exception {
+	void getUserInsightPermissionsWrapper_hasARowForSomeoneWithAccess() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1093,7 +1073,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetInsightUsers_noAccess() {
+	void getInsightUsers_refusesSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1105,7 +1085,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetInsightUsers() throws IllegalAccessException {
+	void getInsightUsers_listsTheOwnerOfTheInsight() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -1122,7 +1102,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetInsightUsersCount_noAccess() {
+	void getInsightUsersCount_refusesSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1134,7 +1114,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetInsightUsersCount() throws IllegalAccessException {
+	void getInsightUsersCount_isOneWhenOnlyTheOwnerHasAccess() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -1149,7 +1129,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUpdateInsightDescription() {
+	void updateInsightDescription_savesTheDescription() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -1157,8 +1137,8 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		SecurityInsightUtils.updateInsightDescription(user, "testProjectId", "testInsightId",
 				"This is a test description");
 
-		// Verify no exception was thrown
-		assertTrue(SecurityInsightUtils.userIsInsightOwner(user, "testProjectId", "testInsightId"));
+		assertEquals(Map.of("description", "This is a test description"), SecurityInsightUtils
+				.getSpecificInsightMetadata("testProjectId", "testInsightId", List.of("description")));
 	}
 
 	///
@@ -1166,16 +1146,16 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUpdateInsightTags_list() {
+	void updateInsightTags_replacesTheTagsSavedBefore() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		SecurityInsightUtils.updateInsightTags(user, "testProjectId", "testInsightId", List.of("old"));
 
-		List<String> tags = List.of("tag1", "tag2", "tag3");
-		SecurityInsightUtils.updateInsightTags(user, "testProjectId", "testInsightId", tags);
+		SecurityInsightUtils.updateInsightTags(user, "testProjectId", "testInsightId", List.of("tag1", "tag2", "tag3"));
 
-		// Verify no exception was thrown
-		assertTrue(SecurityInsightUtils.userIsInsightOwner(user, "testProjectId", "testInsightId"));
+		assertEquals(Map.of("tags", List.of("tag1", "tag2", "tag3")),
+				SecurityInsightUtils.getSpecificInsightMetadata("testProjectId", "testInsightId", List.of("tag")));
 	}
 
 	///
@@ -1183,16 +1163,19 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUpdateInsightFrames() {
+	void updateInsightFrames_replacesTheFramesSavedBefore() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
 
-		// Update with empty set of frames
-		SecurityInsightUtils.updateInsightFrames(user, "testProjectId", "testInsightId", new java.util.HashSet<>());
+		SecurityInsightUtils.updateInsightFrames(user, "testProjectId", "testInsightId",
+				Set.of(frame("sales", "amount")));
+		SecurityInsightUtils.updateInsightFrames(user, "testProjectId", "testInsightId",
+				Set.of(frame("people", "name")));
+		assertEquals(List.of("people"), frameNames(null));
 
-		// Verify insight still exists
-		assertNotNull(SecurityInsightUtils.insightNameExists("testProjectId", "TestInsightName"));
+		SecurityInsightUtils.updateInsightFrames(user, "testProjectId", "testInsightId", Set.of());
+		assertTrue(frameNames(null).isEmpty());
 	}
 
 	///
@@ -1200,15 +1183,21 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUpdateExecutionCount() {
+	void updateExecutionCountAsync_addsOneToTheCount() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		String executions = "SELECT EXECUTIONCOUNT FROM INSIGHT WHERE INSIGHTID=?";
+		assertEquals(0L, queryValue(executions, "testInsightId"));
 
 		SecurityInsightUtils.updateExecutionCountAsync("testProjectId", "testInsightId");
 
-		// Verify no exception was thrown
-		assertTrue(SecurityInsightUtils.userIsInsightOwner(user, "testProjectId", "testInsightId"));
+		// the count is saved on another thread
+		long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+		while (queryValue(executions, "testInsightId").equals(0L) && System.nanoTime() < deadline) {
+			Thread.sleep(10);
+		}
+		assertEquals(1L, queryValue(executions, "testInsightId"));
 	}
 
 	///
@@ -1216,7 +1205,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testAddInsightUserPermissions_notOwner() {
+	void addInsightUserPermissions_refusesSomeoneWithNoAccessToTheInsight() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createUser("user3", true);
@@ -1231,7 +1220,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testAddInsightUserPermissions() throws IllegalAccessException {
+	void addInsightUserPermissions_letsAReadOnlyPersonViewAndAnEditorEdit() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		User user3 = UnitTestSecurityAuthUtils.createUser("user3", true);
@@ -1262,7 +1251,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testEditInsightUserPermissions_notOwner() {
+	void editInsightUserPermissions_refusesSomeoneWithNoAccessToTheInsight() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createUser("user3", true);
@@ -1277,7 +1266,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testEditInsightUserPermissions() throws IllegalAccessException {
+	void editInsightUserPermissions_letsAReadOnlyPersonEditOnceTheyAreAnEditor() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1302,7 +1291,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testRemoveInsightUsers_notOwner() {
+	void removeInsightUsers_refusesSomeoneWithNoAccessToTheInsight() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createUser("user3", true);
@@ -1316,7 +1305,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testRemoveInsightUsers() throws IllegalAccessException {
+	void removeInsightUsers_takesAwayTheAccessOfEveryPersonGiven() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		User user3 = UnitTestSecurityAuthUtils.createUser("user3", true);
@@ -1342,7 +1331,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetInsightOwners_empty() throws Exception {
+	void getInsightOwners_isEmptyWhenOnlyTheProjectHasAnOwner() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -1352,7 +1341,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetInsightOwners() {
+	void getInsightOwners_listsTheEmailOfTheOwner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -1363,12 +1352,29 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		assertEquals("admin@test.com", owners.get(0));
 	}
 
+	@Test
+	void getInsightOwners_leavesOutAnOwnerWithNoEmail() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createUser("user3", false);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		SecurityInsightUtils.addUserInsightCreator(user, "testProjectId", "testInsightId");
+		SecurityInsightUtils.addInsightUser(user, "user2id", null, "testProjectId", "testInsightId", "OWNER", null);
+		SecurityInsightUtils.addInsightUser(user, "user3id", null, "testProjectId", "testInsightId", "OWNER", null);
+		securityDb.insertData("UPDATE SMSS_USER SET EMAIL=NULL WHERE ID='adminid'");
+		securityDb.insertData("UPDATE SMSS_USER SET EMAIL=' ' WHERE ID='user2id'");
+
+		assertEquals(List.of("user3@test.com"),
+				SecurityInsightUtils.getInsightOwners("testProjectId", "testInsightId"));
+	}
+
 	///
 	/// getActualUserInsightPermission
 	///
 
 	@Test
-	void testGetActualUserInsightPermission_owner() {
+	void getActualUserInsightPermission_isOwnerForAnOwner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -1379,7 +1385,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetActualUserInsightPermission_noAccess() {
+	void getActualUserInsightPermission_isNullForSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1392,7 +1398,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetActualUserInsightPermission_editor() throws IllegalAccessException {
+	void getActualUserInsightPermission_isEditForAnEditor() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1406,7 +1412,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testGetActualUserInsightPermission_readOnly() throws IllegalAccessException {
+	void getActualUserInsightPermission_isReadOnlyForAReadOnlyPerson() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1424,15 +1430,34 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetMetakeyOptions_noMetakey() {
-		List<Map<String, Object>> options = SecurityInsightUtils.getMetakeyOptions(null);
-		assertNotNull(options);
+	void getMetakeyOptions_returnsEveryKeyWhenNoneIsGiven() {
+		SecurityInsightUtils.updateMetakeyOptions(List.of(metakey("description", 1), metakey("domain", 2)));
+
+		assertEquals(Set.of("description", "domain"), SecurityInsightUtils.getMetakeyOptions(null).stream()
+				.map(row -> row.get("metakey")).collect(Collectors.toSet()));
+	}
+
+	/** A metadata key as the front end sends it. */
+	private static Map<String, Object> metakey(String name, int order) {
+		return Map.of("metakey", name, "singlemulti", "single", "order", order, "displayoptions", "input");
+	}
+
+	/** Reads a list of values and how often each is used into one map. */
+	private static Map<Object, Long> counts(List<Map<String, Object>> rows, String column) {
+		return rows.stream()
+				.collect(Collectors.toMap(row -> row.get(column), row -> ((Number) row.get("count")).longValue()));
 	}
 
 	@Test
-	void testGetMetakeyOptions_withMetakey() {
+	void getMetakeyOptions_returnsOnlyTheKeyAskedFor() {
+		SecurityInsightUtils.updateMetakeyOptions(List.of(metakey("description", 1), metakey("domain", 2)));
+
 		List<Map<String, Object>> options = SecurityInsightUtils.getMetakeyOptions("description");
-		assertNotNull(options);
+
+		assertEquals(1, options.size());
+		assertEquals("description", options.getFirst().get("metakey"));
+		assertEquals("single", options.getFirst().get("single_multi"));
+		assertEquals("input", options.getFirst().get("display_options"));
 	}
 
 	///
@@ -1440,15 +1465,33 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetSpecificInsightMetadata() {
+	void getSpecificInsightMetadata_returnsOnlyTheKeysAskedFor() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		SecurityInsightUtils.updateInsightMetadata(user, "testProjectId", "testInsightId",
+				Map.of("description", "About the insight", "domain", "Sales"));
 
-		List<String> metakeys = List.of("description", "tag");
-		Map<String, Object> metadata = SecurityInsightUtils.getSpecificInsightMetadata("testProjectId", "testInsightId",
-				metakeys);
-		assertNotNull(metadata);
+		assertEquals(Map.of("description", "About the insight"), SecurityInsightUtils
+				.getSpecificInsightMetadata("testProjectId", "testInsightId", List.of("description", "tag")));
+	}
+
+	/**
+	 * Tags come back by their saved order, not by the order of the rows.
+	 */
+	@Test
+	void getSpecificInsightMetadata_listsTagsInTheirSavedOrder() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		SecurityInsightUtils.updateInsightTags(user, "testProjectId", "testInsightId", List.of("a", "b", "c"));
+		// the rows stay where they are and their order is turned around
+		QueryExecutionUtility.executeUpdate(securityDb,
+				"UPDATE INSIGHTMETA SET METAORDER = 10 - METAORDER WHERE INSIGHTID=?",
+				ps -> ps.setString(1, "testInsightId"));
+
+		assertEquals(List.of("c", "b", "a"), SecurityInsightUtils
+				.getSpecificInsightMetadata("testProjectId", "testInsightId", List.of("tag")).get("tags"));
 	}
 
 	///
@@ -1456,18 +1499,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetSpecificInsightCacheDetails() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
-
-		Map<String, Object> cacheDetails = SecurityInsightUtils.getSpecificInsightCacheDetails("testProjectId",
-				"testInsightId");
-		assertNotNull(cacheDetails);
-	}
-
-	@Test
-	void testGetSpecificInsightCacheDetails_doesNotExist() {
+	void getSpecificInsightCacheDetails_isEmptyForAnInsightThatDoesNotExist() {
 		Map<String, Object> cacheDetails = SecurityInsightUtils.getSpecificInsightCacheDetails("nonExistentProject",
 				"nonExistentInsight");
 		assertNotNull(cacheDetails);
@@ -1479,24 +1511,31 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetAvailableInsightTagsAndCounts_noFilter() {
+	void getAvailableInsightTagsAndCounts_countsTheInsightsWithEachTag() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		UnitTestSecurityAuthUtils.createProject("project1", "Project One", user);
+		UnitTestSecurityAuthUtils.createProject("project2", "Project Two", user);
+		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
+		UnitTestSecurityAuthUtils.createInsight("project2", "insight2", "Insight Two", "grid");
+		SecurityInsightUtils.updateInsightTags(user, "project1", "insight1", List.of("sales", "finance"));
+		SecurityInsightUtils.updateInsightTags(user, "project2", "insight2", List.of("sales"));
 
-		List<Map<String, Object>> tags = SecurityInsightUtils.getAvailableInsightTagsAndCounts(null);
-		assertNotNull(tags);
+		assertEquals(Map.of("sales", 2L, "finance", 1L),
+				counts(SecurityInsightUtils.getAvailableInsightTagsAndCounts(null), "tag"));
 	}
 
 	@Test
-	void testGetAvailableInsightTagsAndCounts_withFilter() {
+	void getAvailableInsightTagsAndCounts_countsOnlyTheProjectsGiven() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		UnitTestSecurityAuthUtils.createProject("project1", "Project One", user);
+		UnitTestSecurityAuthUtils.createProject("project2", "Project Two", user);
+		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
+		UnitTestSecurityAuthUtils.createInsight("project2", "insight2", "Insight Two", "grid");
+		SecurityInsightUtils.updateInsightTags(user, "project1", "insight1", List.of("sales", "finance"));
+		SecurityInsightUtils.updateInsightTags(user, "project2", "insight2", List.of("sales"));
 
-		List<String> projectFilter = List.of("testProjectId");
-		List<Map<String, Object>> tags = SecurityInsightUtils.getAvailableInsightTagsAndCounts(projectFilter);
-		assertNotNull(tags);
+		assertEquals(Map.of("sales", 1L),
+				counts(SecurityInsightUtils.getAvailableInsightTagsAndCounts(List.of("project2")), "tag"));
 	}
 
 	///
@@ -1504,23 +1543,46 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetInsightFrames() {
+	void getInsightFrames_returnsTheColumnsOfEachFrame() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		SecurityInsightUtils.updateInsightFrames(user, "testProjectId", "testInsightId",
+				Set.of(frame("sales", "amount")));
 
 		List<Object[]> frames = SecurityInsightUtils.getInsightFrames("testProjectId", "testInsightId");
-		assertNotNull(frames);
+
+		assertEquals(1, frames.size());
+		assertEquals(List.of("testInsightId", "testProjectId", "sales", "GRID", "amount", "STRING"),
+				Arrays.asList(frames.getFirst()).subList(0, 6));
 	}
 
 	@Test
-	void testGetInsightFrames_withPattern() {
+	void getInsightFrames_aPatternKeepsOnlyTheFramesItMatches() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		SecurityInsightUtils.updateInsightFrames(user, "testProjectId", "testInsightId",
+				Set.of(frame("sales", "amount"), frame("people", "name")));
 
-		List<Object[]> frames = SecurityInsightUtils.getInsightFrames("testProjectId", "testInsightId", "Frame%");
-		assertNotNull(frames);
+		assertEquals(List.of("sales"), frameNames("sal"));
+	}
+
+	/** A frame with one text column. */
+	private static ITableDataFrame frame(String name, String column) {
+		OwlTemporalEngineMeta columns = mock(OwlTemporalEngineMeta.class);
+		when(columns.getHeaderToTypeMap()).thenReturn(Map.of(name + "__" + column, SemossDataType.STRING));
+		when(columns.getHeaderToAdtlTypeMap()).thenReturn(Map.of());
+		ITableDataFrame frame = mock(ITableDataFrame.class);
+		when(frame.getOriginalName()).thenReturn(name);
+		when(frame.getFrameType()).thenReturn(DataFrameTypeEnum.GRID);
+		when(frame.getMetaData()).thenReturn(columns);
+		return frame;
+	}
+
+	private static List<Object> frameNames(String pattern) {
+		return SecurityInsightUtils.getInsightFrames("testProjectId", "testInsightId", pattern).stream()
+				.map(row -> row[2]).toList();
 	}
 
 	///
@@ -1528,20 +1590,21 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetInsightUsersNoCredentials() throws IllegalAccessException {
+	void getInsightUsersNoCredentials_listsOnlyThePeopleWithNoAccess() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		UnitTestSecurityAuthUtils.createUser("user2", true);
 		SecurityInsightUtils.addUserInsightCreator(user, "testProjectId", "testInsightId");
 
 		List<Map<String, Object>> users = SecurityInsightUtils.getInsightUsersNoCredentials(user, "testProjectId",
 				"testInsightId", null, 10, 0);
-		assertNotNull(users);
+
+		assertEquals(List.of("user2id"), users.stream().map(row -> row.get("id")).toList());
 	}
 
 	@Test
-	void testGetInsightUsersNoCredentials_noAccess() {
+	void getInsightUsersNoCredentials_refusesSomeoneWithNoAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1557,7 +1620,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetUserAccessRequestInsightPermission_noRequest() {
+	void getUserAccessRequestInsightPermission_isNullForSomeoneWithNoRequest() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -1572,7 +1635,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	 * no longer waits.
 	 */
 	@Test
-	void testGetUserAccessRequestInsightPermission_readsTheRequestThatWaits() throws Exception {
+	void getUserAccessRequestInsightPermission_readsTheRequestThatWaits() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1599,7 +1662,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	 * no login type matches the id alone.
 	 */
 	@Test
-	void testGetUserAccessRequestInsightPermission_isOfTheLoginTypeAsked() {
+	void getUserAccessRequestInsightPermission_isOfTheLoginTypeAsked() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1620,7 +1683,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	 * A request for another insight of the project is not this insight's.
 	 */
 	@Test
-	void testGetUserAccessRequestInsightPermission_isForTheInsightAsked() {
+	void getUserAccessRequestInsightPermission_isForTheInsightAsked() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1639,7 +1702,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetUserAccessRequestsByInsight_noRequests() {
+	void getUserAccessRequestsByInsight_isEmptyWhenNobodyAskedForAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
@@ -1655,26 +1718,33 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetAvailableMetaValues() {
+	void getAvailableMetaValues_countsTheInsightsWithEachValue() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		UnitTestSecurityAuthUtils.createProject("project1", "Project One", user);
+		UnitTestSecurityAuthUtils.createProject("project2", "Project Two", user);
+		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
+		UnitTestSecurityAuthUtils.createInsight("project2", "insight2", "Insight Two", "grid");
+		SecurityInsightUtils.updateInsightMetadata(user, "project1", "insight1", Map.of("domain", "Sales"));
+		SecurityInsightUtils.updateInsightMetadata(user, "project2", "insight2",
+				Map.of("domain", List.of("Sales", "Finance"), "description", "About the insight"));
 
-		List<String> metaKeys = List.of("description", "tag");
-		List<Map<String, Object>> values = SecurityInsightUtils.getAvailableMetaValues(null, metaKeys);
-		assertNotNull(values);
+		assertEquals(Map.of("Sales", 2L, "Finance", 1L),
+				counts(SecurityInsightUtils.getAvailableMetaValues(null, List.of("domain")), "METAVALUE"));
 	}
 
 	@Test
-	void testGetAvailableMetaValues_withInsightFilter() {
+	void getAvailableMetaValues_countsOnlyTheInsightsGiven() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		UnitTestSecurityAuthUtils.createProject("project1", "Project One", user);
+		UnitTestSecurityAuthUtils.createProject("project2", "Project Two", user);
+		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
+		UnitTestSecurityAuthUtils.createInsight("project2", "insight2", "Insight Two", "grid");
+		SecurityInsightUtils.updateInsightMetadata(user, "project1", "insight1", Map.of("domain", "Sales"));
+		SecurityInsightUtils.updateInsightMetadata(user, "project2", "insight2",
+				Map.of("domain", List.of("Sales", "Finance"), "description", "About the insight"));
 
-		List<String> insightFilter = List.of("testInsightId");
-		List<String> metaKeys = List.of("description");
-		List<Map<String, Object>> values = SecurityInsightUtils.getAvailableMetaValues(insightFilter, metaKeys);
-		assertNotNull(values);
+		assertEquals(Map.of("Sales", 1L), counts(
+				SecurityInsightUtils.getAvailableMetaValues(List.of("insight1"), List.of("domain")), "METAVALUE"));
 	}
 
 	///
@@ -1682,46 +1752,49 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testGetInsightMetadataWrapper() throws Exception {
+	void getInsightMetadataWrapper_readsOnlyTheInsightsAndKeysAskedFor() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		UnitTestSecurityAuthUtils.createProject("project1", "Project One", user);
+		UnitTestSecurityAuthUtils.createProject("project2", "Project Two", user);
+		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
+		UnitTestSecurityAuthUtils.createInsight("project2", "insight2", "Insight Two", "grid");
+		SecurityInsightUtils.updateInsightMetadata(user, "project1", "insight1", Map.of("domain", "Sales"));
+		SecurityInsightUtils.updateInsightMetadata(user, "project2", "insight2",
+				Map.of("domain", List.of("Sales", "Finance"), "description", "About the insight"));
 
-		List<String> insightIds = List.of("testInsightId");
-		List<String> metaKeys = List.of("description", "tag");
-		try (IRawSelectWrapper wrapper = SecurityInsightUtils.getInsightMetadataWrapper("testProjectId", insightIds,
-				metaKeys)) {
-			assertNotNull(wrapper);
+		try (IRawSelectWrapper wrapper = SecurityInsightUtils.getInsightMetadataWrapper("project2", List.of("insight2"),
+				List.of("description"))) {
+			assertEquals(Set.of(List.of("project2", "insight2", "description", "About the insight")),
+					metadataRows(wrapper));
 		}
 	}
 
-	@Test
-	void testGetInsightMetadataWrapper_multipleProjects() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
-
-		Map<String, List<String>> projectToInsightMap = new HashMap<>();
-		projectToInsightMap.put("testProjectId", List.of("testInsightId"));
-		List<String> metaKeys = List.of("description");
-		try (IRawSelectWrapper wrapper = SecurityInsightUtils.getInsightMetadataWrapper(projectToInsightMap,
-				metaKeys)) {
-			assertNotNull(wrapper);
+	/** Reads the project, insight, key and value of each row. */
+	private static Set<List<Object>> metadataRows(IRawSelectWrapper wrapper) throws Exception {
+		Set<List<Object>> rows = new HashSet<>();
+		while (wrapper.hasNext()) {
+			rows.add(Arrays.asList(wrapper.next().getValues()).subList(0, 4));
 		}
+		return rows;
 	}
 
-	///
-	/// predictInsightSearch
-	///
-
 	@Test
-	void testPredictInsightSearch() {
+	void getInsightMetadataWrapper_readsTheInsightsOfEveryProjectGiven() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		UnitTestSecurityAuthUtils.createProject("project1", "Project One", user);
+		UnitTestSecurityAuthUtils.createProject("project2", "Project Two", user);
+		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
+		UnitTestSecurityAuthUtils.createInsight("project2", "insight2", "Insight Two", "grid");
+		SecurityInsightUtils.updateInsightMetadata(user, "project1", "insight1", Map.of("domain", "Sales"));
+		SecurityInsightUtils.updateInsightMetadata(user, "project2", "insight2",
+				Map.of("domain", List.of("Sales", "Finance"), "description", "About the insight"));
 
-		List<String> predictions = SecurityInsightUtils.predictInsightSearch("Test", "10", "0");
-		assertNotNull(predictions);
+		try (IRawSelectWrapper wrapper = SecurityInsightUtils.getInsightMetadataWrapper(
+				Map.of("project1", List.of("insight1"), "project2", List.of("insight2")), List.of("domain"))) {
+			assertEquals(Set.of(List.of("project1", "insight1", "domain", "Sales"),
+					List.of("project2", "insight2", "domain", "Sales"),
+					List.of("project2", "insight2", "domain", "Finance")), metadataRows(wrapper));
+		}
 	}
 
 	///
@@ -1729,7 +1802,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testUpdateMetakeyOptions() {
+	void updateMetakeyOptions_savesTheMetakeysGiven() {
 		Map<String, Object> option1 = new HashMap<>();
 		option1.put("metakey", "description");
 		option1.put("singlemulti", "single");
@@ -1755,8 +1828,40 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		assertTrue(metakeys.contains("tag"));
 	}
 
+	/**
+	 * The default values are the choices a key offers. Saving the definitions keeps
+	 * them for a key given without them, and replaces them for one given with them.
+	 */
 	@Test
-	void testUpdateMetakeyOptions_emptyList() {
+	void updateMetakeyOptions_keepsTheDisplayValuesNotGiven() {
+		Map<String, Object> classification = new HashMap<>();
+		classification.put("metakey", "data classification");
+		classification.put("singlemulti", "multi");
+		classification.put("order", 1);
+		classification.put("displayoptions", "select-box");
+		classification.put("displayvalues", "Public,Restricted");
+		assertTrue(SecurityInsightUtils.updateMetakeyOptions(List.of(classification)));
+
+		classification.remove("displayvalues");
+		classification.put("order", 2);
+		assertTrue(SecurityInsightUtils.updateMetakeyOptions(List.of(classification)));
+		Map<String, Object> saved = SecurityInsightUtils.getMetakeyOptions("data classification").getFirst();
+		assertEquals("Public,Restricted", saved.get("display_values"));
+		assertEquals(2, ((Number) saved.get("display_order")).intValue());
+
+		classification.put("displayvalues", "Internal Only");
+		assertTrue(SecurityInsightUtils.updateMetakeyOptions(List.of(classification)));
+		saved = SecurityInsightUtils.getMetakeyOptions("data classification").getFirst();
+		assertEquals("Internal Only", saved.get("display_values"));
+
+		classification.put("displayvalues", null);
+		assertTrue(SecurityInsightUtils.updateMetakeyOptions(List.of(classification)));
+		saved = SecurityInsightUtils.getMetakeyOptions("data classification").getFirst();
+		assertNull(saved.get("display_values"));
+	}
+
+	@Test
+	void updateMetakeyOptions_anEmptyListRemovesEveryMetakey() {
 		List<Map<String, Object>> metaoptions = List.of();
 
 		boolean result = SecurityInsightUtils.updateMetakeyOptions(metaoptions);
@@ -1769,7 +1874,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testUpdateMetakeyOptions_replacesExisting() {
+	void updateMetakeyOptions_replacesTheMetakeysSavedBefore() {
 		// First insert some options
 		Map<String, Object> option1 = new HashMap<>();
 		option1.put("metakey", "oldkey");
@@ -1800,7 +1905,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testSetUserAccessRequest() {
+	void setUserAccessRequest_savesOneRequestForTheInsight() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1813,12 +1918,13 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		// Verify the request was created by checking getUserAccessRequestsByInsight
 		List<Map<String, Object>> requests = SecurityInsightUtils.getUserAccessRequestsByInsight("testProjectId",
 				"testInsightId");
-		assertNotNull(requests);
 		assertEquals(1, requests.size());
+		assertEquals("user2id", requests.getFirst().get("REQUEST_USERID"));
+		assertEquals(3, ((Number) requests.getFirst().get("PERMISSION")).intValue());
 	}
 
 	@Test
-	void testSetUserAccessRequest_multipleRequests() {
+	void setUserAccessRequest_aSecondRequestTakesThePlaceOfTheFirst() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1835,26 +1941,8 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		// Verify only the latest request appears (old one is marked as 'OLD')
 		List<Map<String, Object>> requests = SecurityInsightUtils.getUserAccessRequestsByInsight("testProjectId",
 				"testInsightId");
-		assertNotNull(requests);
 		assertEquals(1, requests.size());
-	}
-
-	@Test
-	void testSetUserAccessRequest_verifyInRequestsList() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		User user2 = UnitTestSecurityAuthUtils.createUser("user2", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
-
-		// User2 requests access
-		SecurityInsightUtils.setUserAccessRequest("user2id", "NATIVE", "testProjectId", "Please give me access",
-				"testInsightId", 3, user2);
-
-		// Verify request appears in the requests list
-		List<Map<String, Object>> requests = SecurityInsightUtils.getUserAccessRequestsByInsight("testProjectId",
-				"testInsightId");
-		assertNotNull(requests);
-		assertEquals(1, requests.size());
+		assertEquals(2, ((Number) requests.getFirst().get("PERMISSION")).intValue());
 	}
 
 	///
@@ -1863,7 +1951,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	///
 
 	@Test
-	void testApproveInsightUserAccessRequests_aFailedApprovalSavesNothing() throws Exception {
+	void approveInsightUserAccessRequests_aFailedApprovalSavesNothing() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User secondUser = UnitTestSecurityAuthUtils.createUser("second", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1890,7 +1978,7 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testApproveAndDenyInsightUserAccessRequests_leaveAnotherInsightsRequestsAsTheyAre() throws Exception {
+	void approvingAndDenyingLeaveAnotherInsightsRequestsAsTheyAre() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User secondUser = UnitTestSecurityAuthUtils.createUser("second", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
@@ -1913,30 +2001,14 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		assertEquals("NEW_REQUEST", requestDecision(otherRequestId));
 	}
 
-	private String pendingRequestId(String insightId) throws SQLException {
-		return String.valueOf(UnitTestGroupTables.queryValue(securityDb,
+	private String pendingRequestId(String insightId) throws Exception {
+		return String.valueOf(queryValue(
 				"SELECT ID FROM INSIGHTACCESSREQUEST WHERE INSIGHTID = ? AND APPROVER_DECISION = 'NEW_REQUEST'",
 				insightId));
 	}
 
-	private Object requestDecision(String requestId) throws SQLException {
-		return UnitTestGroupTables.queryValue(securityDb,
-				"SELECT APPROVER_DECISION FROM INSIGHTACCESSREQUEST WHERE ID = ?", requestId);
-	}
-
-	/**
-	 * Adds a check to a security table, so a test can fail a later statement of a
-	 * save on purpose; {@link #dropCheck} takes it off again.
-	 */
-	private void addCheck(String name, String table, String condition) throws Exception {
-		QueryExecutionUtility.executeUpdate(securityDb,
-				"ALTER TABLE " + table + " ADD CONSTRAINT " + name + " CHECK (" + condition + ")",
-				QueryExecutionUtility.NO_PARAMETERS);
-	}
-
-	private void dropCheck(String name, String table) throws Exception {
-		QueryExecutionUtility.executeUpdate(securityDb, "ALTER TABLE " + table + " DROP CONSTRAINT " + name,
-				QueryExecutionUtility.NO_PARAMETERS);
+	private Object requestDecision(String requestId) throws Exception {
+		return queryValue("SELECT APPROVER_DECISION FROM INSIGHTACCESSREQUEST WHERE ID = ?", requestId);
 	}
 
 }

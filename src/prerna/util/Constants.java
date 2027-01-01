@@ -32,7 +32,13 @@ package prerna.util;
  */
 public class Constants {
 
-	// error messages
+	/**
+	 * A log message that only says a stack trace follows.
+	 *
+	 * @deprecated do not use this anymore. Write a message that says what failed,
+	 *             and pass the exception last, such as
+	 *             {@code classLogger.error("Failed to open {}", fileName, e)}
+	 */
 	@Deprecated
 	public static final String STACKTRACE = "StackTrace: ";
 	public static final String ERROR_MESSAGE = "errorMessage";
@@ -92,7 +98,6 @@ public class Constants {
 	public static final String PROCESS_CURRENT_USER = "PROCESS_CURRENT_USER";
 	public static final String CURRENT_PLAYSHEET = "layoutValue";
 	public static final String BASE_FOLDER = "BaseFolder";
-	public static final String SHARED_FILE_PATH = "SHARED_FILE_PATH";
 
 	public static final String LOCAL_MASTER_DB = "LocalMasterDatabase";
 
@@ -116,12 +121,6 @@ public class Constants {
 	public static final String CLASS = "_CLASS";
 	public static final String TYPE_URI = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 	public static final String DEFAULT_PROPERTY_CLASS = "Relation/Contains";
-
-	// public static final String DISPLAY_NAME = "DISPLAY_NAME";
-	// public static final String DEFAULT_DISPLAY_CLASS = "DisplayName";
-	// public static final String DEFAULT_DISPLAY_NAME = "DisplayName";
-	// public static String DISPLAY_URI = Constants.BASE_URI +
-	// Constants.DEFAULT_DISPLAY_CLASS + "/";
 
 	public static final String DEFAULT_PHYSICAL_NAME = "PhysicalName";
 
@@ -393,7 +392,6 @@ public class Constants {
 
 	public static final String URL_PARAM = "URL_PARAM";
 	public static final String PROPS = "PROPS";
-	// public static final String TYPE_URI = "TYPE_URI";
 	public static final String INSIGHT = "INSIGHT";
 	public static final String LABEL = "LABEL";
 	public static final String OUTPUT = "OUTPUT";
@@ -410,7 +408,6 @@ public class Constants {
 	public static final String URI_BASE = "URI_BASE";
 
 	public static final String INSIGHT_CACHE_DIR = "INSIGHT_CACHE_DIR";
-	public static final String CSV_INSIGHT_CACHE_FOLDER = "CSV_INSIGHT_CACHE_FOLDER";
 	public static final String USER_ASSETS = "user_assets";
 
 	// question modification
@@ -570,6 +567,11 @@ public class Constants {
 	// userid by adding: %{log_semoss_user_id}
 	@Deprecated
 	public static final String SESSION_USER_ID_LOG = "log_semoss_user_id";
+	/**
+	 * The session attribute that holds the hash of the session id. The access log
+	 * in Tomcat's server.xml writes it as {@code %{log_semoss_session_hash}s}.
+	 */
+	public static final String SESSION_HASH_LOG = "log_semoss_session_hash";
 	public static final String IS_ASSET_APP = "IS_ASSET_APP";
 	public static final String IS_TEMPLATE = "IS_TEMPLATE";
 	public static final String USER_ASSET_IDS = "USER_ASSET_IDS";
@@ -594,9 +596,6 @@ public class Constants {
 	public static final String PIPELINE_SOURCE_FILTER = "PIPELINE_SOURCE_FILTER";
 	@Deprecated
 	public static final String WIDGET_TAB_SHARE_EXPORT_LIST = "WIDGET_TAB_SHARE_EXPORT_LIST";
-	// @Deprecated
-	// public static final String WIDGET_TAB_EXPORT_DASHBOARD =
-	// "WIDGET_TAB_EXPORT_DASHBOARD";
 
 	public static final String SESSION_ID_KEY = "SESSION_ID_KEY";
 	public static final String AUTH_WHITELIST_FILE = "whitelist";
@@ -633,13 +632,6 @@ public class Constants {
 
 	// SOLR specific
 	public static final String RELOAD_INSIGHTS = "RELOAD_INSIGHTS";
-	// public static final String SOLR_RELOAD = "SOLR_RELOAD";
-	// public static final String SOLR_EXPORT = "SOLR_EXPORT";
-	// public static final String SOLR_SYSTEM_VAR_KEY = "solr.solr.home";
-	// public static final String SOLR_HOME_DIR = "Solr";
-	// this is used for both the index engine and solr enigne
-	// public static final String SOLR_URL = "SOLR_BASE_URL";
-	// public static final String SOLR_CORE_NAME = "SOLR_CORE_NAME";
 
 	@Deprecated
 	public static final String VALUE = "VALUE";
@@ -724,7 +716,7 @@ public class Constants {
 	public static final String R_CONNECTION_JRI = "R_CONNECTION_JRI";
 	public static final String NETTY_R = "NETTY_R";
 
-	// who is the git provider - github, gitlab etc.
+	// the git server whose login the terminal uses besides GitHub: gitlab, or blank
 	public static final String GIT_PROVIDER = "GIT_PROVIDER";
 
 	// disable terminal and user code inputs
@@ -735,7 +727,9 @@ public class Constants {
 	public static final String DISABLE_JAVA_TERMINAL = "DISABLE_JAVA_TERMINAL";
 	public static final String DISABLE_SCRIPT_SOURCE = "DISABLE_SCRIPT_SOURCE";
 	public static final String STRICT_SCRIPT_SOURCE = "STRICT_SCRIPT_SOURCE";
+	// the address clones are limited to, with everything below it
 	public static final String GIT_TRUSTED_REPO = "GIT_TRUSTED_REPO";
+	// the branch a clone starts on when it names none
 	public static final String GIT_DEFAULT_BRANCH = "GIT_DEFAULT_BRANCH";
 
 	// what terminal mode are we using in windows
@@ -926,6 +920,7 @@ public class Constants {
 	public static final String DISTANCE_METHOD = "DISTANCE_METHOD";
 	public static final String DEFAULT_CHUNK_UNIT = "DEFAULT_CHUNK_UNIT";
 	public static final String DEFAULT_CHUNKING_METHOD = "DEFAULT_CHUNKING_METHOD";
+	public static final String CHUNKING_STRATEGY = "CHUNKING_STRATEGY";
 	public static final String EMBEDDER_ENGINE_ID = "EMBEDDER_ENGINE_ID";
 	public static final String KEYWORD_ENGINE_ID = "KEYWORD_ENGINE_ID";
 	public static final String EMBEDDER_ENGINE_NAME = "EMBEDDER_ENGINE_NAME";
@@ -1042,8 +1037,13 @@ public class Constants {
 	// true = legacy Brain ingestion,
 	// Topics, and auto-built Work; false (default) = live mode
 	public static final String COLLAB_BRAIN = "COLLAB_BRAIN";
-	// max active compiled pages in the owner's llm-wiki notes bundle (default 40)
+	// true = after a chat goes quiet, the assistant learns skills and notes from
+	// what the owner asked for in it; false (default) = it learns memories only
+	public static final String COLLAB_LEARNING = "COLLAB_LEARNING";
+	// max active compiled pages in the owner's llm-wiki notes; no limit when unset
 	public static final String COLLAB_WIKI_MAX_PAGES = "COLLAB_WIKI_MAX_PAGES";
+	public static final String COLLAB_PERSONA_MAX_ACTIVE = "COLLAB_PERSONA_MAX_ACTIVE";
+	public static final String COLLAB_PERSONA_MAX_STORAGE_MB = "COLLAB_PERSONA_MAX_STORAGE_MB";
 	// one brain classifier model for the whole platform, and its cutoffs per engine
 	// id
 	public static final String COLLAB_CLASSIFIER_ENGINE_ID = "COLLAB_CLASSIFIER_ENGINE_ID";
@@ -1056,20 +1056,9 @@ public class Constants {
 	// model; both are also read from an environment variable of the same name
 	public static final String COLLAB_AVATAR_GENERATION_ENABLED = "COLLAB_AVATAR_GENERATION_ENABLED";
 	public static final String COLLAB_AVATAR_ENGINE_ID = "COLLAB_AVATAR_ENGINE_ID";
-	// work items runs at once across owners; each owner's own runs still go one at
-	// a time (default 3)
-	public static final String COLLAB_WORK_ITEMS_PARALLEL = "COLLAB_WORK_ITEMS_PARALLEL";
-	// threads one work items run reads at once (default 5)
-	public static final String COLLAB_WORK_EXTRACT_PARALLEL = "COLLAB_WORK_EXTRACT_PARALLEL";
 	// reasoning effort sent with Work's model
 	// calls (low, medium, high); unset sends none
 	public static final String COLLAB_WORK_REASONING_EFFORT = "COLLAB_WORK_REASONING_EFFORT";
-	// reasoning effort for grouping candidates into work
-	// items; unset uses COLLAB_WORK_REASONING_EFFORT
-	public static final String COLLAB_WORK_GROUP_EFFORT = "COLLAB_WORK_GROUP_EFFORT";
-	// "false" keeps a done claim to steps of its own thread; otherwise it may
-	// finish a step on another thread of the topic when it names the same thing
-	public static final String COLLAB_WORK_CLOSE_ACROSS = "COLLAB_WORK_CLOSE_ACROSS";
 	// hours between looks for new topics in incoming
 	// mail (default 24; 0 turns the look off)
 	public static final String COLLAB_TOPIC_WATCH_HOURS = "COLLAB_TOPIC_WATCH_HOURS";

@@ -100,17 +100,24 @@ public class VectorDatabaseCSVWriter implements Closeable {
 	}
 
 	/**
-	 * 
-	 * @param inputString
-	 * @return
+	 * Makes text safe to put in quotes on one line of the file.
+	 *
+	 * @param inputString the text
+	 * @return the text with a space in place of each line break
 	 */
 	protected String cleanString(String inputString) {
-		inputString = inputString.replace("\n", " ");
-		inputString = inputString.replace("\r", " ");
-		inputString = inputString.replace("\\", "\\\\");
-		inputString = inputString.replace("\"", "'");
+		return cleanQuotes(inputString.replace("\n", " ").replace("\r", " "));
+	}
 
-		return inputString;
+	/**
+	 * Makes text safe to put in quotes, where it can run over several lines.
+	 *
+	 * @param inputString the text
+	 * @return the text with its backslashes doubled and single quotes in place of
+	 *         double quotes
+	 */
+	private static String cleanQuotes(String inputString) {
+		return inputString.replace("\\", "\\\\").replace("\"", "'");
 	}
 
 	/**
@@ -121,6 +128,22 @@ public class VectorDatabaseCSVWriter implements Closeable {
 	 * @param content
 	 */
 	public void writeRow(String source, String divider, String content) {
+		writeTextRow(source, divider, cleanString(content));
+	}
+
+	/**
+	 * Writes a row whose content keeps its line breaks, for a format that gives
+	 * them a meaning, such as Markdown.
+	 *
+	 * @param source  the file the content is from
+	 * @param divider the page or slide number
+	 * @param content the content
+	 */
+	public void writeRowWithLineBreaks(String source, String divider, String content) {
+		writeTextRow(source, divider, cleanQuotes(content));
+	}
+
+	private void writeTextRow(String source, String divider, String cleanContent) {
 		// @formatter:off
 		StringBuilder row = new StringBuilder()
 				.append("\"").append(cleanString(source)).append("\"").append(",")
@@ -133,7 +156,7 @@ public class VectorDatabaseCSVWriter implements Closeable {
 		if (this.includeTokens) {
 			row.append(0).append(",");
 		}
-		row.append("\"").append(cleanString(content)).append("\"").append("\r\n");
+		row.append("\"").append(cleanContent).append("\"").append("\r\n");
 
 		this.pw.print(row.toString());
 		this.pw.flush();

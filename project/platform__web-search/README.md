@@ -3,8 +3,10 @@
 Project ID: `web-search`. It is off by default, because it needs a SearXNG service
 that not every instance runs. With `WEB_SEARCH_ENABLED true` in `RDF_Map.prop`,
 SEMOSS registers this project at startup as a global MCP with the `MCP` and `SYSTEM`
-tags. In Collaboration, turn on **Enable Websearch** in a custom routine to give
-that routine both tools. The switch starts off and is hidden when the setting is
+tags. In Collaboration, **Your Digital Twin** then gets both tools by default
+in new and existing chats. Shared twins and other agents do not inherit this
+default. For a custom routine, turn on **Enable Websearch** to give it both
+tools. The switch starts off and is hidden when the deployment setting is
 disabled. Agents and rooms can also add the project through the MCP catalog.
 
 It gives any model web access, including models without a built-in search tool

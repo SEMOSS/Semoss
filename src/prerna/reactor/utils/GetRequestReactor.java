@@ -32,7 +32,6 @@ import java.io.UnsupportedEncodingException;
 import java.util.HashMap;
 import java.util.Map;
 
-import org.apache.commons.io.FilenameUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -85,13 +84,15 @@ public class GetRequestReactor extends AbstractReactor {
 	}
 
 	/**
-	 * 
-	 * @param headersMap
-	 * @param url
-	 * @param keyStore
-	 * @param keyStorePass
-	 * @param keyPass
-	 * @return
+	 * Sends the request and returns the text of the response.
+	 *
+	 * @param url          the address to ask
+	 * @param headersMap   the headers to send, or null
+	 * @param keyStore     the path of the key store with the certificate of the
+	 *                     application, or null
+	 * @param keyStorePass the password of the key store, or null
+	 * @param keyPass      the password of the key, or null
+	 * @return the text of the response
 	 */
 	private NounMetadata nonFile(String url, Map<String, String> headersMap, String keyStore, String keyStorePass,
 			String keyPass) {
@@ -100,39 +101,42 @@ public class GetRequestReactor extends AbstractReactor {
 	}
 
 	/**
-	 * 
-	 * @param headersMap
-	 * @param url
-	 * @param keyStore
-	 * @param keyStorePass
-	 * @param keyPass
-	 * @return
+	 * Sends the request and saves the response as a file in the insight folder. The
+	 * file of a saved insight is also committed.
+	 *
+	 * @param url          the address to ask
+	 * @param headersMap   the headers to send, or null
+	 * @param keyStore     the path of the key store with the certificate of the
+	 *                     application, or null
+	 * @param keyStorePass the password of the key store, or null
+	 * @param keyPass      the password of the key, or null
+	 * @return the name of the file
 	 */
 	private NounMetadata file(String url, Map<String, String> headersMap, String keyStore, String keyStorePass,
 			String keyPass) {
 		String filePath = this.insight.getInsightFolder();
 		File savedFile = HttpHelperUtility.getRequestFileDownload(url, headersMap, keyStore, keyStorePass, keyPass,
 				filePath, null);
-		String savedFilePath = savedFile.getAbsolutePath();
-		String savedFileName = FilenameUtils.getName(savedFilePath);
+		String savedFileName = savedFile.getName();
 		// we only commit if its a saved insight
 		if (this.insight.isSavedInsight()) {
-			this.runCommitAssetReactor(savedFilePath, savedFileName);
+			this.runCommitAssetReactor(savedFileName);
 		}
 		return new NounMetadata(savedFileName, PixelDataType.CONST_STRING);
 	}
 
 	/**
-	 * 
-	 * @param fileLocation
-	 * @param savedName
+	 * Commits a downloaded file to the repository of the project that holds the
+	 * insight.
+	 *
+	 * @param savedName the name of the file in the insight folder
 	 */
-	private void runCommitAssetReactor(String fileLocation, String savedName) {
+	private void runCommitAssetReactor(String savedName) {
 		CommitAssetReactor car = new CommitAssetReactor();
 		car.In();
 
 		GenRowStruct grs1 = new GenRowStruct();
-		grs1.add(new NounMetadata(fileLocation, PixelDataType.CONST_STRING));
+		grs1.add(new NounMetadata(savedName, PixelDataType.CONST_STRING));
 		car.getNounStore().addNoun(ReactorKeysEnum.FILE_PATH.getKey(), grs1);
 
 		GenRowStruct grs2 = new GenRowStruct();
@@ -145,9 +149,9 @@ public class GetRequestReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Get headers to add to the request
-	 * 
-	 * @return
+	 * Reads the headers to add to the request.
+	 *
+	 * @return the headers, or null when none are passed
 	 */
 	private Map<String, String> getHeadersMap() {
 		GenRowStruct headersGrs = this.store.getGenRowStruct(this.keysToGet[1]);

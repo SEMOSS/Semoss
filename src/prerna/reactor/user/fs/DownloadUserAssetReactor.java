@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.reactor.user.fs;
 
-import java.io.File;
 import java.util.UUID;
 
 import prerna.auth.User;
@@ -41,8 +40,11 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
 import prerna.util.FileSystemUtil;
-import prerna.util.Utility;
 
+/**
+ * Makes a file or folder of the signed in user's assets ready to download and
+ * returns the key to download it with. A folder is downloaded as a zip file.
+ */
 public class DownloadUserAssetReactor extends AbstractReactor {
 
 	public DownloadUserAssetReactor() {
@@ -60,23 +62,9 @@ public class DownloadUserAssetReactor extends AbstractReactor {
 		}
 
 		String relativeFilePath = this.keyValue.get(this.keysToGet[0]);
-		if (relativeFilePath != null) {
-			relativeFilePath = Utility.normalizePath(relativeFilePath.trim());
-			if (!relativeFilePath.isEmpty()) {
-				relativeFilePath = relativeFilePath.replace('\\', '/');
-				if (!relativeFilePath.startsWith("/")) {
-					relativeFilePath = "/" + relativeFilePath;
-				}
-			}
-		}
 
-		String filePath = AssetUtility.getUserAssetFolder(project.getProjectName(), project.getProjectId());
-		if (relativeFilePath != null && !relativeFilePath.isEmpty()) {
-			filePath += relativeFilePath;
-		}
-
-		File toDownloadF = new File(filePath);
-		String downloadFileLocation = FileSystemUtil.prepareAssetForDownload(toDownloadF, relativeFilePath,
+		String assetFolder = AssetUtility.getUserAssetFolder(project.getProjectName(), project.getProjectId());
+		String downloadFileLocation = FileSystemUtil.prepareAssetForDownload(assetFolder, relativeFilePath,
 				this.insight.getInsightFolder());
 
 		// store the insight file

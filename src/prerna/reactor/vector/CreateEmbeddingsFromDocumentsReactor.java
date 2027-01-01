@@ -37,6 +37,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.zip.ZipException;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
@@ -61,6 +62,12 @@ import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.ZipUtils;
 
+/**
+ * Adds documents to a vector database: their text is extracted, split into
+ * chunks and embedded. The documents come from the insight, the assets of the
+ * user or a project, and a zip stands for every file in it. Returns the status
+ * of each document, as part of an error when one of them failed.
+ */
 public class CreateEmbeddingsFromDocumentsReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CreateEmbeddingsFromDocumentsReactor.class);
@@ -107,20 +114,13 @@ public class CreateEmbeddingsFromDocumentsReactor extends AbstractReactor {
 		// this is coming from an insight so i assume its just the file names
 		List<String> validFiles = new ArrayList<>();
 		List<FileEmbeddingStatus> fileStatusList;
+		// the folders this call extracts zips to, which go away with it
+		List<Path> extractedFolders = new ArrayList<>();
 		try {
-			getFiles(rootFolder, validFiles);
+			getFiles(rootFolder, validFiles, extractedFolders);
 			if (validFiles.isEmpty()) {
 				throw new IllegalArgumentException(
-						"Please provide valid input files using \"filePaths\". File types supported are pdf, word, ppt, or txt files");
-			}
-
-			for (String filePath : validFiles) {
-				File file = new File(Utility.normalizePath(filePath));
-				// Check if the file exists
-				if (!file.exists()) {
-					throw new IllegalArgumentException(
-							"File path for " + file.getName() + " does not exist within the insight or project space.");
-				}
+						"Please provide valid input files using \"filePaths\". File types supported are pdf, word, ppt, txt, or markdown files");
 			}
 
 			fileStatusList = vectorDatabase.addDocument(validFiles, paramMap);
@@ -155,15 +155,16 @@ public class CreateEmbeddingsFromDocumentsReactor extends AbstractReactor {
 			}
 		} catch (Exception e) {
 			classLogger.error("Error creating embeddings from document files for engine {}", engineId, e);
-			throw new SemossPixelException("The following exception occured: " + e.getMessage());
+			// the text of a file error holds a path of the server, so it is only logged
+			String reason = e instanceof IOException && !(e instanceof ZipException) ? "Unable to read the files"
+					: e.getMessage();
+			throw new SemossPixelException("The following exception occured: " + reason, e);
 		} finally {
-			File zipFileExtractionDir = new File(rootFolder + "/" + PATH_TO_UNZIP_FILES);
-			if (zipFileExtractionDir.exists()) {
+			for (Path extractedFolder : extractedFolders) {
 				try {
-					FileUtils.forceDelete(zipFileExtractionDir);
+					FileUtils.forceDelete(extractedFolder.toFile());
 				} catch (IOException e) {
-					classLogger.error("Error deleting temporary extraction directory {}",
-							zipFileExtractionDir.getAbsolutePath(), e);
+					classLogger.error("Error deleting temporary extraction directory {}", extractedFolder, e);
 				}
 			}
 		}
@@ -175,9 +176,10 @@ public class CreateEmbeddingsFromDocumentsReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Get the map from the paramValues noun store
+	 * Reads the parameters for the vector database, by their key or as the first
+	 * map in the call.
 	 * 
-	 * @return list of engines to delete
+	 * @return the map the caller sent, or null when there is none
 	 */
 	private Map<String, Object> getMap() {
 		GenRowStruct mapGrs = this.store.getGenRowStruct(ReactorKeysEnum.PARAM_VALUES_MAP.getKey());
@@ -196,8 +198,11 @@ public class CreateEmbeddingsFromDocumentsReactor extends AbstractReactor {
 	}
 
 	/**
+	 * Finds the folder the files are in, which is the one of the insight unless the
+	 * caller names a space.
 	 * 
-	 * @return
+	 * @return the full path of the folder
+	 * @throws IllegalArgumentException when the user may not use the space
 	 */
 	private String getRootFolder() {
 		String space = null;
@@ -210,11 +215,16 @@ public class CreateEmbeddingsFromDocumentsReactor extends AbstractReactor {
 	}
 
 	/**
-	 * @param rootFolder
-	 * @param validFiles
-	 * @throws IOException
+	 * Finds the documents that the caller names. A zip is extracted, and every file
+	 * in it counts as a document.
+	 *
+	 * @param rootFolder       the folder that every document has to be in
+	 * @param validFiles       gets the full path of each document
+	 * @param extractedFolders gets the folder each zip is extracted to
+	 * @throws IOException              when a zip cannot be extracted
+	 * @throws IllegalArgumentException when a document does not exist in the folder
 	 */
-	private void getFiles(String rootFolder, List<String> validFiles) throws IOException {
+	private void getFiles(String rootFolder, List<String> validFiles, List<Path> extractedFolders) throws IOException {
 		GenRowStruct grs = this.store.getGenRowStruct(FILE_PATHS_KEY);
 		if (grs != null && !grs.isEmpty()) {
 			int size = grs.size();
@@ -229,10 +239,10 @@ public class CreateEmbeddingsFromDocumentsReactor extends AbstractReactor {
 							"File path for " + relativePath + " does not exist within the insight or project space.");
 				}
 				if (isZipFile(filePath)) {
-					File zipFileExtractFolder = new File(rootFolder, PATH_TO_UNZIP_FILES);
-					zipFileExtractFolder.mkdirs();
-					// each zip gets its own folder so zips with the same file names never overwrite each other
-					Path zipDir = Files.createTempDirectory(zipFileExtractFolder.toPath(), "zip-");
+					// each zip gets its own folder so zips with the
+					// same file names never overwrite each other
+					Path zipDir = Files.createTempDirectory(Path.of(rootFolder), PATH_TO_UNZIP_FILES + "-");
+					extractedFolders.add(zipDir);
 					validFiles.addAll(ZipUtils.unzipNested(filePath, zipDir.toString()));
 				} else {
 					validFiles.add(filePath);
@@ -242,9 +252,11 @@ public class CreateEmbeddingsFromDocumentsReactor extends AbstractReactor {
 	}
 
 	/**
-	 * 
-	 * @param filePath
-	 * @return
+	 * Checks whether a file is a zip, by its extension, or by its content when it
+	 * has none.
+	 *
+	 * @param filePath the full path of the file
+	 * @return whether it is a zip; a file that cannot be read is not
 	 */
 	private boolean isZipFile(String filePath) {
 		// Find the last index of '.'
@@ -270,36 +282,17 @@ public class CreateEmbeddingsFromDocumentsReactor extends AbstractReactor {
 
 				return false;
 			} catch (IOException e) {
-				classLogger.error(Constants.ERROR_MESSAGE, e);
+				classLogger.error("Failed to detect the file type of {}", Utility.cleanLogString(filePath), e);
 				return false;
 			}
 		}
 	}
 
-	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("""
-				Creates embeddings from documents and adds them to a vector database. \
-				This reactor processes files (pdf, word, ppt, txt, or zip archives containing these files) \
-				and stores their embeddings in the specified vector database engine. \
-				Files can be located in the insight or project space.\
-				""").key(ReactorKeysEnum.ENGINE, "The vector database engine ID to add embeddings into.")
-				.key(FILE_PATHS_KEY,
-						key -> key.type(List.class).description(
-								"""
-										The list of file paths to process. Can include pdf, word, ppt, txt files or zip archives. \
-										Paths are resolved relative to the selected `space` (or current insight when `space` is omitted).\
-										"""))
-				.key(ReactorKeysEnum.SPACE, """
-						Optional space used to resolve relative file paths. \
-						When omitted, files are resolved from the current insight/room space. \
-						Pass a project/app UUID to resolve from that app/project folder, or pass `user` for user space.\
-						""").key(ReactorKeysEnum.PARAM_VALUES_MAP, paramValuesDescription());
-	}
-
 	/**
 	 * The param options each vector database type accepts, listed in the
 	 * paramValues description.
+	 *
+	 * @return the text, with a line for each type and each of its options
 	 */
 	private static String paramValuesDescription() {
 		StringBuilder finalDescription = new StringBuilder("Param Options depend on the engine implementation");
@@ -317,4 +310,24 @@ public class CreateEmbeddingsFromDocumentsReactor extends AbstractReactor {
 		return finalDescription.toString();
 	}
 
+	@Override
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description("""
+				Creates embeddings from documents and adds them to a vector database. \
+				This reactor processes files (pdf, word, ppt, txt, markdown, or zip archives containing these files) \
+				and stores their embeddings in the specified vector database engine. \
+				Files can be located in the insight or project space.\
+				""").key(ReactorKeysEnum.ENGINE, "The vector database engine ID to add embeddings into.")
+				.key(FILE_PATHS_KEY,
+						key -> key.type(List.class).description(
+								"""
+										The list of file paths to process. Can include pdf, word, ppt, txt, markdown files or zip archives. \
+										Paths are resolved relative to the selected `space` (or current insight when `space` is omitted).\
+										"""))
+				.key(ReactorKeysEnum.SPACE, """
+						Optional space used to resolve relative file paths. \
+						When omitted, files are resolved from the current insight/room space. \
+						Pass a project/app UUID to resolve from that app/project folder, or pass `user` for user space.\
+						""").key(ReactorKeysEnum.PARAM_VALUES_MAP, paramValuesDescription());
+	}
 }

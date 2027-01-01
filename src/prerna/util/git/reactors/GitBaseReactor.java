@@ -27,35 +27,27 @@
  *******************************************************************************/
 package prerna.util.git.reactors;
 
-import java.util.HashMap;
 import java.util.Map;
 
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
-import prerna.auth.User;
 import prerna.reactor.AbstractReactor;
-import prerna.util.Constants;
-import prerna.util.Utility;
 
 public abstract class GitBaseReactor extends AbstractReactor {
 
-	public String getToken() {
-		User user = insight.getUser();
-		String gitProvider = Utility.getDIHelperProperty(Constants.GIT_PROVIDER);
-		AccessToken gitAccess = null;
-		if(gitProvider != null && !(gitProvider.isEmpty()) && gitProvider.toLowerCase().equals(AuthProvider.GITLAB.toString().toLowerCase())) {
-			 gitAccess = user.getAccessToken(AuthProvider.GITLAB);
-		} else {
-			 gitAccess = user.getAccessToken(AuthProvider.GITHUB);
+	/**
+	 * Gets the access token of the user's login with a git provider. A user without
+	 * one is asked to log in, which ends the command.
+	 *
+	 * @param provider the git provider, such as {@link AuthProvider#GITHUB}
+	 * @return the access token
+	 */
+	protected String getToken(AuthProvider provider) {
+		AccessToken login = this.insight.getUser().getAccessToken(provider);
+		if (login == null) {
+			throwLoginError(
+					Map.of("type", "git", "message", "Please login to your " + provider.getDisplayName() + " account"));
 		}
-
-		if(gitAccess == null) {
-			Map<String, Object> retMap = new HashMap<String, Object>();
-			retMap.put("type", "git");
-			retMap.put("message", "Please login to your Git account");
-			throwLoginError(retMap);
-		}
-
-		return gitAccess.getAccess_token();
+		return login.getAccess_token();
 	}
 }

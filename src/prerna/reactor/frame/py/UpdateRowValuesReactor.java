@@ -151,9 +151,9 @@ public class UpdateRowValuesReactor extends AbstractPyFrameReactor {
 						throw new IllegalArgumentException("Unable to parse new date value = " + newValue);
 					}
 				}
-				newValue = newD.getFormatted("yyyy-MM-dd HH:mm:ss");
+				newValue = newD.getFormattedTimestamp();
 			}
-			// np.datetime64 has no format argument; the value is already yyyy-MM-dd HH:mm:ss (or NaT)
+			// np.datetime64 has no format argument; the value is already a timestamp (or NaT)
 			script = wrapperFrameName + ".cache['data'].loc[" + pyFilterBuilder.toString() + ", '" + column
 					+ "'] = pd.to_datetime(" + QUOTE + newValue + QUOTE + ")";
 

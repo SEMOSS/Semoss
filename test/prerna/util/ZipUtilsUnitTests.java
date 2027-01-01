@@ -45,6 +45,7 @@ import java.util.Properties;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
 import org.junit.jupiter.api.AfterEach;
@@ -134,6 +135,33 @@ class ZipUtilsUnitTests {
 		assertEquals("keep", Files.readString(secret));
 		assertFalse(Files.isSymbolicLink(folder.resolve("file.txt")));
 		assertEquals("new", Files.readString(folder.resolve("file.txt")));
+	}
+
+	@Test
+	void leavesALinkOutOfTheFolderOutOfTheZip() throws Exception {
+		Files.writeString(folder.resolve("file.txt"), "content");
+		Path secret = Files.writeString(outside.resolve("secret.txt"), "secret");
+		assumeTrue(link(folder.resolve("link.txt"), secret));
+		assumeTrue(link(folder.resolve("linked"), outside));
+		Path zip = tempDir.resolve("made.zip");
+
+		ZipUtils.zipFolder(folder.toString(), zip.toString()).close();
+
+		try (ZipFile made = new ZipFile(zip.toFile())) {
+			assertEquals(List.of("folder/file.txt"), made.stream().map(ZipEntry::getName).toList());
+		}
+	}
+
+	@Test
+	void leavesTheZipItselfOutWhenItIsWrittenIntoTheFolder() throws Exception {
+		Files.writeString(folder.resolve("file.txt"), "content");
+		Path zip = folder.resolve("made.zip");
+
+		ZipUtils.zipFolder(folder.toString(), zip.toString()).close();
+
+		try (ZipFile made = new ZipFile(zip.toFile())) {
+			assertEquals(List.of("folder/file.txt"), made.stream().map(ZipEntry::getName).toList());
+		}
 	}
 
 	@Test

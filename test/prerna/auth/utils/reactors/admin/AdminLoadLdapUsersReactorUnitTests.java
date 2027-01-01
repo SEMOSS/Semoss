@@ -43,7 +43,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
-import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityUpdateUtils;
@@ -54,7 +53,10 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.SocialPropertiesUtil;
 import prerna.util.ldap.ILdapAuthenticator;
 
-public class AdminLoadLdapUsersReactorUnitTests {
+/**
+ * An admin adds the users of an LDAP directory.
+ */
+class AdminLoadLdapUsersReactorUnitTests {
 
 	private AdminLoadLdapUsersReactor reactor;
 	private Insight insight;
@@ -73,13 +75,13 @@ public class AdminLoadLdapUsersReactorUnitTests {
 	}
 
 	@Test
-	void testKeysToGet() {
+	void itTakesFiveKeysWithTheSearchContextNameFirst() {
 		assertEquals(5, reactor.keysToGet.length);
 		assertEquals("searchContextName", reactor.keysToGet[0]);
 	}
 
 	@Test
-	void testNonAdminThrowsException() {
+	void aPersonWhoIsNotAnAdminIsRefused() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -89,7 +91,7 @@ public class AdminLoadLdapUsersReactorUnitTests {
 	}
 
 	@Test
-	void testInvalidSearchContextScopeThrowsException() {
+	void aSearchScopeThatIsNotAnIntegerIsRefused() {
 		reactor.keyValue.put("searchContextScope", "notAnInt");
 
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
@@ -102,7 +104,7 @@ public class AdminLoadLdapUsersReactorUnitTests {
 	}
 
 	@Test
-	void testInvalidAuthProviderThrowsException() {
+	void anUnknownAuthProviderIsRefused() {
 		reactor.keyValue.put("authProvider", "INVALID_PROVIDER");
 
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
@@ -116,7 +118,7 @@ public class AdminLoadLdapUsersReactorUnitTests {
 
 	@Test
 	@SuppressWarnings("unchecked")
-	void testSuccessNoUsersFound() throws Exception {
+	void aSearchThatFindsNoOneStillReturnsAllThreeLists() throws Exception {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<SocialPropertiesUtil> spu = Mockito.mockStatic(SocialPropertiesUtil.class);
 				MockedStatic<SecurityUpdateUtils> suu = Mockito.mockStatic(SecurityUpdateUtils.class)) {

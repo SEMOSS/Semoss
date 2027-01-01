@@ -59,7 +59,10 @@ import prerna.util.Constants;
 import prerna.util.SocialPropertiesUtil;
 import prerna.util.Utility;
 
-public class AdminLockAccountWarningReactorUnitTests {
+/**
+ * An admin emails the people whose accounts are about to be locked.
+ */
+class AdminLockAccountWarningReactorUnitTests {
 
 	private AdminLockAccountWarningReactor reactor;
 	private Insight insight;
@@ -78,7 +81,7 @@ public class AdminLockAccountWarningReactorUnitTests {
 	}
 
 	@Test
-	void testNonAdminThrowsException() {
+	void aPersonWhoIsNotAnAdminIsRefused() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class)) {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(null);
 
@@ -88,7 +91,7 @@ public class AdminLockAccountWarningReactorUnitTests {
 	}
 
 	@Test
-	void testDaysToLockNegativeThrowsException() {
+	void aMissingLockPeriodIsRefused() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<PasswordRequirements> pr = Mockito.mockStatic(PasswordRequirements.class)) {
 
@@ -105,7 +108,7 @@ public class AdminLockAccountWarningReactorUnitTests {
 	}
 
 	@Test
-	void testPasswordRequirementsExceptionThrowsNoValueSet() {
+	void passwordSettingsThatCannotBeReadAreRefusedAsNoLockPeriod() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<PasswordRequirements> pr = Mockito.mockStatic(PasswordRequirements.class)) {
 
@@ -121,7 +124,7 @@ public class AdminLockAccountWarningReactorUnitTests {
 
 	@Test
 	@SuppressWarnings("unchecked")
-	void testSuccessNoUsersToEmail() {
+	void anEmptyListIsReturnedWhenNobodyIsAboutToBeLocked() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<PasswordRequirements> pr = Mockito.mockStatic(PasswordRequirements.class);
 				MockedStatic<SocialPropertiesUtil> spu = Mockito.mockStatic(SocialPropertiesUtil.class)) {
@@ -149,7 +152,7 @@ public class AdminLockAccountWarningReactorUnitTests {
 
 	@Test
 	@SuppressWarnings("unchecked")
-	void testSuccessWithUsersToEmail() {
+	void aPersonAboutToBeLockedIsEmailedAWarning() {
 		try (MockedStatic<SecurityAdminUtils> sau = Mockito.mockStatic(SecurityAdminUtils.class);
 				MockedStatic<PasswordRequirements> pr = Mockito.mockStatic(PasswordRequirements.class);
 				MockedStatic<SocialPropertiesUtil> spu = Mockito.mockStatic(SocialPropertiesUtil.class);

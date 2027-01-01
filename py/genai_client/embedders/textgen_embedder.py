@@ -49,8 +49,11 @@ class TextEmbeddingsInference(LocalEmbedder):
                         self.endpoint, json={"inputs": sublist, "truncate": True}
                     )
                     if response.status_code != 200:
-                        raise RuntimeError(
-                            f"Error {response.status_code}: {response.text}"
+                        # the response goes with the error, so its status says what
+                        # went wrong
+                        raise requests.HTTPError(
+                            f"Error {response.status_code}: {response.text}",
+                            response=response,
                         )
 
                     result = response.json()

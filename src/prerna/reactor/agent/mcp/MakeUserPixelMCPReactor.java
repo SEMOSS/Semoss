@@ -100,15 +100,16 @@ public class MakeUserPixelMCPReactor extends AbstractReactor {
 		// naming no reactors writes none, which removes this generator's tools
 		List<String> reactorNames = getNounAsStringList(ReactorKeysEnum.REACTOR.getKey());
 		List<Map<String, Object>> mcpMetadataList = getList(ReactorKeysEnum.MCP_METADATA.getKey());
-		JSONArray toolsArray = reactorNames == null || reactorNames.isEmpty() ? new JSONArray()
+		JSONArray toolsArray = reactorNames.isEmpty() ? new JSONArray()
 				: PixelMCPToolBuilder.buildTools(this.insight, null, reactorNames, null, mcpMetadataList);
 
 		// stamp first: ownership decides which existing tools the merge may replace
 		MCPUtility.stampGenerator(toolsArray, generatorId);
 
 		String assetFolder = AssetUtility.getUserAssetFolder(project.getProjectName(), project.getProjectId());
-		JSONArray mergedTools = MCPUtility.mergeGeneratedTools(MCPUtility.readMcpJson(assetFolder + "/" + filePath),
-				toolsArray, generatorId, true);
+		JSONArray mergedTools = MCPUtility.mergeGeneratedTools(
+				MCPUtility.readMcpJson(Utility.fileInFolder(assetFolder, filePath).getPath()), toolsArray, generatorId,
+				true);
 		JSONObject mcpJson = PixelMCPToolBuilder.wrapMcpJson(mergedTools);
 		FileSystemUtil.saveAssetFiles(assetFolder, List.of(filePath), List.of(mcpJson.toString(4)), true);
 
@@ -119,7 +120,7 @@ public class MakeUserPixelMCPReactor extends AbstractReactor {
 		ClusterUtil.pushUserAsset(project.getProjectId());
 
 		classLogger.info("Saved user MCP to {}/{} ({} tool(s) generated, {} other tool(s) preserved)", assetFolder,
-				filePath, toolsArray.length(), mergedTools.length() - toolsArray.length());
+				Utility.cleanLogString(filePath), toolsArray.length(), mergedTools.length() - toolsArray.length());
 		// a map, which the pixel response writes out as the file's JSON
 		return new NounMetadata(mcpJson.toMap(), PixelDataType.MAP);
 	}
@@ -130,6 +131,8 @@ public class MakeUserPixelMCPReactor extends AbstractReactor {
 	 *
 	 * @param filePath the path as passed
 	 * @return the path, relative to the user's asset folder
+	 * @throws IllegalArgumentException when the path is missing, does not end in
+	 *                                  .json, or leads out of the folder
 	 */
 	private static String toRelativeJsonPath(String filePath) {
 		String normalized = filePath == null ? null : Utility.normalizePath(filePath.trim());

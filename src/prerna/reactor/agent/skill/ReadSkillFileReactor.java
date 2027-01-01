@@ -52,12 +52,12 @@ import prerna.util.Utility;
  * file you need.
  *
  * <p>
- * The read itself is {@code GetAppAssets} logic reused verbatim -
- * {@link Utility#normalizePath}, then
- * {@link FileSystemUtil#resolveReadableAssetPath} for the view-only guard, then
- * {@link FileSystemUtil#getAssetAsString}. What this adds is the skill
- * contract: {@code filePath} is relative to the skill's content folder (exactly
- * what {@code ListSkillFiles} reports, so {@code SKILL.md} and
+ * The read works as in {@code GetAppAssets}:
+ * {@link FileSystemUtil#resolveReadableAssetPath} keeps a view-only user in the
+ * public folder, and {@link FileSystemUtil#getAssetAsString} reads the file and
+ * keeps the path in the assets folder. What this adds is the skill contract:
+ * {@code filePath} is relative to the skill's content folder (exactly what
+ * {@code ListSkillFiles} reports, so {@code SKILL.md} and
  * {@code references/palette.md} both work) rather than to
  * {@code version/assets}, so a caller never has to know the project layout.
  *
@@ -92,8 +92,7 @@ public class ReadSkillFileReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Must pass the filePath of the skill file to read");
 		}
 		// the caller's path is relative to the skill folder, not to version/assets
-		filePath = SkillProjects.contentSubfolder(projectId) + "/" + filePath.replace("\\", "/");
-		filePath = Utility.normalizePath(filePath);
+		filePath = SkillProjects.contentSubfolder(projectId) + "/" + filePath;
 		// confine view-only users to the public folder (throws if outside it)
 		filePath = FileSystemUtil.resolveReadableAssetPath(canEdit, filePath);
 

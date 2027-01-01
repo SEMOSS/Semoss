@@ -30,7 +30,6 @@ package prerna.engine.impl.venv;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -54,6 +53,7 @@ import org.eclipse.jgit.api.FetchCommand;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.lib.StoredConfig;
+import org.eclipse.jgit.lib.SubmoduleConfig.FetchRecurseSubmodulesMode;
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
 
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -70,15 +70,20 @@ import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
+import prerna.util.git.GitRepoGuard;
 import prerna.util.git.GitRepoUtils;
 
+/**
+ * A Python virtual environment in the version folder of the engine. Its
+ * requirements file is uploaded or comes from a git repository, and pip
+ * installs the packages in it.
+ */
 public class PythonVenvEngine extends AbstractVenvEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(PythonVenvEngine.class);
 
 	private static final String DIR_SEPERATOR = "/";
 
-	private String providerName = null;
 	private String remoteName = null;
 	private String remoteUrl = null;
 	private String defaultBranch = null;
@@ -96,13 +101,10 @@ public class PythonVenvEngine extends AbstractVenvEngine {
 	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
 		super.openEngine(smssProp);
 
-		if (this.smssProp.containsKey(Constants.GIT_PROVIDER)) {
-			this.providerName = this.smssProp.getProperty(Constants.GIT_PROVIDER);
-		}
 		if (this.smssProp.containsKey("REMOTE_URL")) {
 			this.remoteUrl = this.smssProp.getProperty("REMOTE_URL");
 		}
-		if (this.smssProp.containsKey(Constants.GIT_PROVIDER)) {
+		if (this.smssProp.containsKey(Constants.GIT_DEFAULT_BRANCH)) {
 			this.defaultBranch = this.smssProp.getProperty(Constants.GIT_DEFAULT_BRANCH);
 		}
 
@@ -121,6 +123,7 @@ public class PythonVenvEngine extends AbstractVenvEngine {
 			localRepo.mkdirs();
 		}
 
+		// the repository is here to fetch the requirements file from the remote
 		if (!AssetUtility.isGit(this.localVenvVersionFolder) && this.remoteUrl != null) {
 			GitRepoUtils.init(this.localVenvVersionFolder);
 
@@ -128,16 +131,13 @@ public class PythonVenvEngine extends AbstractVenvEngine {
 			Repository thisRepo = null;
 			StoredConfig config;
 			try {
-				thisGit = Git.open(new File(this.localVenvVersionFolder));
-				thisRepo = thisGit.getRepository();
-
+				thisGit = GitRepoGuard.open(new File(this.localVenvVersionFolder));
 				thisRepo = thisGit.getRepository();
 				config = thisRepo.getConfig();
 				config.setString("remote", this.remoteName, "url", this.remoteUrl);
 				config.setString("remote", this.remoteName, "fetch",
 						"+refs/heads/*:refs/remotes/" + this.remoteName + "/*");
 				config.save();
-
 			} catch (IOException e) {
 				classLogger.error("Failed to add remote {} to venv engine {}", this.remoteName, this.engineId, e);
 				throw new IllegalArgumentException("Error with adding the remote repository");
@@ -162,16 +162,9 @@ public class PythonVenvEngine extends AbstractVenvEngine {
 		String[] pipListCommand = new String[] { PyUtils.appendVenvPipExecutable(this.localVenvVersionFolder), "list",
 				"--format", "json" };
 		ProcessBuilder pipProcessBuilder = new ProcessBuilder(pipListCommand);
-		Process pipProcess = pipProcessBuilder.start();
-		// pipProcess.waitFor();
-
-		// Get the input stream from the process
-		InputStream inputStream = pipProcess.getInputStream();
-
-		// Read the input stream using a BufferedReader and collect lines into a single
-		// string
-		String jsonOutput = new BufferedReader(new InputStreamReader(inputStream)).lines()
-				.collect(Collectors.joining(System.lineSeparator()));
+		// pip prints its notices there, and they are not part of the JSON
+		pipProcessBuilder.redirectError(ProcessBuilder.Redirect.DISCARD);
+		String jsonOutput = readOutput(pipProcessBuilder.start());
 
 		// Convert JSON string to a List of Maps
 		ObjectMapper objectMapper = new ObjectMapper();
@@ -184,9 +177,10 @@ public class PythonVenvEngine extends AbstractVenvEngine {
 
 	@Override
 	public void pullRequirementsFile() {
-		try (Git git = Git.open(new File(this.localVenvVersionFolder))) {
+		try (Git git = GitRepoGuard.open(new File(this.localVenvVersionFolder))) {
 
-			FetchCommand fetchCommand = git.fetch();
+			FetchCommand fetchCommand = git.fetch().setTransportConfigCallback(GitRepoGuard::requireNetworkAddress)
+					.setRecurseSubmodules(FetchRecurseSubmodulesMode.NO);
 
 			if (this.repoUsername != null && this.repoPassword != null && !this.repoUsername.isEmpty()
 					&& !this.repoPassword.isEmpty()) {
@@ -244,7 +238,6 @@ public class PythonVenvEngine extends AbstractVenvEngine {
 		// get the base python home path
 		String py = PyUtils.getPythonHomeDir();
 		// append the executable
-		// append the executable
 		if (SystemUtils.IS_OS_WINDOWS) {
 			py = py + "/python.exe";
 		} else {
@@ -265,17 +258,23 @@ public class PythonVenvEngine extends AbstractVenvEngine {
 			Thread.currentThread().interrupt();
 			classLogger.error("Interrupted while creating the virtual environment of engine {}", this.engineId, ie);
 		}
-		classLogger.info("Created the virtual enviorment for engine " + this.engineId);
+		classLogger.info("Created the virtual environment for engine {}", this.engineId);
 
 		if (createVenvExitCode == 0) {
 			String[] pipInstallCommand = new String[] { PyUtils.appendVenvPipExecutable(this.localVenvVersionFolder),
 					"install", "-r", this.localVenvVersionFolder + "/" + this.requirementsFileName };
 			ProcessBuilder pipProcessBuilder = new ProcessBuilder(pipInstallCommand);
+			pipProcessBuilder.redirectErrorStream(true);
 			Process pipProcess = pipProcessBuilder.start();
-			pipProcess.waitFor();
+			String pipOutput = readOutput(pipProcess);
+			int pipExitCode = pipProcess.waitFor();
+			if (pipExitCode != 0) {
+				classLogger.error("Failed to install {} into venv engine {}, pip ended with exit code {}: {}",
+						this.requirementsFileName, this.engineId, pipExitCode, pipOutput);
+			}
 		}
 
-		classLogger.info("Finished downloading packages for venv " + this.engineId);
+		classLogger.info("Finished downloading packages for venv {}", this.engineId);
 
 		String sitePackagesPath = PyUtils.appendSitePackagesPath(this.localVenvVersionFolder);
 		this.sitePackagesDirectory = new File(sitePackagesPath);
@@ -317,35 +316,10 @@ public class PythonVenvEngine extends AbstractVenvEngine {
 		ProcessBuilder processBuilder = new ProcessBuilder(PyUtils.appendVenvPipExecutable(this.localVenvVersionFolder),
 				"install", packageArgument);
 
-		// Redirect the error stream to the output stream
-		processBuilder.redirectErrorStream(true);
-
-		// Start the process
-
 		if (ClusterUtil.IS_CLUSTER) {
 			Set<String> foldersBeforePipProcess = new HashSet<>(Arrays.asList(this.sitePackagesDirectory.list()));
 
-			Process process = processBuilder.start();
-
-			// Wait for the process to complete
-			int exitCode = process.waitFor();
-
-			// Check the exit code
-			if (exitCode == 0) {
-				classLogger.info("Package installation successful for virtual environment engine " + this.engineId);
-			} else {
-				classLogger.error("Package installation failed with exit code {} for virtual environment engine {}",
-						exitCode, this.engineId);
-
-				// Get the input stream from the process
-				InputStream inputStream = process.getInputStream();
-				// Read the input stream using a BufferedReader and collect lines into a single
-				// string
-				String errorOutput = new BufferedReader(new InputStreamReader(inputStream)).lines()
-						.collect(Collectors.joining(System.lineSeparator()));
-
-				throw new RuntimeException(errorOutput);
-			}
+			changePackages(processBuilder, "installation");
 
 			Set<String> foldersAfterPipProcess = new HashSet<>(Arrays.asList(this.sitePackagesDirectory.list()));
 
@@ -359,27 +333,7 @@ public class PythonVenvEngine extends AbstractVenvEngine {
 			addPackagesToCloudStorage(addedFolders);
 			removePackagesFromCloudStorage(removedFolders);
 		} else {
-			Process process = processBuilder.start();
-
-			// Wait for the process to complete
-			int exitCode = process.waitFor();
-
-			// Check the exit code
-			if (exitCode == 0) {
-				classLogger.info("Package installation successful for virtual environment engine " + this.engineId);
-			} else {
-				classLogger.error("Package installation failed with exit code {} for virtual environment engine {}",
-						exitCode, this.engineId);
-
-				// Get the input stream from the process
-				InputStream inputStream = process.getInputStream();
-				// Read the input stream using a BufferedReader and collect lines into a single
-				// string
-				String errorOutput = new BufferedReader(new InputStreamReader(inputStream)).lines()
-						.collect(Collectors.joining(System.lineSeparator()));
-
-				throw new RuntimeException(errorOutput);
-			}
+			changePackages(processBuilder, "installation");
 		}
 	}
 
@@ -394,60 +348,57 @@ public class PythonVenvEngine extends AbstractVenvEngine {
 		ProcessBuilder processBuilder = new ProcessBuilder(PyUtils.appendVenvPipExecutable(this.localVenvVersionFolder),
 				"uninstall", packageName, "-y");
 
-		// Redirect the error stream to the output stream
-		processBuilder.redirectErrorStream(true);
-
 		if (ClusterUtil.IS_CLUSTER) {
 			Set<String> foldersBeforePipProcess = new HashSet<>(Arrays.asList(this.sitePackagesDirectory.list()));
 
-			// Start the process
-			Process process = processBuilder.start();
-
-			// Wait for the process to complete
-			int exitCode = process.waitFor();
-
-			// Check the exit code
-			if (exitCode == 0) {
-				classLogger.info("Package uninstallation successful for virtual environment engine " + this.engineId);
-			} else {
-				classLogger.error("Package uninstallation failed with exit code {} for virtual environment engine {}",
-						exitCode, this.engineId);
-				// Get the input stream from the process
-				InputStream inputStream = process.getInputStream();
-				// Read the input stream using a BufferedReader and collect lines into a single
-				// string
-				String errorOutput = new BufferedReader(new InputStreamReader(inputStream)).lines()
-						.collect(Collectors.joining(System.lineSeparator()));
-
-				throw new RuntimeException(errorOutput);
-			}
+			changePackages(processBuilder, "uninstallation");
 
 			Set<String> foldersAfterPipProcess = new HashSet<>(Arrays.asList(this.sitePackagesDirectory.list()));
 			Set<String> removedFolders = new HashSet<>(foldersBeforePipProcess);
 			removedFolders.removeAll(foldersAfterPipProcess);
 			removePackagesFromCloudStorage(removedFolders);
 		} else {
-			// Start the process
-			Process process = processBuilder.start();
+			changePackages(processBuilder, "uninstallation");
+		}
+	}
 
-			// Wait for the process to complete
-			int exitCode = process.waitFor();
+	/**
+	 * Runs the pip command that adds or removes a package.
+	 *
+	 * @param processBuilder the pip command
+	 * @param change         what the command does, for the log: installation or
+	 *                       uninstallation
+	 * @throws IOException          if pip cannot be started or its output not read
+	 * @throws InterruptedException if the thread is interrupted while pip runs
+	 * @throws RuntimeException     if pip fails, with everything it printed
+	 */
+	private void changePackages(ProcessBuilder processBuilder, String change) throws IOException, InterruptedException {
+		// errors are part of the output
+		processBuilder.redirectErrorStream(true);
+		Process process = processBuilder.start();
+		String output = readOutput(process);
+		int exitCode = process.waitFor();
+		if (exitCode != 0) {
+			classLogger.error("Package {} failed with exit code {} for virtual environment engine {}", change, exitCode,
+					this.engineId);
+			throw new RuntimeException(output);
+		}
+		classLogger.info("Package {} successful for virtual environment engine {}", change, this.engineId);
+	}
 
-			// Check the exit code
-			if (exitCode == 0) {
-				classLogger.info("Package uninstallation successful for virtual environment engine " + this.engineId);
-			} else {
-				classLogger.error("Package uninstallation failed with exit code {} for virtual environment engine {}",
-						exitCode, this.engineId);
-				// Get the input stream from the process
-				InputStream inputStream = process.getInputStream();
-				// Read the input stream using a BufferedReader and collect lines into a single
-				// string
-				String errorOutput = new BufferedReader(new InputStreamReader(inputStream)).lines()
-						.collect(Collectors.joining(System.lineSeparator()));
-
-				throw new RuntimeException(errorOutput);
-			}
+	/**
+	 * Reads what a process prints until it ends, and closes the stream. Call it
+	 * before {@link Process#waitFor()}: a process stops when nobody reads its
+	 * output and the pipe is full.
+	 *
+	 * @param process the running process
+	 * @return everything it printed
+	 * @throws IOException if the output cannot be read
+	 */
+	private static String readOutput(Process process) throws IOException {
+		try (BufferedReader reader = new BufferedReader(
+				new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+			return reader.lines().collect(Collectors.joining(System.lineSeparator()));
 		}
 	}
 

@@ -47,6 +47,7 @@ import prerna.ds.TinkerFrame;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IDatabaseEngine.DATABASE_TYPE;
 import prerna.engine.api.IHeadersDataRow;
+import prerna.engine.api.IRDFDatabase;
 import prerna.query.querystruct.AbstractFileQueryStruct;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.selectors.IQuerySelector;
@@ -454,8 +455,7 @@ public class TinkerImporter extends AbstractImporter {
 	private boolean processAsFlat(SelectQueryStruct qs) {
 		IDatabaseEngine engine = qs.getEngine();
 		DATABASE_TYPE dbType = engine == null ? null : engine.getDatabaseType();
-		if (dbType == null || dbType == DATABASE_TYPE.TINKER || dbType == DATABASE_TYPE.SESAME
-				|| dbType == DATABASE_TYPE.JENA_TDB) {
+		if (dbType == null || dbType == DATABASE_TYPE.TINKER || IRDFDatabase.isRDFDbType(dbType)) {
 			return false;
 		}
 

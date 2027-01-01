@@ -54,6 +54,7 @@ import org.mockito.Mockito;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import prerna.SemossUnitTest;
+import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
@@ -388,7 +389,8 @@ public class ElasticSearchRestVectorDatasbeEngineUnitTests extends SemossUnitTes
 			
 			// used in vectorCsvTable.generateAndAssignEmbeddings
 			EmbeddingsModelEngineResponse outputMocked = mock(EmbeddingsModelEngineResponse.class);
-			when(modelEmbedder.embeddings(new Vector<String>(), insight, null)).thenReturn(outputMocked);
+			when(modelEmbedder.embeddings(new Vector<String>(), insight,
+					EmbeddingPurposeEnum.DOCUMENT.toParameters())).thenReturn(outputMocked);
 			when(outputMocked.getResponse()).thenReturn(new Vector<List<Double>>());
 
 			List<FileEmbeddingStatus> statuses = new ArrayList<>();
@@ -509,7 +511,8 @@ public class ElasticSearchRestVectorDatasbeEngineUnitTests extends SemossUnitTes
 			
 			// used in vectorCsvTable.generateAndAssignEmbeddings
 			EmbeddingsModelEngineResponse outputMocked = mock(EmbeddingsModelEngineResponse.class);
-			when(modelEmbedder.embeddings(new Vector<String>(), insight, null)).thenReturn(outputMocked);
+			when(modelEmbedder.embeddings(new Vector<String>(), insight,
+					EmbeddingPurposeEnum.DOCUMENT.toParameters())).thenReturn(outputMocked);
 			when(outputMocked.getResponse()).thenReturn(new Vector<List<Double>>());
 
 			hhu.when(() -> HttpHelperUtility.postRequestStringBody(any(String.class), any(Map.class), any(String.class),
@@ -596,7 +599,8 @@ public class ElasticSearchRestVectorDatasbeEngineUnitTests extends SemossUnitTes
 			
 			// mocking getting embeddings
 			EmbeddingsModelEngineResponse responseMocked = mock(EmbeddingsModelEngineResponse.class);
-			when(modelEmbedder.embeddings(Arrays.asList(new String[] {searchStatement}), insight, null)).thenReturn(responseMocked);
+			when(modelEmbedder.embeddings(Arrays.asList(new String[] {searchStatement}), insight,
+					EmbeddingPurposeEnum.QUERY.toParameters())).thenReturn(responseMocked);
 			when(responseMocked.getResponse()).thenReturn(mockedEmbeddingList);
 			
 			

@@ -28,6 +28,7 @@
 package prerna.rpa.quartz.jobs.insight;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -41,9 +42,11 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.TimeZone;
 
+import org.apache.logging.log4j.ThreadContext;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
@@ -55,6 +58,8 @@ import org.quartz.JobKey;
 import org.quartz.Trigger;
 import org.quartz.TriggerBuilder;
 
+import prerna.auth.AuthProvider;
+import prerna.logging.SemossLogUtils;
 import prerna.reactor.scheduler.JobOverlap;
 import prerna.reactor.scheduler.JobRun;
 import prerna.reactor.scheduler.JobRunResult;
@@ -149,6 +154,46 @@ class RunPixelJobFromDBUnitTests {
 			mocks.database.verify(() -> SchedulerDatabaseUtility.jobRunWasGoingAt(anyString(), anyString(), anyLong()),
 					never());
 		}
+	}
+
+	@Test
+	void theLinesARunLogsNameTheJobAndTheUserItRunsAsUntilTheRunEnds() throws Exception {
+		Trigger oneTime = TriggerBuilder.newTrigger().forJob(JOB).build();
+		Map<String, String> duringTheRun = new HashMap<>();
+		ThreadContext.clearMap();
+
+		try (var mocks = new Mocks()) {
+			mocks.database.when(() -> SchedulerDatabaseUtility.insertIntoAuditTrailTable(any())).thenAnswer(call -> {
+				duringTheRun.putAll(ThreadContext.getImmutableContext());
+				return true;
+			});
+			new RunPixelJobFromDB().execute(mocks.context(oneTime, 1, System.currentTimeMillis(), null));
+		}
+
+		assertEquals("job", duringTheRun.get(SemossLogUtils.SCHEDULED_JOB_ID));
+		assertEquals("alice", duringTheRun.get(SemossLogUtils.USER_ID));
+		assertEquals(AuthProvider.NATIVE.getLabel(), duringTheRun.get(SemossLogUtils.USER_TYPE));
+		assertNull(ThreadContext.get(SemossLogUtils.SCHEDULED_JOB_ID));
+		assertNull(ThreadContext.get(SemossLogUtils.USER_ID));
+		assertNull(ThreadContext.get(SemossLogUtils.USER_TYPE));
+	}
+
+	@Test
+	void aRunsLogFieldsNameTheFirstOfTheJobsLogins() {
+		Map<String, String> fields = RunPixelJobFromDB.runLogFields("job", "MICROSOFT:corp:abc-123,NATIVE:alice");
+
+		assertEquals(Map.of(SemossLogUtils.SCHEDULED_JOB_ID, "job", SemossLogUtils.USER_ID, "corp:abc-123",
+				SemossLogUtils.USER_TYPE, AuthProvider.MICROSOFT.getLabel()), fields);
+	}
+
+	@Test
+	void aRunsLogFieldsNameOnlyTheJobWhenItKeepsNoLoginThatCanBeRead() {
+		Map<String, String> onlyTheJob = Map.of(SemossLogUtils.SCHEDULED_JOB_ID, "job");
+
+		assertEquals(onlyTheJob, RunPixelJobFromDB.runLogFields("job", null));
+		assertEquals(onlyTheJob, RunPixelJobFromDB.runLogFields("job", " "));
+		assertEquals(onlyTheJob, RunPixelJobFromDB.runLogFields("job", "alice"));
+		assertEquals(onlyTheJob, RunPixelJobFromDB.runLogFields("job", "NATIVE:"));
 	}
 
 	/**

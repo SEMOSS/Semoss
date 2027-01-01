@@ -121,8 +121,7 @@ public final class SandboxProbe {
 	 * @param interfaces   the internal names of the interfaces it implements
 	 */
 	private SandboxProbe(int version, String internalName, String superName, String[] interfaces) {
-		this.writer.visit(version, Opcodes.ACC_PUBLIC | Opcodes.ACC_SUPER, internalName, null, superName,
-				interfaces);
+		this.writer.visit(version, Opcodes.ACC_PUBLIC | Opcodes.ACC_SUPER, internalName, null, superName, interfaces);
 	}
 
 	/**
@@ -341,8 +340,8 @@ public final class SandboxProbe {
 	}
 
 	/**
-	 * Runs a piece of work the way a platform method runs a callback it was
-	 * handed, so the platform is between the caller and the work on the stack.
+	 * Runs a piece of work the way a platform method runs a callback it was handed,
+	 * so the platform is between the caller and the work on the stack.
 	 *
 	 * @param work the callback
 	 * @return what the callback returned
@@ -353,8 +352,8 @@ public final class SandboxProbe {
 
 	/**
 	 * Begins a platform operation and reads the held engine's name through a
-	 * reactor of the platform, the way a platform method that syncs an engine
-	 * would if a custom reactor reached it.
+	 * reactor of the platform, the way a platform method that syncs an engine would
+	 * if a custom reactor reached it.
 	 *
 	 * @return the engine's name
 	 */
@@ -416,6 +415,36 @@ public final class SandboxProbe {
 			@Override
 			public MethodVisitor visitMethod(int access, String name, String descriptor, String signature,
 					String[] exceptions) {
+				return new MethodVisitor(Opcodes.ASM9) {
+					@Override
+					public void visitMethodInsn(int opcode, String owner, String called, String calledDescriptor,
+							boolean isInterface) {
+						calls.add(owner + "." + called);
+					}
+				};
+			}
+		}, 0);
+		return calls;
+	}
+
+	/**
+	 * Every method one method of a class calls, as {@code owner.name} with the
+	 * owner's internal name.
+	 *
+	 * @param classBytes the class file
+	 * @param method     the method's name
+	 * @param descriptor the method's descriptor, or null for any
+	 * @return the calls, in order; empty when the class does not declare the method
+	 */
+	static List<String> calls(byte[] classBytes, String method, String descriptor) {
+		List<String> calls = new ArrayList<>();
+		new ClassReader(classBytes).accept(new ClassVisitor(Opcodes.ASM9) {
+			@Override
+			public MethodVisitor visitMethod(int access, String name, String declared, String signature,
+					String[] exceptions) {
+				if (!name.equals(method) || (descriptor != null && !declared.equals(descriptor))) {
+					return null;
+				}
 				return new MethodVisitor(Opcodes.ASM9) {
 					@Override
 					public void visitMethodInsn(int opcode, String owner, String called, String calledDescriptor,

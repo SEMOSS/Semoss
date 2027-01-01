@@ -46,6 +46,7 @@ import org.apache.poi.EncryptedDocumentException;
 import org.javatuples.Pair;
 
 import prerna.auth.User;
+import prerna.reactor.agent.skill.SkillStager;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.util.Utility;
 import prerna.io.connector.mail.AttachmentText;
@@ -63,8 +64,9 @@ public final class BrainAttachments {
 	private static final long MB = 1024L * 1024L;
 	// leaves room for the text copy's ".txt" within common file name limits
 	private static final int MAX_NAME_CHARS = 150;
-	// what this chat's folder already holds; downloads never land on a dot path, so it cannot be overwritten
-	private static final String STAGED_FILE = ".claude/attachments.json";
+	// what this chat's folder already holds; downloads never land on a dot path, so
+	// it cannot be overwritten
+	private static final String STAGED_FILE = SkillStager.STAGING_DIR + "/attachments.json";
 	private static final Object STAGED_LOCK = new Object();
 	private static final int DOWNLOADS_AT_ONCE = 2;
 	private static final Map<String, Semaphore> DOWNLOAD_SLOTS = new ConcurrentHashMap<>();
@@ -76,7 +78,8 @@ public final class BrainAttachments {
 	public static Map<String, Object> stage(User user, String folder, String threadId, String messageId,
 			String attachmentId, String attachmentName, String fileName, boolean includeText) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
-		// the assistant asks for many files at once; Graph throttles a mailbox past about 4 requests
+		// the assistant asks for many files at once;
+		// Graph throttles a mailbox past about 4 requests
 		Semaphore slots = DOWNLOAD_SLOTS.computeIfAbsent(owner.getValue0() + "|" + owner.getValue1(),
 				key -> new Semaphore(DOWNLOADS_AT_ONCE));
 		try {
@@ -106,13 +109,15 @@ public final class BrainAttachments {
 				messages, maxBytes);
 	}
 
-	// the attachment is named by id (the UI) or by its file name (the assistant, which sees names)
+	// the attachment is named by id (the UI) or by
+	// its file name (the assistant, which sees names)
 	static Map<String, Object> stage(User user, String ownerId, String ownerType, String folder, String threadId,
 			String messageId, String attachmentId, String attachmentName, String fileName, boolean includeText,
 			BrainMessageSource messages, long maxBytes) {
 		String conversationId = CollaborationUtils.brainEnabled() ? null
 				: BrainThreadMessages.resolveConversationId(ownerId, ownerType, threadId);
-		// the email first: a copy staged from an older email on the thread is not a revised file of the same name
+		// the email first: a copy staged from an older email on the thread is not a
+		// revised file of the same name
 		if ((attachmentId == null || attachmentId.isBlank()) && attachmentName != null && !attachmentName.isBlank()) {
 			messageId = emailWithFile(user, ownerId, ownerType, threadId, conversationId, messageId, attachmentName,
 					messages);
@@ -220,8 +225,9 @@ public final class BrainAttachments {
 		}
 	}
 
-	// the attachment this chat already downloaded, so asking again reuses the file instead of Graph;
-	// the email must still pass today's rules, as for a fresh download
+	// the attachment this chat already downloaded, so asking again reuses the file
+	// instead of Graph; the email must still pass today's rules, as for a fresh
+	// download
 	private static Map<String, Object> reuse(User user, String ownerId, String ownerType, String folder,
 			String threadId, String conversationId, String messageId, String attachmentId, String attachmentName,
 			boolean includeText, BrainMessageSource messages) {
@@ -262,8 +268,8 @@ public final class BrainAttachments {
 		return result;
 	}
 
-	// by attachment id when one is passed, else by the file name the assistant sees on the thread, from the same email
-	// when it is known
+	// by attachment id when one is passed, else by the file name the assistant sees
+	// on the thread, from the same email when it is known
 	@SuppressWarnings("unchecked")
 	private static Map<String, Object> staged(Path dir, String threadId, String messageId, String attachmentId,
 			String attachmentName) {
@@ -279,7 +285,8 @@ public final class BrainAttachments {
 				}
 				if (byId ? attachmentId.equals(entry.get("attachmentId"))
 						: looseName(attachmentName).equals(looseName(String.valueOf(entry.get("name"))))
-								&& (messageId == null || messageId.equalsIgnoreCase(String.valueOf(entry.get("messageId"))))) {
+								&& (messageId == null
+										|| messageId.equalsIgnoreCase(String.valueOf(entry.get("messageId"))))) {
 					return entry;
 				}
 			}
@@ -330,7 +337,8 @@ public final class BrainAttachments {
 		}
 	}
 
-	// the id of the one file attachment on the email with this name; the error lists the names there are
+	// the id of the one file attachment on the email with this name; the error
+	// lists the names there are
 	private static String idByName(User user, String source, String messageId, String attachmentName,
 			BrainMessageSource messages) {
 		if (attachmentName == null || attachmentName.isBlank()) {
@@ -367,14 +375,15 @@ public final class BrainAttachments {
 			return String.valueOf(ids.get(0));
 		}
 		throw new IllegalArgumentException((ids.isEmpty() ? "This email has no attached file named " + attachmentName
-				: "More than one attached file on this email is named " + attachmentName)
-				+ ". Its attached files: " + (names.isEmpty() ? "none" : String.join(", ", names)) + ".");
+				: "More than one attached file on this email is named " + attachmentName) + ". Its attached files: "
+				+ (names.isEmpty() ? "none" : String.join(", ", names)) + ".");
 	}
 
 	/**
-	 * The thread's newest email carrying a file of that name. The assistant names files
-	 * reliably but cannot copy 150-character email ids, so its id is only a hint; the
-	 * passed id is returned unchanged when it is on the thread or nothing matches.
+	 * The thread's newest email carrying a file of that name. The assistant names
+	 * files reliably but cannot copy 150-character email ids, so its id is only a
+	 * hint; the passed id is returned unchanged when it is on the thread or nothing
+	 * matches.
 	 */
 	private static String emailWithFile(User user, String ownerId, String ownerType, String threadId,
 			String conversationId, String messageId, String attachmentName, BrainMessageSource messages) {
@@ -396,18 +405,19 @@ public final class BrainAttachments {
 			return messageId;
 		}
 		String wanted = looseName(attachmentName);
-		String found = ids.stream()
-				.filter(id -> listed.getOrDefault(id, List.of()).stream().anyMatch(
-						item -> "file".equals(item.get("kind")) && wanted.equals(looseName(String.valueOf(item.get("name"))))))
+		String found = ids.stream().filter(id -> listed.getOrDefault(id, List.of()).stream().anyMatch(
+				item -> "file".equals(item.get("kind")) && wanted.equals(looseName(String.valueOf(item.get("name"))))))
 				.findFirst().orElse(null);
 		if (found != null || (messageId != null && !messageId.isBlank())) {
 			return found != null ? found : messageId;
 		}
 		// Graph leaves out an email it could not list (still throttled after retries)
 		if (!listed.keySet().containsAll(ids)) {
-			throw new IllegalStateException("Microsoft is busy and could not list this thread's attachments. Try again.");
+			throw new IllegalStateException(
+					"Microsoft is busy and could not list this thread's attachments. Try again.");
 		}
-		throw new IllegalArgumentException("No email on this thread has an attached file named " + attachmentName + ".");
+		throw new IllegalArgumentException(
+				"No email on this thread has an attached file named " + attachmentName + ".");
 	}
 
 	private static String looseName(String name) {
@@ -437,7 +447,8 @@ public final class BrainAttachments {
 		}
 	}
 
-	// names the file and its email, since a text document reaches the model without a file name
+	// names the file and its email, since a text
+	// document reaches the model without a file name
 	static String header(String name, BrainThreadMessages.Readable email) {
 		StringBuilder out = new StringBuilder("Attachment: ").append(name).append("\nFrom the email");
 		if (email.message().get("subject") instanceof String subject && !subject.isBlank()) {
@@ -456,8 +467,8 @@ public final class BrainAttachments {
 
 	/**
 	 * A Graph attachment of any kind as the UI and the model see it, never with
-	 * bytes: kind is file (bytes on the message), item (an attached email or
-	 * event) or link (a file in OneDrive or SharePoint).
+	 * bytes: kind is file (bytes on the message), item (an attached email or event)
+	 * or link (a file in OneDrive or SharePoint).
 	 */
 	static Map<String, Object> describe(Map<String, Object> attachment) {
 		Map<String, Object> out = new LinkedHashMap<>();
@@ -474,7 +485,8 @@ public final class BrainAttachments {
 		if (type != null) {
 			String value = type.toString();
 			kind = value.endsWith("fileAttachment") ? "file"
-					: value.endsWith("itemAttachment") ? "item" : value.endsWith("referenceAttachment") ? "link" : "other";
+					: value.endsWith("itemAttachment") ? "item"
+							: value.endsWith("referenceAttachment") ? "link" : "other";
 		}
 		out.put("kind", kind);
 		out.put("isInline", Boolean.TRUE.equals(attachment.get("isInline")));

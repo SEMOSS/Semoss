@@ -152,7 +152,7 @@ public final class WorkMainTwin {
 	 * is left out.
 	 */
 	public static String promptBlock(User user) {
-		String identity = CollaborationPrompts.mainTwin(name(user));
+		String identity = CollaborationPrompts.mainTwin(name(user)) + "\n\n" + CollaborationPrompts.MAIN_TWIN_CHATS;
 		String thinking = WorkTwinPersona.forMainTwin(user);
 		return thinking == null ? identity : identity + "\n\n" + thinking;
 	}

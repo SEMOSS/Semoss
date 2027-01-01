@@ -102,7 +102,7 @@ public final class AgentLoopState {
                     : RuntimeTimeContext.resolveZone(null, user == null ? null : user.getZoneId());
         }
         // The owner's own collaboration chat, in a root run with no PPTX
-        // workflow, adds its work item, topics, email threads and drive files to
+        // workflow, adds its topics, email threads and drive files to
         // the note
         User runUser = ctx.getInsight() == null ? null : ctx.getInsight().getUser();
         if (CollaborationUtils.isAssistantRoom(ctx.getRoom()) && runUser != null
@@ -141,7 +141,7 @@ public final class AgentLoopState {
     /**
      * The runtime status note each model call reads after the conversation:
      * the run's budget and phase, then the time, the PPTX workflow's guidance,
-     * and the collaboration chat's work item, topics, email threads and
+     * and the collaboration chat's topics, email threads and
      * changed drive files, each when there is one.
      */
     String runtimeContext() {
@@ -152,14 +152,12 @@ public final class AgentLoopState {
         String topics = (topicRoom == null || !CollaborationUtils.brainEnabled()) ? null
                 : BrainTopicBrief.runtimeNote(topicUser, topicRoom);
         String threads = threadBrief == null ? null : threadBrief.next();
-        String work = topicRoom == null ? null : prerna.collaboration.WorkTaskBrief.runtimeNote(topicUser, topicRoom);
         String files = driveFiles == null ? null : driveFiles.next();
         // The budget and phase first, then each section that has text, between
         // the status markers
         return "[SEMOSS runtime status]\n" + progress.guidance()
                 + (currentTimeZone == null ? "" : "\n" + RuntimeTimeContext.capture(currentTimeZone).guidance())
                 + (pptxWorkflow == null ? "" : "\n" + pptxWorkflow.guidance(iterations))
-                + (work == null ? "" : "\n" + work)
                 + (topics == null ? "" : "\n" + topics)
                 + (threads == null ? "" : "\n" + threads)
                 + (files == null ? "" : "\n" + files)

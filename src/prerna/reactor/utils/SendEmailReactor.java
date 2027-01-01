@@ -50,7 +50,14 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.SocialPropertiesUtil;
 import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
+/**
+ * Sends an email to the to, cc and bcc recipients. It goes through the mail
+ * server of the instance, or through the one the caller names with its host and
+ * port. The message is text or HTML, is passed in or read from a file, and can
+ * be a mustache template. Returns whether the mail server took the email.
+ */
 public class SendEmailReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(SendEmailReactor.class);
@@ -97,21 +104,17 @@ public class SendEmailReactor extends AbstractReactor {
 		}
 		String message = this.keyValue.get(EMAIL_MESSAGE);
 		if (message == null || (message = message.trim()).isEmpty()) {
-			String messageFileLocation = null;
-			try {
-				messageFileLocation = Utility.normalizePath(UploadInputUtility.getFilePath(this.store, this.insight));
-			} catch (IllegalArgumentException e) {
-				// ignore
-			}
-			if (messageFileLocation != null) {
-				File messageFile = new File(messageFileLocation);
-				if (messageFile.exists() && messageFile.isFile()) {
-					try {
-						message = FileUtils.readFileToString(messageFile, "UTF-8");
-					} catch (IOException e) {
-						classLogger.error("Could not read the message file {}", messageFile, e);
-						throw new IllegalArgumentException("Error reading message file. Check logs for details.");
-					}
+			GenRowStruct messageFileGrs = this.store.getGenRowStruct(UploadInputUtility.FILE_PATH);
+			if (messageFileGrs != null && !messageFileGrs.isEmpty()) {
+				File messageFile = new File(UploadInputUtility.getFilePath(this.store, this.insight));
+				if (!messageFile.isFile()) {
+					throw new IllegalArgumentException("No message file exists at: " + messageFileGrs.get(0));
+				}
+				try {
+					message = FileUtils.readFileToString(messageFile, "UTF-8");
+				} catch (IOException e) {
+					classLogger.error("Could not read the message file {}", messageFile, e);
+					throw new IllegalArgumentException("Error reading message file. Check logs for details.", e);
 				}
 			}
 		} else if (Boolean.parseBoolean(this.keyValue.get(EMAIL_MESSAGE_ENCODED) + "")) {
@@ -127,7 +130,7 @@ public class SendEmailReactor extends AbstractReactor {
 				throw new IllegalArgumentException(
 						"Invalid mustache template or variables. Detailed error message = " + e.getMessage(), e);
 			}
-			classLogger.error("Generating final html as: " + message);
+			classLogger.debug("Filled the mustache template of the email");
 		}
 
 		String[] to = getEmailRecipients(EMAIL_TO_RECEIVER);
@@ -179,25 +182,28 @@ public class SendEmailReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Open a mail server connection for the passed in inputs, used for a single
-	 * send and never put in the catalog.
+	 * Opens a connection to a mail server that is used for one send and never put
+	 * in the catalog.
 	 *
-	 * The connection is an SMTPFunctionEngine opened against these inputs rather
-	 * than jakarta.mail properties assembled here, so a one time send gets the same
-	 * TLS handling as any other mail connection.
+	 * <p>
+	 * The connection is an {@link SMTPFunctionEngine}, so a one time send gets the
+	 * same TLS handling as any other mail connection.
+	 * </p>
 	 *
-	 * @param smtpHost
-	 * @param smtpPort
-	 * @param username
-	 * @param password
-	 * @return
+	 * @param smtpHost the host of the mail server
+	 * @param smtpPort the port of the mail server
+	 * @param username the user to sign in as, or null for none
+	 * @param password the password, or null for none
+	 * @return the open connection
+	 * @throws IllegalArgumentException when the host or port is missing or blank,
+	 *                                  or the server does not answer
 	 */
 	private SMTPFunctionEngine constructOneTimeEngine(String smtpHost, String smtpPort, String username,
 			String password) {
-		if (smtpHost == null) {
+		if (ValueUtils.isBlank(smtpHost)) {
 			throw new IllegalArgumentException("Need to define " + SMTP_HOST);
 		}
-		if (smtpPort == null) {
+		if (ValueUtils.isBlank(smtpPort)) {
 			throw new IllegalArgumentException("Need to define " + SMTP_PORT);
 		}
 
@@ -207,9 +213,8 @@ public class SendEmailReactor extends AbstractReactor {
 
 		// a call that passes credentials is talking to a real relay, so it gets
 		// encrypted, on the implicit ssl port if that is the one it asked for. a
-		// call that passes none is the plaintext internal relay case this reactor
-		// has always allowed, and silently requiring TLS would break it. either way
-		// smtpSecurity lets the caller say so outright
+		// call that passes none is talking to an internal relay, which takes plain
+		// connections. either way smtpSecurity lets the caller say so outright
 		String security = this.keyValue.get(SMTP_SECURITY);
 		if (security == null || (security = security.trim()).isEmpty()) {
 			if (username == null || password == null) {
@@ -230,12 +235,18 @@ public class SendEmailReactor extends AbstractReactor {
 		try {
 			return SMTPFunctionEngine.openTransientEngine(ONE_TIME_ENGINE_ID, props);
 		} catch (Exception e) {
-			classLogger.error("Error connecting to the mail server " + smtpHost + ":" + smtpPort, e);
+			classLogger.error("Error connecting to the mail server {}:{}", smtpHost, smtpPort, e);
 			throw new IllegalArgumentException(
 					"Error occurred connecting to the smtp server defined. Detailed error: " + e.getMessage(), e);
 		}
 	}
 
+	/**
+	 * Reads the recipients the caller gave under a key.
+	 *
+	 * @param recipientKey the key of the to, cc or bcc recipients
+	 * @return the addresses, or null when none were given
+	 */
 	private String[] getEmailRecipients(String recipientKey) {
 		GenRowStruct grs = this.store.getGenRowStruct(recipientKey);
 		if (grs != null) {
@@ -253,6 +264,12 @@ public class SendEmailReactor extends AbstractReactor {
 		return null;
 	}
 
+	/**
+	 * Finds the files to attach. Each one is an export of the insight, a file
+	 * reference with the space it is in, or a path in the insight folder.
+	 *
+	 * @return the paths of the files on the server, or null when none were named
+	 */
 	private String[] getAttachmentLocations() {
 		GenRowStruct grs = this.store.getGenRowStruct(ATTACHMENTS);
 		if (grs != null) {
@@ -265,7 +282,7 @@ public class SendEmailReactor extends AbstractReactor {
 					FileReference fileRef = (FileReference) noun.getValue();
 					input[i] = UploadInputUtility.getFilePath(this.insight, fileRef);
 				} else {
-					input[i] = grs.getNoun(i).getValue().toString();
+					input[i] = getInsightFile(noun.getValue().toString()).getPath();
 				}
 			}
 			return input;
@@ -273,6 +290,13 @@ public class SendEmailReactor extends AbstractReactor {
 		return null;
 	}
 
+	/**
+	 * Reads the variables for the mustache template, from their key or else from
+	 * the first map in the input.
+	 *
+	 * @return the variables by name, or null when none were given
+	 * @throws IllegalArgumentException when the value under the key is not a map
+	 */
 	private Map<String, Object> mustacheVariables() {
 		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.MUSTACHE_VARMAP.getKey());
 		if (grs != null && !grs.isEmpty()) {
@@ -306,12 +330,13 @@ public class SendEmailReactor extends AbstractReactor {
 				.key(EMAIL_MESSAGE, "The message of the email to send.")
 				.key(EMAIL_MESSAGE_ENCODED, key -> key.type(Boolean.class).description(
 						"Has the message of the email been passed in encoded using <encode></encode> blocks. Default false"))
-				.key(MESSAGE_HTML, key -> key.type(Boolean.class).description("Boolean is the message is html"))
-				.key(EMAIL_TO_RECEIVER, key -> key.list(String.class).description("The to receipient(s) of the email."))
-				.key(EMAIL_CC_RECEIVER, key -> key.list(String.class).description("The cc receipient(s) of the email."))
+				.key(MESSAGE_HTML, key -> key.type(Boolean.class).description("Whether the message is html"))
+				.key(EMAIL_TO_RECEIVER, key -> key.list(String.class).description("The to recipient(s) of the email."))
+				.key(EMAIL_CC_RECEIVER, key -> key.list(String.class).description("The cc recipient(s) of the email."))
 				.key(EMAIL_BCC_RECEIVER,
-						key -> key.list(String.class).description("The bcc receipient(s) of the email."))
-				.key(ATTACHMENTS, key -> key.list(String.class).description("The file path of email attachments"));
+						key -> key.list(String.class).description("The bcc recipient(s) of the email."))
+				.key(ATTACHMENTS, key -> key.list(String.class)
+						.description("The files to attach, as paths relative to the insight folder."));
 	}
 
 }

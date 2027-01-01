@@ -400,7 +400,7 @@ public class InsightUtility {
 						InsightFile insightFile = fileExports.get(fileKey);
 						if (insightFile.isDeleteOnInsightClose()) {
 							try {
-								File f = new File(Utility.normalizePath(insightFile.getFilePath()));
+								File f = new File(insight.getInsightFileLocation(insightFile));
 								f.delete();
 								classLogger.debug("Successfully deleted export file used in insight {}", f.getName());
 							} catch (Exception e) {
@@ -464,9 +464,13 @@ public class InsightUtility {
 				if (fileData != null && !fileData.isEmpty()) {
 					for (int fileIdx = 0; fileIdx < fileData.size(); fileIdx++) {
 						InsightFile file = fileData.get(fileIdx);
-						File f = new File(file.getFilePath());
-						f.delete();
-						classLogger.debug("Successfully deleted File used in insight {}", file.getFilePath());
+						try {
+							File f = new File(insight.getInsightFileLocation(file));
+							f.delete();
+							classLogger.debug("Successfully deleted File used in insight {}", file.getFilePath());
+						} catch (IllegalArgumentException e) {
+							classLogger.warn("Kept a file used in the insight, since a link leads to it", e);
+						}
 					}
 				}
 			}
@@ -932,7 +936,7 @@ public class InsightUtility {
 		Map<String, InsightPanel> insightPanels = insight.getInsightPanels();
 		for (String key : insightPanels.keySet()) {
 			InsightPanel panel = insightPanels.get(key);
-			if (panel.getTempFitlerModelFrame() == frame) {
+			if (panel.getTempFilterModelFrame() == frame) {
 				panel.getTempFilterModelGrf().clear();
 			}
 		}

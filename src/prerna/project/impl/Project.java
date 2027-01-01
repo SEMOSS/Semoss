@@ -228,7 +228,7 @@ public class Project implements IProject {
 				if (user != null && user.getAccessToken(this.gitProvider) != null) {
 					token = user.getAccessToken(this.gitProvider).getAccess_token();
 				}
-				NounMetadata retNoun = GitPushUtils.clone(this.projectVersionFolder, this.projectGitRepo, token,
+				NounMetadata retNoun = GitPushUtils.clone(this.projectVersionFolder, this.projectGitRepo, null, token,
 						this.gitProvider, false);
 				if (retNoun.getNounType() == PixelDataType.ERROR) {
 					throw new SemossPixelException(retNoun);

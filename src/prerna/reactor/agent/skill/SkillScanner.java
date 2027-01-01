@@ -38,15 +38,19 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import prerna.util.Utility;
+
 /**
  * Scans a working directory for Anthropic-style skills and returns a
  * deduplicated catalog of {@code {name, path, directory, description}}.
  *
  * <p>
- * This is the single reusable home for the discovery logic that used to live
- * inside the {@code Agent_Tools} {@code ListSkill} reactor. Under each base
- * folder (root, {@code client/}, {@code java/}, {@code py/}) it checks
- * {@code .skills/}, {@code .agents/skills/}, {@code .agents/skill/},
+ * Every feature that needs to know which skills are there uses this scan. Under
+ * each base folder (root, {@code client/}, {@code java/}, {@code py/}) it
+ * checks {@code .skills/}, {@code .agents/skills/}, {@code .agents/skill/},
  * {@code .claude/skills/}, and {@code .claude/skill/} for a
  * {@code <name>/SKILL.md}. Skills are deduplicated by folder name with the same
  * first-match-wins precedence as the {@code LoadSkill} tool.
@@ -65,8 +69,12 @@ import java.util.stream.Stream;
  */
 public final class SkillScanner {
 
+	private static final Logger classLogger = LogManager.getLogger(SkillScanner.class);
+
 	private static final int DESCRIPTION_PREVIEW_BYTES = 4 * 1024;
 	private static final int DESCRIPTION_MAX_CHARS = 200;
+	/** Files of a skill larger than this are listed without their content */
+	private static final long MAX_FILE_BYTES = 256 * 1024;
 
 	/** Base folders searched for skills, in priority order - first match wins. */
 	public static final String[] SKILL_BASE_DIRS = { "", "client", "java", "py" };
@@ -74,7 +82,9 @@ public final class SkillScanner {
 	/**
 	 * Skill host folders checked under each base folder. Plural paths come first to
 	 * match existing rooms; singular aliases follow for users who naturally create
-	 * {@code .agents/skill} or {@code .claude/skill}.
+	 * {@code .agents/skill} or {@code .claude/skill}. These are all the folders a
+	 * skill may be kept in; {@link SkillStager#STAGED_SKILLS_DIR}, the one attached
+	 * skills are staged into, has to be among them.
 	 */
 	public static final String[] SKILL_HOST_DIRS = { ".skills", ".agents/skills", ".agents/skill", ".claude/skills",
 			".claude/skill" };
@@ -90,6 +100,7 @@ public final class SkillScanner {
 	 *
 	 * @param workingDir the agent's working directory (the same path
 	 *                   {@link SkillStager} stages into)
+	 * @return the skills found, in scan order, without their content or files
 	 */
 	public static List<DiscoveredSkill> scan(String workingDir) {
 		return scan(workingDir, false);
@@ -105,6 +116,7 @@ public final class SkillScanner {
 	 * @param workingDir     the agent's working directory (the same path
 	 *                       {@link SkillStager} stages into)
 	 * @param includeContent whether to also read each skill's body content
+	 * @return the skills found, in scan order
 	 */
 	public static List<DiscoveredSkill> scan(String workingDir, boolean includeContent) {
 		return scan(workingDir, includeContent, false);
@@ -114,13 +126,15 @@ public final class SkillScanner {
 	 * Variant of {@link #scan(String, boolean)} that, when {@code includeAll} is
 	 * {@code true}, also crawls every other file under each skill's directory into
 	 * {@link DiscoveredSkill#getFiles()} (each file's path/directory relative to
-	 * the working directory, with full content). {@code includeAll} implies
-	 * content: each {@link DiscoveredSkill#getContent()} is populated regardless of
+	 * the working directory, with its content). {@code includeAll} implies content:
+	 * each {@link DiscoveredSkill#getContent()} is populated regardless of
 	 * {@code includeContent}.
 	 *
 	 * @param workingDir     the agent's working directory
 	 * @param includeContent whether to read each skill's SKILL.md body
 	 * @param includeAll     whether to also crawl the rest of each skill folder
+	 * @return the skills found, in scan order; empty when {@code workingDir} is
+	 *         blank or holds none
 	 */
 	public static List<DiscoveredSkill> scan(String workingDir, boolean includeContent, boolean includeAll) {
 		List<DiscoveredSkill> result = new ArrayList<>();
@@ -150,6 +164,10 @@ public final class SkillScanner {
 						continue;
 					}
 					String relPath = toRelative(root, skillMd.getAbsolutePath());
+					if (new File(relPath).isAbsolute()) {
+						// a link makes it a file outside the working directory
+						continue;
+					}
 					String relDir = toRelative(root, child.getAbsolutePath());
 					String description = readDescription(skillMd);
 					boolean readContent = includeContent || includeAll;
@@ -166,6 +184,8 @@ public final class SkillScanner {
 	/**
 	 * The relative host paths {@link #scan} probes, in scan order (every base x
 	 * host combination). Useful for "no skills found, checked: ..." diagnostics.
+	 *
+	 * @return the paths, relative to the working directory
 	 */
 	public static List<String> candidateHostPaths() {
 		List<String> paths = new ArrayList<>(SKILL_BASE_DIRS.length * SKILL_HOST_DIRS.length);
@@ -181,6 +201,10 @@ public final class SkillScanner {
 
 	/**
 	 * Normalizes a filesystem path: canonical, forward slashes, no trailing slash.
+	 * When the canonical path cannot be worked out, only the slashes are changed.
+	 *
+	 * @param path the path, or null
+	 * @return the normalized path, or empty for null
 	 */
 	private static String normalizePath(String path) {
 		if (path == null) {
@@ -199,7 +223,12 @@ public final class SkillScanner {
 
 	/**
 	 * Returns {@code absolutePath} relative to {@code root}, or the normalized
-	 * absolute path if outside.
+	 * absolute path if outside. Links are followed first, so a link out of the root
+	 * gives an absolute path.
+	 *
+	 * @param root         the working directory, from {@link #normalizePath}
+	 * @param absolutePath the path to shorten
+	 * @return the relative path, {@code .} for the root itself, or an absolute path
 	 */
 	private static String toRelative(String root, String absolutePath) {
 		String normalized = normalizePath(absolutePath);
@@ -212,6 +241,13 @@ public final class SkillScanner {
 		return normalized;
 	}
 
+	/**
+	 * Joins a base folder and a skill host folder into one relative path.
+	 *
+	 * @param baseDir one of {@link #SKILL_BASE_DIRS}, empty for the root
+	 * @param hostDir one of {@link #SKILL_HOST_DIRS}
+	 * @return the host folder's path, relative to the working directory
+	 */
 	private static String joinHostPath(String baseDir, String hostDir) {
 		if (baseDir == null || baseDir.isEmpty()) {
 			return hostDir;
@@ -222,6 +258,10 @@ public final class SkillScanner {
 	/**
 	 * Reads the head of SKILL.md and pulls a one-liner from frontmatter or the
 	 * first body line.
+	 *
+	 * @param skillMd the skill's {@code SKILL.md}
+	 * @return the one-liner, cut with {@link #clip}, or empty when there is none or
+	 *         the file cannot be read
 	 */
 	private static String readDescription(File skillMd) {
 		try {
@@ -257,10 +297,9 @@ public final class SkillScanner {
 				}
 			}
 
-			// 2. First non-blank, non-frontmatter, non-H1 line.
+			// 2. First body line that is not blank and not a heading
 			boolean inFrontmatter = lines.length > 0 && "---".equals(lines[0].trim());
 			boolean closedFrontmatter = !inFrontmatter;
-			boolean sawH1 = false;
 			for (int i = inFrontmatter ? 1 : 0; i < lines.length; i++) {
 				String trimmed = lines[i].trim();
 				if (!closedFrontmatter) {
@@ -273,10 +312,6 @@ public final class SkillScanner {
 					continue;
 				}
 				if (trimmed.startsWith("#")) {
-					if (!sawH1 && trimmed.startsWith("# ")) {
-						sawH1 = true;
-						continue;
-					}
 					continue;
 				}
 				return clip(trimmed);
@@ -287,6 +322,13 @@ public final class SkillScanner {
 		}
 	}
 
+	/**
+	 * Shortens a description that is longer than {@link #DESCRIPTION_MAX_CHARS},
+	 * with {@code ...} at the cut.
+	 *
+	 * @param s the description, or null
+	 * @return the short form, or empty for null
+	 */
 	private static String clip(String s) {
 		if (s == null) {
 			return "";
@@ -303,6 +345,9 @@ public final class SkillScanner {
 	 * Leading blank lines after the frontmatter are dropped and trailing whitespace
 	 * trimmed. Returns {@code ""} on read failure or when the frontmatter is opened
 	 * but never closed.
+	 *
+	 * @param skillMd the skill's {@code SKILL.md}
+	 * @return the body, with a line feed between the lines
 	 */
 	private static String readBody(File skillMd) {
 		try {
@@ -344,12 +389,19 @@ public final class SkillScanner {
 	/**
 	 * Crawls every file under {@code skillDir} (recursively, excluding the
 	 * top-level {@code SKILL.md}, which is already exposed via
-	 * {@link DiscoveredSkill#getContent()}) into a list of {@link SkillFile}s. Each
-	 * file's {@link SkillFile#getPath()} and {@link SkillFile#getDirectory()} are
-	 * relative to the working directory {@code root} (forward slashes), mirroring
-	 * the top-level skill fields; content is the full UTF-8 file. Directories are
-	 * not emitted on their own, so a genuinely empty directory is not represented.
-	 * Best-effort; symlinks are not followed.
+	 * {@link DiscoveredSkill#getContent()}, and the sidecar {@link SkillStager}
+	 * keeps next to it) into a list of {@link SkillFile}s. Each file's
+	 * {@link SkillFile#getPath()} and {@link SkillFile#getDirectory()} are relative
+	 * to the working directory {@code root} (forward slashes), mirroring the
+	 * top-level skill fields; content is the full UTF-8 file, or empty for one
+	 * larger than {@link #MAX_FILE_BYTES}. Directories are not emitted on their
+	 * own, so a genuinely empty directory is not represented. Best-effort; a linked
+	 * folder is not entered, and a file that a link takes from outside the working
+	 * directory is left out.
+	 *
+	 * @param skillDir the skill's folder
+	 * @param root     the working directory, from {@link #normalizePath}
+	 * @return the files, sorted by path
 	 */
 	private static List<SkillFile> crawlFiles(File skillDir, String root) {
 		List<SkillFile> files = new ArrayList<>();
@@ -359,25 +411,42 @@ public final class SkillScanner {
 				if (p.equals(skillRoot) || Files.isDirectory(p)) {
 					return;
 				}
-				// skip the main SKILL.md at the skill-folder root - it is already in
-				// getContent()
-				if (Skill.SKILL_FILE.equals(p.getFileName().toString()) && skillRoot.equals(p.getParent())) {
+				// skip the main SKILL.md at the skill-folder root, which is already in
+				// getContent(), and the sidecar the platform keeps next to it
+				String fileName = p.getFileName().toString();
+				if (skillRoot.equals(p.getParent())
+						&& (Skill.SKILL_FILE.equals(fileName) || SkillStager.SKILL_META_FILE.equals(fileName))) {
 					return;
 				}
 				File f = p.toFile();
 				String filePath = toRelative(root, f.getAbsolutePath());
+				if (new File(filePath).isAbsolute()) {
+					// a link makes it a file outside the working directory
+					return;
+				}
 				String fileDir = toRelative(root, f.getParentFile().getAbsolutePath());
 				files.add(new SkillFile(filePath, fileDir, readFile(f)));
 			});
 		} catch (Exception e) {
 			// best-effort; return whatever was gathered
+			classLogger.warn("Failed to list every file of the skill in {}", Utility.cleanLogString(skillDir.getPath()),
+					e);
 		}
 		return files;
 	}
 
-	/** Reads a file's full content as UTF-8. Returns {@code ""} on failure. */
+	/**
+	 * Reads a file's full content as UTF-8.
+	 *
+	 * @param file the file
+	 * @return its content, or empty when it cannot be read or is larger than
+	 *         {@link #MAX_FILE_BYTES}
+	 */
 	private static String readFile(File file) {
 		try {
+			if (Files.size(file.toPath()) > MAX_FILE_BYTES) {
+				return "";
+			}
 			return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
 		} catch (Exception e) {
 			return "";
@@ -397,14 +466,44 @@ public final class SkillScanner {
 		private final String content;
 		private final List<SkillFile> files;
 
+		/**
+		 * Creates a skill without its body content and its other files.
+		 *
+		 * @param name        the name of the skill's folder
+		 * @param path        the path of its {@code SKILL.md}
+		 * @param directory   the path of its folder
+		 * @param description the one-line description
+		 */
 		DiscoveredSkill(String name, String path, String directory, String description) {
 			this(name, path, directory, description, null, null);
 		}
 
+		/**
+		 * Creates a skill without its other files.
+		 *
+		 * @param name        the name of the skill's folder
+		 * @param path        the path of its {@code SKILL.md}
+		 * @param directory   the path of its folder
+		 * @param description the one-line description
+		 * @param content     the body of its {@code SKILL.md}, or null when it was not
+		 *                    asked for
+		 */
 		DiscoveredSkill(String name, String path, String directory, String description, String content) {
 			this(name, path, directory, description, content, null);
 		}
 
+		/**
+		 * Creates a skill with everything the scan read.
+		 *
+		 * @param name        the name of the skill's folder
+		 * @param path        the path of its {@code SKILL.md}
+		 * @param directory   the path of its folder
+		 * @param description the one-line description
+		 * @param content     the body of its {@code SKILL.md}, or null when it was not
+		 *                    asked for
+		 * @param files       the other files in its folder, or null when they were not
+		 *                    asked for
+		 */
 		DiscoveredSkill(String name, String path, String directory, String description, String content,
 				List<SkillFile> files) {
 			this.name = name;
@@ -458,6 +557,14 @@ public final class SkillScanner {
 		private final String directory;
 		private final String content;
 
+		/**
+		 * Creates a file with its content.
+		 *
+		 * @param path      the path of the file
+		 * @param directory the path of the folder it is in
+		 * @param content   its full content as UTF-8 text, or empty when it was not
+		 *                  read
+		 */
 		SkillFile(String path, String directory, String content) {
 			this.path = path;
 			this.directory = directory;

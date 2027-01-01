@@ -29,15 +29,19 @@ package prerna.engine.api;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.AccessPermissionEnum;
+import prerna.engine.impl.SmssFile;
 import prerna.logging.IgnoreEngineLogging;
 import prerna.util.Constants;
-import prerna.util.InternalUtility;
+import prerna.util.EngineSyncUtility;
+import prerna.util.ProjectSyncUtility;
 
 public interface IEngine extends Closeable {
 
@@ -173,7 +177,8 @@ public interface IEngine extends Closeable {
 	/**
 	 * Saves one setting an editor may change, such as {@link #PIPELINE} or
 	 * {@link Constants#MCP_ENABLED}, to the engine's smss file and its open
-	 * settings. Every other setting is changed by an owner, through the smss.
+	 * settings, under the engine's or project's lock. Every other setting is
+	 * changed by an owner, through the smss.
 	 *
 	 * @param key   the setting, one of {@link #SETTINGS_EDITORS_CHANGE}
 	 * @param value its new value
@@ -188,10 +193,18 @@ public interface IEngine extends Closeable {
 			throw new IllegalArgumentException(
 					"Only the engine's owners can change the setting " + key + ", through its smss");
 		}
-		InternalUtility.changePropertiesFileValue(getSmssFilePath(), key, value);
-		Properties smssProp = getSmssProp();
-		if (smssProp != null) {
-			smssProp.setProperty(key, value);
+		// Every save of this smss holds this lock, so two at once keep both changes
+		ReentrantLock lock = getCatalogType() == CATALOG_TYPE.PROJECT ? ProjectSyncUtility.getProjectLock(getEngineId())
+				: EngineSyncUtility.getEngineLock(getEngineId());
+		lock.lock();
+		try {
+			SmssFile.update(Path.of(getSmssFilePath()), key, value);
+			Properties smssProp = getSmssProp();
+			if (smssProp != null) {
+				smssProp.setProperty(key, value);
+			}
+		} finally {
+			lock.unlock();
 		}
 	}
 

@@ -56,6 +56,7 @@ import com.google.gson.reflect.TypeToken;
 
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
+import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
 import prerna.engine.impl.CaseInsensitiveProperties;
@@ -272,10 +273,7 @@ public class MilvusVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	@Override
 	public void removeDocument(List<String> fileNames, Map<String, Object> parameters) throws Exception {
-		String indexClass = this.defaultIndexClass;
-		if (parameters.containsKey("indexClass")) {
-			indexClass = (String) parameters.get("indexClass");
-		}
+		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
 
 		final String DOCUMENT_FOLDER = this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass
 				+ FILE_SEPARATOR + AbstractVectorDatabaseEngine.DOCUMENTS_FOLDER_NAME;
@@ -342,8 +340,8 @@ public class MilvusVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		}
 
 		IModelEngine engine = Utility.getModel(this.embedderEngineId);
-		EmbeddingsModelEngineResponse embeddingsResponse = engine
-				.embeddings(Arrays.asList(new String[] { searchStatement }), insight, null);
+		EmbeddingsModelEngineResponse embeddingsResponse = engine.embeddings(
+				Arrays.asList(new String[] { searchStatement }), insight, EmbeddingPurposeEnum.QUERY.toParameters());
 		JsonObject search = new JsonObject();
 		search.addProperty("collectionName", this.collectionName);
 		search.addProperty("limit", limit);
@@ -359,7 +357,7 @@ public class MilvusVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		List<IQueryFilter> filters = null;
 		List<IQueryFilter> metaFilters = null;
 		StringBuilder filterBuilder = new StringBuilder();
-		MilvusVectorQueryFitlerTranslationHelper dbfilter = new MilvusVectorQueryFitlerTranslationHelper();
+		MilvusVectorQueryFilterTranslationHelper dbfilter = new MilvusVectorQueryFilterTranslationHelper();
 
 		if (parameters.containsKey(AbstractVectorDatabaseEngine.FILTERS_KEY)) {
 			filters = (List<IQueryFilter>) parameters.get(AbstractVectorDatabaseEngine.FILTERS_KEY);
@@ -410,10 +408,7 @@ public class MilvusVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	@Override
 	public List<Map<String, Object>> listDocuments(Map<String, Object> parameters) {
-		String indexClass = this.defaultIndexClass;
-		if (parameters.containsKey("indexClass")) {
-			indexClass = (String) parameters.get("indexClass");
-		}
+		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
 
 		File documentsDir = new File(this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass + FILE_SEPARATOR
 				+ DOCUMENTS_FOLDER_NAME);

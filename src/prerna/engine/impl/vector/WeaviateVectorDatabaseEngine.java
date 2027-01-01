@@ -62,6 +62,7 @@ import io.weaviate.client6.v1.api.collections.query.QueryMetadata;
 import io.weaviate.client6.v1.api.collections.query.QueryResponse;
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
+import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
 import prerna.engine.impl.CaseInsensitiveProperties;
@@ -351,10 +352,7 @@ public class WeaviateVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	@Override
 	public void removeDocument(List<String> fileNames, Map<String, Object> parameters) throws IOException {
-		String indexClass = this.defaultIndexClass;
-		if (parameters.containsKey("indexClass")) {
-			indexClass = (String) parameters.get("indexClass");
-		}
+		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
 
 		List<String> sourceNames = new ArrayList<>();
 		for (String document : fileNames) {
@@ -416,7 +414,7 @@ public class WeaviateVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 		List<Map<String, Object>> retOut = new ArrayList<>();
 
-		float[] vector = toFloatArray(getEmbeddingsFloat(searchStatement, insight));
+		float[] vector = toFloatArray(getEmbeddingsFloat(searchStatement, insight, EmbeddingPurposeEnum.QUERY));
 		int resultLimit = limit.intValue();
 
 		// optional content + metadata filters translated into a single weaviate filter
@@ -492,10 +490,7 @@ public class WeaviateVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	@Override
 	public List<Map<String, Object>> listDocuments(Map<String, Object> parameters) {
-		String indexClass = this.defaultIndexClass;
-		if (parameters.containsKey("indexClass")) {
-			indexClass = (String) parameters.get("indexClass");
-		}
+		String indexClass = VectorDatabaseUtils.getIndexClass(parameters, this.defaultIndexClass);
 
 		// pull the distinct Source values from weaviate by grouping on the source
 		// property, then enrich each with size/last modified from the filesystem

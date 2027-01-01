@@ -30,7 +30,6 @@ package prerna.poi.main.helper;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
 import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +43,7 @@ import com.univocity.parsers.csv.CsvParser;
 import com.univocity.parsers.csv.CsvParserSettings;
 
 import prerna.algorithm.api.SemossDataType;
+import prerna.date.DateColumnFormat;
 import prerna.date.SemossDate;
 import prerna.om.HeadersException;
 import prerna.util.ArrayUtilityMethods;
@@ -301,14 +301,15 @@ public class CSVFileHelper {
 	}
 
 	/**
-	 * Loop through all the data to see what the data types are for each column
-	 * 
-	 * @return
+	 * Predicts each column's type from its first values. A column of dates also
+	 * gets the one pattern that reads all of them, and is text when there is none.
+	 *
+	 * @return for each column, its type and its date pattern, or null for no
+	 *         pattern
 	 */
 	public Object[][] predictTypes() {
 		int numCols = newUniqueCSVHeaders.size();
 		Object[][] predictedTypes = new Object[numCols][3];
-		List<Map<String, Integer>> additionalFormatTracker = new Vector<Map<String, Integer>>(numCols);
 		// loop through cols, and up to 1000 rows
 		FOR_LOOP: for (int colIndex = 0; colIndex < numCols; colIndex++) {
 			// grab the column
@@ -322,8 +323,7 @@ public class CSVFileHelper {
 			int rowCounter = 0;
 			int emptyCounter = 0;
 			SemossDataType type = null;
-			Map<String, Integer> formatTracker = new HashMap<String, Integer>();
-			additionalFormatTracker.add(colIndex, formatTracker);
+			DateColumnFormat dateFormat = new DateColumnFormat();
 
 			String[] row = null;
 			WHILE_LOOP: while (rowCounter < NUM_ROWS_TO_PREDICT_TYPES && (row = parser.parseNext()) != null) {
@@ -342,15 +342,9 @@ public class CSVFileHelper {
 				Object[] prediction = Utility.determineInputType(val);
 				SemossDataType newTypePrediction = (SemossDataType) prediction[1];
 
-				// handle the additional formatting
-				if (prediction[2] != null) {
-					String fValue = prediction[2] + "";
-					if (formatTracker.containsKey(fValue)) {
-						// increase counter by 1
-						formatTracker.put(fValue, new Integer(formatTracker.get(fValue) + 1));
-					} else {
-						formatTracker.put(fValue, new Integer(1));
-					}
+				// each date narrows down the format of the column
+				if (newTypePrediction == SemossDataType.DATE || newTypePrediction == SemossDataType.TIMESTAMP) {
+					dateFormat.add(val);
 				}
 
 				// if we hit a string
@@ -382,8 +376,6 @@ public class CSVFileHelper {
 							// we have a number and something else we dont know
 							// default to string
 							type = SemossDataType.STRING;
-							// clear the tracker so we dont send additional format logic
-							formatTracker.clear();
 							break WHILE_LOOP;
 						}
 					}
@@ -397,8 +389,6 @@ public class CSVFileHelper {
 							// we have a number and something else we dont know
 							// default to string
 							type = SemossDataType.STRING;
-							// clear the tracker so we dont send additional format logic
-							formatTracker.clear();
 							break WHILE_LOOP;
 						}
 					}
@@ -412,8 +402,6 @@ public class CSVFileHelper {
 							// we have a number and something else we dont know
 							// default to string
 							type = SemossDataType.STRING;
-							// clear the tracker so we dont send additional format logic
-							formatTracker.clear();
 							break WHILE_LOOP;
 						}
 					}
@@ -427,8 +415,6 @@ public class CSVFileHelper {
 							// we have a number and something else we dont know
 							// default to string
 							type = SemossDataType.STRING;
-							// clear the tracker so we dont send additional format logic
-							formatTracker.clear();
 							break WHILE_LOOP;
 						}
 					}
@@ -443,26 +429,19 @@ public class CSVFileHelper {
 				type = SemossDataType.STRING;
 			}
 
-			// if format tracking is empty
-			// just add the type to the matrix
-			// and continue
-			if (formatTracker.isEmpty()) {
-				Object[] columnPrediction = new Object[2];
-				columnPrediction[0] = type;
-				predictedTypes[colIndex] = columnPrediction;
-			} else {
-				// format tracker is not empty
-				// need to figure out the date situation
-				if (type == SemossDataType.DATE || type == SemossDataType.TIMESTAMP) {
-					Object[] results = FileHelperUtil.determineDateFormatting(type, formatTracker);
-					predictedTypes[colIndex] = results;
+			Object[] columnPrediction = new Object[2];
+			columnPrediction[0] = type;
+			if (type == SemossDataType.DATE || type == SemossDataType.TIMESTAMP) {
+				String pattern = dateFormat.getPattern();
+				if (pattern == null) {
+					// The dates are written in different formats. Text keeps every value,
+					// where any one pattern would leave out the others.
+					columnPrediction[0] = SemossDataType.STRING;
 				} else {
-					// UGH... how did you get here if you are not a date???
-					Object[] columnPrediction = new Object[2];
-					columnPrediction[0] = type;
-					predictedTypes[colIndex] = columnPrediction;
+					columnPrediction[1] = pattern;
 				}
 			}
+			predictedTypes[colIndex] = columnPrediction;
 		}
 
 		reset(true);

@@ -40,6 +40,10 @@ import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
+/**
+ * Returns the text of a file from the assets folder of an engine. Users who can
+ * only view the engine are limited to its public folder.
+ */
 public class GetEngineAssetsReactor extends AbstractReactor {
 
 	public GetEngineAssetsReactor() {
@@ -67,11 +71,6 @@ public class GetEngineAssetsReactor extends AbstractReactor {
 		if (filePath == null || (filePath = filePath.trim()).isEmpty()) {
 			throw new IllegalArgumentException("Must pass a filePath for the file to retrieve");
 		}
-		filePath = filePath.replace("\\", "/");
-		if (!filePath.startsWith("/")) {
-			filePath = "/" + filePath;
-		}
-		filePath = Utility.normalizePath(filePath);
 		// confine view-only users to the public folder (throws if outside it)
 		filePath = FileSystemUtil.resolveReadableAssetPath(canEdit, filePath);
 

@@ -327,11 +327,11 @@ public final class UserCatalogDependencyGraph {
 			// An edge from the walk down ends at its dependency
 			String edgeTargetId = edgeTargetByEdgeId.getOrDefault(edgeId, link.dependencyId());
 			AccessPermissionEnum delegatedPermission = HIDDEN_DEPENDENTS_ID.equals(edgeTargetId) ? null
-					: SecurityCatalogDependencyUtils.getDelegatedPermission(link.catalogId(), link.catalogType(),
+					: SecurityCatalogDependencyUtils.getDelegatedPermissionForLink(link.catalogId(), link.catalogType(),
 							link.dependencyId(), link.dependencyType(), link.role());
 			UserAccess accessToCatalogItem = permissions.accessTo(link.catalogId(), link.catalogType());
 			boolean canEditCatalogItem = accessToCatalogItem != null
-					&& AccessPermissionEnum.isEditor(accessToCatalogItem.level().getId());
+					&& AccessPermissionEnum.canEdit(accessToCatalogItem.level().getId());
 			Map<String, Object> edge = buildEdge(edgeId, link.catalogId(), edgeTargetId, link.role().name(),
 					link.isAutomatic(), link.name(), link.description());
 			edge.put("isDelegated", delegatedPermission != null);

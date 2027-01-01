@@ -28,6 +28,7 @@
 package prerna.util.git;
 
 import java.io.File;
+import java.nio.file.Path;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -37,14 +38,12 @@ import java.util.Map;
 import java.util.Vector;
 
 import org.apache.commons.io.FilenameUtils;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 
 import prerna.util.Utility;
 
 /**
- * Static utility methods for browsing and describing the files and directories
- * of a project's asset/Git folder. Provides shallow directory listings (
+ * Lists and describes the files and directories of a project's asset/Git
+ * folder. Provides shallow directory listings (
  * {@link #browse(String, String, String)}), flat per-file metadata (
  * {@link #getAssetMetadata(String, String, String, boolean)}), recursive
  * metadata collection with wildcard filtering (
@@ -52,8 +51,6 @@ import prerna.util.Utility;
  * and supporting helpers for date formatting and glob-style matching.
  */
 public class GitAssetUtils {
-
-	private static final Logger classLogger = LogManager.getLogger(GitAssetUtils.class);
 
 	private GitAssetUtils() {
 
@@ -69,7 +66,7 @@ public class GitAssetUtils {
 	 *                  be {@code null}
 	 * @return a map keyed by {@code FILE_LIST}, {@code DIR_LIST}, {@code FILE_DATE}
 	 *         and {@code DIR_DATE} holding the corresponding names and formatted
-	 *         last-modified dates
+	 *         last-modified dates; the lists are empty when there is no such folder
 	 */
 	public static Map<String, List<String>> browse(String gitFolder, String replacer) {
 		return browse(gitFolder, replacer, "");
@@ -99,9 +96,8 @@ public class GitAssetUtils {
 	 * {@code app_assets} directory entry is appended.
 	 *
 	 * @param gitFolder absolute path of the folder whose contents are described
-	 * @param replacer  base path used both to relativize each entry's {@code path}
-	 *                  and, for files/directories, as a substring stripped from the
-	 *                  computed path; may be {@code null}
+	 * @param replacer  absolute path that each entry's {@code path} is made
+	 *                  relative to; not {@code null}
 	 * @param prefix    string prepended to each relativized {@code path}
 	 * @param addApp    when {@code true}, append a synthetic {@code app_assets}
 	 *                  directory entry to the result
@@ -116,9 +112,13 @@ public class GitAssetUtils {
 		if (listOfFiles == null) {
 			return retList;
 		}
-		String repString = ""; // can be $IF
+		Path root = Path.of(replacer.isBlank() ? gitFolder : replacer);
 
 		for (File f : listOfFiles) {
+			// a link that leads out of the folder would show what is elsewhere
+			if (Utility.isLinkOutOfFolder(root, f.toPath())) {
+				continue;
+			}
 			Map<String, Object> fileMap = new HashMap<>();
 			fileMap.put("name", f.getName());
 			fileMap.put("lastModified", getDate(f.lastModified()));
@@ -126,20 +126,8 @@ public class GitAssetUtils {
 			relative = prefix + relative;
 			fileMap.put("path", relative);
 			if (f.isFile()) {
-				String path = f.getAbsolutePath().replace("\\", "/");
-				if (replacer != null) {
-					path = path.replace(replacer, repString);
-				}
-				path = path.replaceFirst("/", "");
-				fileMap.put("type", FilenameUtils.getExtension(path));
+				fileMap.put("type", FilenameUtils.getExtension(f.getName()));
 			} else if (f.isDirectory()) {
-				String path = f.getName().replace("\\", "/");
-				// no hidden files
-				if (!path.startsWith(".")) {
-					if (replacer != null) {
-						path = path.replace(replacer, repString);
-					}
-				}
 				fileMap.put("type", "directory");
 			}
 			retList.add(fileMap);
@@ -165,16 +153,16 @@ public class GitAssetUtils {
 	 * {@code type} (file extension); matching non-hidden directories are also added
 	 * as {@code directory} entries. Non-hidden subdirectories (those not starting
 	 * with {@code .}) are queued in {@code dirList} and processed by recursing on
-	 * the first queued directory until the queue is empty. The {@code dirList} and
-	 * {@code retList} arguments are lazily initialized when {@code null} and are
-	 * mutated in place across the recursion.
+	 * the first queued directory until the queue is empty. A folder that cannot be
+	 * listed adds nothing. The {@code dirList} and {@code retList} arguments are
+	 * lazily initialized when {@code null} and are mutated in place across the
+	 * recursion.
 	 *
 	 * @param gitFolder absolute path of the folder to scan on this invocation
 	 * @param extn      glob-style pattern (supporting {@code *} and {@code ?}) that
 	 *                  entry names are matched against
-	 * @param replacer  base path used to relativize each matching file's
-	 *                  {@code path} and as a substring stripped from file paths;
-	 *                  may be {@code null}
+	 * @param replacer  absolute path that each matching entry's {@code path} is
+	 *                  made relative to; not {@code null}
 	 * @param dirList   accumulator of pending subdirectory paths still to be
 	 *                  scanned; initialized to an empty list when {@code null}
 	 * @param retList   accumulator of result metadata maps; initialized to an empty
@@ -193,8 +181,17 @@ public class GitAssetUtils {
 
 		File folder = new File(gitFolder);
 		File[] listOfFiles = folder.listFiles();
+		if (listOfFiles == null) {
+			// not a folder, or one that cannot be read
+			listOfFiles = new File[0];
+		}
+		Path root = Path.of(replacer.isBlank() ? gitFolder : replacer);
 
 		for (File f : listOfFiles) {
+			// a link that leads out of the folder would show what is elsewhere
+			if (Utility.isLinkOutOfFolder(root, f.toPath())) {
+				continue;
+			}
 			Map<String, Object> fileMap = new HashMap<>();
 			fileMap.put("name", f.getName());
 			String relative = new File(replacer).toURI().relativize(new File(f.getAbsolutePath()).toURI()).getPath();
@@ -204,11 +201,6 @@ public class GitAssetUtils {
 				String path = f.getAbsolutePath();
 				path = path.replace("\\", "/");
 				if (isMatch(Utility.getInstanceName(path), extn)) {
-					if (replacer != null) {
-						path = path.replace(replacer, "");
-					}
-
-					path.replaceFirst("/", "");
 					fileMap.put("type", FilenameUtils.getExtension(path));
 					retList.add(fileMap);
 				}
@@ -217,7 +209,6 @@ public class GitAssetUtils {
 				if (!path.startsWith(".")) { // no hidden files
 					dirList.add(f.getAbsolutePath());
 					if (isMatch(path, extn)) {
-						fileMap.put("path", path);
 						fileMap.put("type", "directory");
 						retList.add(fileMap);
 					}
@@ -279,7 +270,7 @@ public class GitAssetUtils {
 	 * entries are limited to non-hidden directories (those not starting with
 	 * {@code .}) and have each occurrence of {@code replacer} replaced with
 	 * {@code replaceWith}. Last-modified timestamps are formatted via
-	 * {@link #getDate(long)} and returned in parallel lists.
+	 * {@link #getDate(long)}.
 	 *
 	 * @param gitFolder   absolute path of the folder to browse
 	 * @param replacer    substring replaced within directory names; applied only
@@ -288,7 +279,8 @@ public class GitAssetUtils {
 	 *                    directory names
 	 * @return a map keyed by {@code FILE_LIST} (file names), {@code DIR_LIST}
 	 *         (visible directory names), {@code FILE_DATE} (file last-modified
-	 *         dates) and {@code DIR_DATE} (directory last-modified dates)
+	 *         dates) and {@code DIR_DATE} (last-modified dates of the visible
+	 *         directories); the lists are empty when there is no such folder
 	 */
 	public static Map<String, List<String>> browse(String gitFolder, String replacer, String replaceWith) {
 		Map<String, List<String>> retHash = new Hashtable<String, List<String>>();
@@ -300,15 +292,15 @@ public class GitAssetUtils {
 
 		File folder = new File(gitFolder);
 		File[] listOfFiles = folder.listFiles();
+		if (listOfFiles == null) {
+			// not a folder, or one that cannot be read
+			listOfFiles = new File[0];
+		}
 		String repString = replaceWith; // can be $IF
 
 		for (int i = 0; i < listOfFiles.length; i++) {
 			if (listOfFiles[i].isFile()) {
 				String path = listOfFiles[i].getName();
-				// we probably dont need this anymore
-				/*
-				 * if(replacer != null) { path = path.replaceAll(replacer, repString); }
-				 */
 				files.add(path.replaceFirst("/", ""));
 				String time = getDate(listOfFiles[i].lastModified());
 				fileDates.add(time);
@@ -320,9 +312,9 @@ public class GitAssetUtils {
 						path = path.replace(replacer, repString);
 					}
 					directories.add(path);
+					String time = getDate(listOfFiles[i].lastModified());
+					dirDates.add(time);
 				}
-				String time = getDate(listOfFiles[i].lastModified());
-				dirDates.add(time);
 			}
 		}
 		retHash.put("FILE_LIST", files);

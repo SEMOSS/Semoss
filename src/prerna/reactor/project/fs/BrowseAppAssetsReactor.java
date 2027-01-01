@@ -44,6 +44,10 @@ import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
+/**
+ * Lists the files and folders in a folder of a project's assets. A user who can
+ * only view the project sees the public folder alone.
+ */
 public class BrowseAppAssetsReactor extends AbstractReactor {
 
 	public BrowseAppAssetsReactor() {
@@ -65,31 +69,20 @@ public class BrowseAppAssetsReactor extends AbstractReactor {
 					"Project " + projectId + " does not exist or user does not have access to view assets.");
 		}
 		IProject project = Utility.getProject(projectId);
+		if (project == null) {
+			throw new IllegalArgumentException("Could not find or load project = " + projectId);
+		}
 
 		String relativeFilePath = this.keyValue.get(this.keysToGet[1]);
-		if (relativeFilePath != null) {
-			relativeFilePath = Utility.normalizePath(relativeFilePath.trim());
-			if (!relativeFilePath.isEmpty()) {
-				relativeFilePath = relativeFilePath.replace('\\', '/');
-				if (!relativeFilePath.startsWith("/")) {
-					relativeFilePath = "/" + relativeFilePath;
-				}
-			}
-		}
 
 		// throws if a view-only user browses outside the public folder; true if we
 		// should only expose the public folder node (view-only user at the assets root)
 		boolean publicFolderOnly = FileSystemUtil.restrictBrowseToPublicFolder(canEdit, relativeFilePath);
 
-		String filePath = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
+		String assetFolder = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
 				project.getEngineId(), project.getEngineName());
-		int pathSubstringIndex = filePath.length();
-		if (relativeFilePath != null && !relativeFilePath.isEmpty()) {
-			filePath += relativeFilePath;
-		}
-
-		List<Map<String, Object>> retObj = FileSystemUtil.browseFileSystem(user, filePath, relativeFilePath,
-				pathSubstringIndex, publicFolderOnly);
+		List<Map<String, Object>> retObj = FileSystemUtil.browseFileSystem(user, assetFolder, relativeFilePath,
+				publicFolderOnly);
 
 		return new NounMetadata(retObj, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 	}

@@ -69,7 +69,7 @@ public class WorkMeasureTwinFilesReactor extends AbstractCollaborationReactor {
 						+ "they may hold before the twin takes no more, and how many bytes each file holds. It "
 						+ "changes nothing. Only someone who can edit the twin can run it")
 				.key(ReactorKeysEnum.PROJECT, "The Digital Twin's id")
-				.output(Map.class, "used, the bytes the twin's files hold; max, the most they may hold; and files, "
-						+ "the bytes of each file by its path inside the files folder");
+				.output(Map.class, "used is the total file size in bytes. max is the byte limit or -1 for unlimited. "
+						+ "files maps each path inside the files folder to its size in bytes.");
 	}
 }

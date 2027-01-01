@@ -47,18 +47,17 @@ import prerna.auth.utils.CatalogDependencyReader.DependencyLink;
  * ({@link SecurityAdminUtils#getUserCatalogAccess}).
  *
  * <p>
- * A walk starts from catalog items (engines and projects) and follows each
- * link down. A path carries the app or agent whose code is behind the calls it
+ * A walk starts from catalog items (engines and projects) and follows each link
+ * down. A path carries the app or agent whose code is behind the calls it
  * makes: a project starts its own path, and a link whose role lets the catalog
  * item act for an app passes it on to the engines below
  * ({@link CatalogDependencyRole#itemCanHaveDelegatedPermissions()}). A link is
  * got through on a path when the person can use the dependency themselves
  * ({@link UserCatalogPermissions#canUse}), or when the dependency gives a
  * delegated permission to the catalog item, or to the app or agent behind the
- * path ({@link SecurityCatalogDependencyUtils#getDelegatedPermissionHolder}).
- * What a dependency depends on is walked in turn on each path that gets
- * through to it, and nothing is walked below a link a path does not get
- * through.
+ * path ({@link SecurityCatalogDependencyUtils#getGranteeForLink}). What a
+ * dependency depends on is walked in turn on each path that gets through to it,
+ * and nothing is walked below a link a path does not get through.
  * </p>
  *
  * <p>
@@ -83,7 +82,7 @@ final class CatalogDependencyReach {
 	 * The catalog items reached through a delegated permission that the person
 	 * cannot use themselves, in order of id.
 	 */
-	private final Set<String> reachedThroughDelegation;
+	private final Set<String> reachedThroughDelegatedPermission;
 
 	/** What a link means for the person. */
 	enum LinkAccess {
@@ -159,6 +158,12 @@ final class CatalogDependencyReach {
 		/** Whether a path reaches the link with nothing to cover it */
 		private boolean hasUncoveredPath;
 
+		/**
+		 * Starts with no path followed to the link.
+		 *
+		 * @param link             the link
+		 * @param canUseDependency whether the person can use its dependency themselves
+		 */
 		private LinkPaths(DependencyLink link, boolean canUseDependency) {
 			this.link = link;
 			this.canUseDependency = canUseDependency;
@@ -178,14 +183,24 @@ final class CatalogDependencyReach {
 		}
 	}
 
-	private CatalogDependencyReach(List<ReachedLink> links, Set<String> reachedThroughDelegation) {
+	/**
+	 * Holds what a finished walk found.
+	 *
+	 * @param links                             each link reached, in the order the
+	 *                                          walk first reached it
+	 * @param reachedThroughDelegatedPermission the ids of the catalog items reached
+	 *                                          through a delegated permission that
+	 *                                          the person cannot use themselves, in
+	 *                                          order
+	 */
+	private CatalogDependencyReach(List<ReachedLink> links, Set<String> reachedThroughDelegatedPermission) {
 		this.links = Collections.unmodifiableList(links);
-		this.reachedThroughDelegation = Collections.unmodifiableSet(reachedThroughDelegation);
+		this.reachedThroughDelegatedPermission = Collections.unmodifiableSet(reachedThroughDelegatedPermission);
 	}
 
 	/**
-	 * Walks every path from every engine and project the person can use
-	 * themselves, as an admin's User Access view shows them.
+	 * Walks every path from every engine and project the person can use themselves,
+	 * as an admin's User Access view shows them.
 	 *
 	 * @param permissions the person's permissions
 	 * @return the links reached, and the catalog items reached through delegated
@@ -212,7 +227,7 @@ final class CatalogDependencyReach {
 	 */
 	static CatalogDependencyReach walk(UserCatalogPermissions permissions, Collection<Start> starts) {
 		Map<String, LinkPaths> pathsByEdgeId = new LinkedHashMap<>();
-		Set<String> reachedThroughDelegation = new TreeSet<>();
+		Set<String> reachedThroughDelegatedPermission = new TreeSet<>();
 		Set<Step> walked = new HashSet<>();
 		List<Step> level = new ArrayList<>();
 		// A project starts a path with its own code behind the calls, and an engine
@@ -238,24 +253,23 @@ final class CatalogDependencyReach {
 				LinkPaths paths = pathsByEdgeId.computeIfAbsent(link.edgeId(),
 						edgeId -> new LinkPaths(link, permissions.canUse(link.dependencyId(), link.dependencyType())));
 				for (Step step : stepsByCatalogId.get(link.catalogId())) {
-					// Who holds a delegated permission that lets this path's call through: the
+					// The grantee whose delegated permission lets this path's call through: the
 					// catalog item that has the dependency, or the app or agent behind the path's
 					// calls. Not asked when the person can use the dependency themselves
-					String holder = paths.canUseDependency ? null
-							: SecurityCatalogDependencyUtils.getDelegatedPermissionHolder(link.catalogId(),
-									link.catalogType(), link.dependencyId(), link.dependencyType(), link.role(),
-									step.appBehindCalls());
+					String grantee = paths.canUseDependency ? null
+							: SecurityCatalogDependencyUtils.getGranteeForLink(link.catalogId(), link.catalogType(),
+									link.dependencyId(), link.dependencyType(), link.role(), step.appBehindCalls());
 					// Nothing lets this path's call through: the link is a gap, and this path
 					// stops here, so nothing below the dependency is walked on it
-					if (!paths.canUseDependency && holder == null) {
+					if (!paths.canUseDependency && grantee == null) {
 						paths.hasUncoveredPath = true;
 						continue;
 					}
-					// A delegated permission lets this path's call through, so its holder is one
-					// that covers the link, and the dependency is reached through delegation
-					if (holder != null) {
-						paths.delegatedTo.add(holder);
-						reachedThroughDelegation.add(link.dependencyId());
+					// A delegated permission lets this path's call through, so its grantee is
+					// one that covers the link, and the dependency is reached through it
+					if (grantee != null) {
+						paths.delegatedTo.add(grantee);
+						reachedThroughDelegatedPermission.add(link.dependencyId());
 					}
 					// The path goes on below the dependency, with the app or agent behind the
 					// calls the dependency makes. A step already walked ends there, which ends a
@@ -271,15 +285,15 @@ final class CatalogDependencyReach {
 		// Each link's access, from every path that reached it
 		List<ReachedLink> reachedLinks = new ArrayList<>(pathsByEdgeId.size());
 		pathsByEdgeId.values().forEach(paths -> reachedLinks.add(paths.toReachedLink()));
-		return new CatalogDependencyReach(reachedLinks, reachedThroughDelegation);
+		return new CatalogDependencyReach(reachedLinks, reachedThroughDelegatedPermission);
 	}
 
 	/**
 	 * Each link reached, and what it means for the person.
 	 *
-	 * @return the links, in the order the walk first reached them: a level of
-	 *         links at a time, and within a level in the order of the catalog item,
-	 *         the dependency and the role
+	 * @return the links, in the order the walk first reached them: a level of links
+	 *         at a time, and within a level in the order of the catalog item, the
+	 *         dependency and the role
 	 */
 	List<ReachedLink> links() {
 		return this.links;
@@ -291,8 +305,8 @@ final class CatalogDependencyReach {
 	 *
 	 * @return their ids, in order
 	 */
-	Set<String> reachedThroughDelegation() {
-		return this.reachedThroughDelegation;
+	Set<String> reachedThroughDelegatedPermission() {
+		return this.reachedThroughDelegatedPermission;
 	}
 
 	/**

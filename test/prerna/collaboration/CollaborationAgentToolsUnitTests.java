@@ -168,6 +168,21 @@ class CollaborationAgentToolsUnitTests {
 	}
 
 	@Test
+	void createRoutineDescribesSkillsAsAnArrayOfIds() throws Exception {
+		JSONObject tool = new JSONObject(allDefinitions().stream()
+				.filter(value -> "CreateRoutine".equals(value.get("name"))).findFirst().orElseThrow());
+		JSONObject skills = tool.getJSONObject("inputSchema").getJSONObject("properties").getJSONObject("skills");
+		assertEquals("array", skills.getString("type"));
+		assertEquals("string", skills.getJSONObject("items").getString("type"));
+		assertTrue(skills.getString("description").contains("do not pass skill objects"));
+		assertTrue(skills.getString("description").contains("Existing skills are kept"));
+		assertEquals("WorkSaveChatCustomRoutine",
+				tool.getJSONObject("_meta").getString(MCPUtility.SMSS_FUNCTION_NAME));
+		assertTrue(tool.getJSONObject("inputSchema")
+				.similar(tool.getJSONObject("_meta").getJSONObject("SMSS_TOOL_INPUT_SCHEMA")));
+	}
+
+	@Test
 	void readingAMeetingTranscriptIsOfferedOnlyWhereTheSignInAsksForItsScope() throws Exception {
 		// nothing in this test asks for the scope, as on a deployment whose
 		// organization has not consented to it

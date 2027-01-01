@@ -56,7 +56,7 @@ import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
 import prerna.auth.access.EngineGrantee;
 import prerna.auth.access.UserAccess;
-import prerna.auth.utils.SecurityEngineAccessUtils;
+import prerna.auth.utils.SecurityCachedAccessUtils;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.IRDBMSEngine;
@@ -85,13 +85,13 @@ class EngineAccessGuardUnitTests {
 	private static final String AGENT = "agent-1";
 
 	private final User user = new User();
-	private MockedStatic<SecurityEngineAccessUtils> access;
+	private MockedStatic<SecurityCachedAccessUtils> access;
 
 	@BeforeEach
 	void aServerWithOneSignedInUserWhoHoldsNothing() {
-		this.access = Mockito.mockStatic(SecurityEngineAccessUtils.class);
-		this.access.when(SecurityEngineAccessUtils::isSecurityDatabaseLoaded).thenReturn(true);
-		this.access.when(() -> SecurityEngineAccessUtils.isListed(anyString(), anyBoolean())).thenReturn(true);
+		this.access = Mockito.mockStatic(SecurityCachedAccessUtils.class);
+		this.access.when(SecurityCachedAccessUtils::isSecurityDatabaseLoaded).thenReturn(true);
+		this.access.when(() -> SecurityCachedAccessUtils.idExists(anyString(), anyBoolean())).thenReturn(true);
 		ThreadStore.setUser(this.user);
 	}
 
@@ -201,7 +201,7 @@ class EngineAccessGuardUnitTests {
 
 	@Test
 	void anAdminCallsAnyMethodThroughAnAdminClass() {
-		this.access.when(() -> SecurityEngineAccessUtils.isAdmin(this.user)).thenReturn(true);
+		this.access.when(() -> SecurityCachedAccessUtils.isAdmin(this.user)).thenReturn(true);
 		IRDBMSEngine engine = StubEngines.database(ENGINE);
 
 		assertDoesNotThrow(() -> AdminEngineCalls.run(engine::getEngineId));
@@ -210,7 +210,7 @@ class EngineAccessGuardUnitTests {
 
 	@Test
 	void anAdminHasOnlyTheirOwnPermissionsOutsideAnAdminClass() {
-		this.access.when(() -> SecurityEngineAccessUtils.isAdmin(this.user)).thenReturn(true);
+		this.access.when(() -> SecurityCachedAccessUtils.isAdmin(this.user)).thenReturn(true);
 		IRDBMSEngine engine = StubEngines.database(ENGINE);
 
 		SemossPixelException refusal = assertThrows(SemossPixelException.class, engine::getEngineId);
@@ -252,9 +252,9 @@ class EngineAccessGuardUnitTests {
 	}
 
 	@Test
-	void aCallWithNoSignedInUserIsRefusedOnAnEngineTheSecurityDatabaseDoesNotList() {
+	void aCallWithNoSignedInUserIsRefusedOnAnEngineTheSecurityDatabaseDoesNotHave() {
 		ThreadStore.remove();
-		this.access.when(() -> SecurityEngineAccessUtils.isListed(ENGINE, false)).thenReturn(false);
+		this.access.when(() -> SecurityCachedAccessUtils.idExists(ENGINE, false)).thenReturn(false);
 		IRDBMSEngine engine = StubEngines.database(ENGINE);
 
 		assertThrows(SemossPixelException.class, engine::getEngineId);
@@ -374,7 +374,7 @@ class EngineAccessGuardUnitTests {
 
 	@Test
 	void thePlatformReadsADiscoverableEngineForAUserWithNoPermission() {
-		this.access.when(() -> SecurityEngineAccessUtils.isReadableThroughPlatform(this.user, ENGINE, false))
+		this.access.when(() -> SecurityCachedAccessUtils.isReadableThroughPlatform(this.user, ENGINE, false))
 				.thenReturn(true);
 		IRDBMSEngine engine = StubEngines.database(ENGINE);
 
@@ -387,7 +387,7 @@ class EngineAccessGuardUnitTests {
 
 	@Test
 	void thePlatformReadsAProjectForAUserWhoCanOpenOneOfItsInsights() {
-		this.access.when(() -> SecurityEngineAccessUtils.isReadableThroughPlatform(this.user, PROJECT, true))
+		this.access.when(() -> SecurityCachedAccessUtils.isReadableThroughPlatform(this.user, PROJECT, true))
 				.thenReturn(true);
 		IProject project = StubEngines.project(PROJECT);
 
@@ -409,8 +409,8 @@ class EngineAccessGuardUnitTests {
 	}
 
 	@Test
-	void anEngineTheSecurityDatabaseDoesNotListGoesThrough() {
-		this.access.when(() -> SecurityEngineAccessUtils.isListed(ENGINE, false)).thenReturn(false);
+	void anEngineTheSecurityDatabaseDoesNotHaveGoesThrough() {
+		this.access.when(() -> SecurityCachedAccessUtils.idExists(ENGINE, false)).thenReturn(false);
 		IRDBMSEngine engine = StubEngines.database(ENGINE);
 
 		assertDoesNotThrow(engine::delete);
@@ -433,7 +433,7 @@ class EngineAccessGuardUnitTests {
 		engineHolds(OTHER_ENGINE, new EngineGrantee(ENGINE, "DATABASE"), AccessPermissionEnum.READ_ONLY);
 		AtomicReference<EngineGrantee> seenByTheConfiguredEngine = new AtomicReference<>();
 		IRDBMSEngine configured = StubEngines.database(OTHER_ENGINE, Map.of("getSchema", () -> {
-			seenByTheConfiguredEngine.set(EngineCallPermission.granteeMakingTheCall());
+			seenByTheConfiguredEngine.set(RunningEngineCall.granteeMakingTheCall());
 			return null;
 		}));
 		IRDBMSEngine reads = StubEngines.database(ENGINE, Map.of("getSchema", () -> {
@@ -449,7 +449,7 @@ class EngineAccessGuardUnitTests {
 		assertEquals(new EngineGrantee(ENGINE, "DATABASE"), seenByTheConfiguredEngine.get());
 		assertThrows(SemossPixelException.class, deletes::getSchema);
 		assertThrows(SemossPixelException.class, configured::getSchema);
-		assertNull(EngineCallPermission.granteeMakingTheCall());
+		assertNull(RunningEngineCall.granteeMakingTheCall());
 	}
 
 	@Test
@@ -473,7 +473,7 @@ class EngineAccessGuardUnitTests {
 	@Test
 	void aPermissionGivenToAnAppDoesNotCoverAnEngineWithTheSameId() {
 		userHolds(ENGINE, false, AccessPermissionEnum.READ_ONLY);
-		engineHolds(OTHER_ENGINE, EngineGrantee.ofApp(ENGINE), AccessPermissionEnum.EDIT);
+		engineHolds(OTHER_ENGINE, EngineGrantee.ofProject(ENGINE), AccessPermissionEnum.EDIT);
 		IRDBMSEngine configured = StubEngines.database(OTHER_ENGINE);
 		IRDBMSEngine engine = StubEngines.database(ENGINE, Map.of("getSchema", configured::getEngineName));
 
@@ -505,7 +505,7 @@ class EngineAccessGuardUnitTests {
 	@Test
 	void anEngineReadsAPublicEngineWithNoPermission() {
 		userHolds(ENGINE, false, AccessPermissionEnum.READ_ONLY);
-		this.access.when(() -> SecurityEngineAccessUtils.isPublic(OTHER_ENGINE)).thenReturn(true);
+		this.access.when(() -> SecurityCachedAccessUtils.isPublic(OTHER_ENGINE)).thenReturn(true);
 		IRDBMSEngine configured = StubEngines.database(OTHER_ENGINE);
 		IRDBMSEngine reads = StubEngines.database(ENGINE, Map.of("getSchema", configured::getEngineName));
 		IRDBMSEngine deletes = StubEngines.database(ENGINE, Map.of("getSchema", () -> {
@@ -532,7 +532,7 @@ class EngineAccessGuardUnitTests {
 		IRDBMSEngine configured = StubEngines.database(OTHER_ENGINE);
 		try (MockedStatic<Utility> utility = Mockito.mockStatic(Utility.class)) {
 			utility.when(() -> Utility.getDatabase(eq(ENGINE))).thenAnswer(loading -> {
-				try (EngineCallPermission.Opening opening = EngineCallPermission.opening(ENGINE, "DATABASE")) {
+				try (RunningEngineCall.Opening opening = RunningEngineCall.opening(ENGINE, "DATABASE")) {
 					SandboxProbe.heldObject = configured;
 					SandboxProbe.readHeldEngineSettingsAsAPlatformEngine();
 					return configured;
@@ -591,11 +591,11 @@ class EngineAccessGuardUnitTests {
 
 	@Test
 	void aJvmWithoutTheSecurityDatabaseChecksNothing() {
-		this.access.when(SecurityEngineAccessUtils::isSecurityDatabaseLoaded).thenReturn(false);
+		this.access.when(SecurityCachedAccessUtils::isSecurityDatabaseLoaded).thenReturn(false);
 		IRDBMSEngine engine = StubEngines.database(ENGINE);
 
 		assertDoesNotThrow(engine::delete);
-		this.access.verify(() -> SecurityEngineAccessUtils.getUserAccess(any(), anyString(), anyBoolean()),
+		this.access.verify(() -> SecurityCachedAccessUtils.getUserAccess(any(), anyString(), anyBoolean()),
 				Mockito.never());
 	}
 
@@ -603,15 +603,15 @@ class EngineAccessGuardUnitTests {
 	void anAgentRunCallsAnEngineThatGaveTheAgentAPermission() {
 		AtomicReference<EngineGrantee> seenByTheEngine = new AtomicReference<>();
 		IRDBMSEngine engine = StubEngines.database(ENGINE, Map.of("getSchema", () -> {
-			seenByTheEngine.set(EngineCallPermission.granteeMakingTheCall());
+			seenByTheEngine.set(RunningEngineCall.granteeMakingTheCall());
 			return null;
 		}));
-		engineHolds(ENGINE, EngineGrantee.ofApp(AGENT), AccessPermissionEnum.READ_ONLY);
+		engineHolds(ENGINE, EngineGrantee.ofProject(AGENT), AccessPermissionEnum.READ_ONLY);
 
 		assertThrows(SemossPixelException.class, engine::getSchema);
 		try (AgentRunOperation run = AgentRunOperation.begin(AGENT)) {
 			assertDoesNotThrow(engine::getSchema);
-			assertEquals(EngineGrantee.ofApp(AGENT), seenByTheEngine.get());
+			assertEquals(EngineGrantee.ofProject(AGENT), seenByTheEngine.get());
 			SemossPixelException refusal = assertThrows(SemossPixelException.class, engine::delete);
 			assertTrue(refusal.getMessage().contains("agent " + AGENT), refusal.getMessage());
 		}
@@ -621,7 +621,7 @@ class EngineAccessGuardUnitTests {
 	@Test
 	void anAgentRunReadsAProjectThatGaveTheAgentAPermission() {
 		IProject project = StubEngines.project(PROJECT);
-		projectHolds(PROJECT, EngineGrantee.ofApp(AGENT), AccessPermissionEnum.READ_ONLY);
+		projectHolds(PROJECT, EngineGrantee.ofProject(AGENT), AccessPermissionEnum.READ_ONLY);
 
 		assertThrows(SemossPixelException.class, project::getProjectName);
 		try (AgentRunOperation run = AgentRunOperation.begin(AGENT)) {
@@ -632,7 +632,7 @@ class EngineAccessGuardUnitTests {
 	@Test
 	void aPermissionGivenToAnAgentOnAnEngineDoesNotCoverAProjectWithTheSameId() {
 		IProject project = StubEngines.project(PROJECT);
-		engineHolds(PROJECT, EngineGrantee.ofApp(AGENT), AccessPermissionEnum.READ_ONLY);
+		engineHolds(PROJECT, EngineGrantee.ofProject(AGENT), AccessPermissionEnum.READ_ONLY);
 
 		try (AgentRunOperation run = AgentRunOperation.begin(AGENT)) {
 			assertThrows(SemossPixelException.class, project::getProjectName);
@@ -644,20 +644,20 @@ class EngineAccessGuardUnitTests {
 		userHolds(ENGINE, false, AccessPermissionEnum.READ_ONLY);
 		AtomicReference<EngineGrantee> seenByTheConfiguredEngine = new AtomicReference<>();
 		IRDBMSEngine configured = StubEngines.database(OTHER_ENGINE, Map.of("getSchema", () -> {
-			seenByTheConfiguredEngine.set(EngineCallPermission.granteeMakingTheCall());
+			seenByTheConfiguredEngine.set(RunningEngineCall.granteeMakingTheCall());
 			return null;
 		}));
 		IRDBMSEngine engine = StubEngines.database(ENGINE, Map.of("getSchema", () -> {
 			configured.getSchema();
 			return null;
 		}));
-		engineHolds(OTHER_ENGINE, EngineGrantee.ofApp(AGENT), AccessPermissionEnum.READ_ONLY);
+		engineHolds(OTHER_ENGINE, EngineGrantee.ofProject(AGENT), AccessPermissionEnum.READ_ONLY);
 
 		assertThrows(SemossPixelException.class, engine::getSchema);
 		try (AgentRunOperation run = AgentRunOperation.begin(AGENT)) {
 			assertDoesNotThrow(engine::getSchema);
 		}
-		assertEquals(EngineGrantee.ofApp(AGENT), seenByTheConfiguredEngine.get());
+		assertEquals(EngineGrantee.ofProject(AGENT), seenByTheConfiguredEngine.get());
 	}
 
 	@Test
@@ -683,20 +683,20 @@ class EngineAccessGuardUnitTests {
 		assertNull(seenOnTheThread.get());
 	}
 
-	private void userHolds(String id, boolean project, AccessPermissionEnum level) {
-		this.access.when(() -> SecurityEngineAccessUtils.getUserAccess(this.user, id, project))
+	private void userHolds(String id, boolean targetIsProject, AccessPermissionEnum level) {
+		this.access.when(() -> SecurityCachedAccessUtils.getUserAccess(this.user, id, targetIsProject))
 				.thenReturn(level == null ? null : UserAccess.direct(level));
 	}
 
 	private void engineHolds(String engineId, EngineGrantee grantee, AccessPermissionEnum level) {
-		this.access.when(() -> SecurityEngineAccessUtils.givesAGranteePermission(engineId, false)).thenReturn(true);
-		this.access.when(() -> SecurityEngineAccessUtils.getGranteePermission(grantee, engineId, false))
+		this.access.when(() -> SecurityCachedAccessUtils.givesADelegatedPermission(engineId, false)).thenReturn(true);
+		this.access.when(() -> SecurityCachedAccessUtils.getDelegatedPermission(grantee, engineId, false))
 				.thenReturn(level);
 	}
 
 	private void projectHolds(String projectId, EngineGrantee grantee, AccessPermissionEnum level) {
-		this.access.when(() -> SecurityEngineAccessUtils.givesAGranteePermission(projectId, true)).thenReturn(true);
-		this.access.when(() -> SecurityEngineAccessUtils.getGranteePermission(grantee, projectId, true))
+		this.access.when(() -> SecurityCachedAccessUtils.givesADelegatedPermission(projectId, true)).thenReturn(true);
+		this.access.when(() -> SecurityCachedAccessUtils.getDelegatedPermission(grantee, projectId, true))
 				.thenReturn(level);
 	}
 

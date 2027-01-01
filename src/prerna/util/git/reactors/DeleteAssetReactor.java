@@ -28,13 +28,10 @@
 package prerna.util.git.reactors;
 
 import java.io.File;
-import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
-
-import org.apache.commons.io.FileUtils;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
+import java.util.Set;
 
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
@@ -46,14 +43,20 @@ import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
+import prerna.util.Constants;
+import prerna.util.FileSystemUtil;
 import prerna.util.InternalUtility;
 import prerna.util.Utility;
 import prerna.util.git.GitDestroyer;
 import prerna.util.git.GitRepoUtils;
 
+/**
+ * Deletes files and folders of a space, which is the current insight, the
+ * user's own assets or a project. The deletion is committed to the version
+ * history of the space and pushed to the cloud storage. Paths that do not exist
+ * are skipped, unless none of them does.
+ */
 public class DeleteAssetReactor extends AbstractReactor {
-
-	private static final Logger classLogger = LogManager.getLogger(DeleteAssetReactor.class);
 
 	public DeleteAssetReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FILE_PATH.getKey(), ReactorKeysEnum.SPACE.getKey(),
@@ -63,7 +66,6 @@ public class DeleteAssetReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
-		// check if user is logged in
 		User user = this.insight.getUser();
 
 		// Get the user's email
@@ -74,12 +76,6 @@ public class DeleteAssetReactor extends AbstractReactor {
 		// get asset base folder
 		String space = this.keyValue.get(this.keysToGet[1]);
 		String baseFolderPath = AssetUtility.getRootFolderPath(this.insight, space, true);
-		// relative path is used for git if insight is saved
-		// or if we are dealing with project space
-		String relativePath = "";
-		if (space != null || insight.isSavedInsight()) {
-			relativePath = AssetUtility.getAssetRelativePath(this.insight, space);
-		}
 
 		// get the list of file paths to delete
 		List<String> filePaths = getNounAsStringList(this.keysToGet[0]);
@@ -90,82 +86,43 @@ public class DeleteAssetReactor extends AbstractReactor {
 		if (comment == null) {
 			comment = "remove: DeleteAsset executed";
 		}
-		// Prepare to collect Git relative paths and actual File objects
-		List<String> gitRelativeFilePaths = new ArrayList<>();
+		// the deleted files are collected for the git and cluster sync, and the paths
+		// in the repository are worked out from them below
 		List<File> deletedFiles = new ArrayList<>();
-
-		// iterate each provided path and delete it
-		for (String rawPath : filePaths) {
-			String inputFilePath = Utility.normalizePath(rawPath.trim());
-			if (inputFilePath == null || inputFilePath.isEmpty()) {
-				continue;
-			}
-
-			String realFilePath = baseFolderPath + "/" + inputFilePath;
-			realFilePath = realFilePath.replace("\\", "/");
-			File realFile = new File(realFilePath);
-			if (!realFile.exists()) {
-				classLogger.warn("Cannot find the folder/file at path {}. Skipping.", inputFilePath);
-				continue;
-			}
-
-			if (realFile.isDirectory()) {
-				try {
-					FileUtils.deleteDirectory(realFile);
-				} catch (IOException e) {
-					classLogger.error("Failed to delete folder at path {}", inputFilePath, e);
-					throw new IllegalArgumentException(
-							"Error occurred trying to delete folder at path " + inputFilePath);
-				}
-			} else {
-				try {
-					FileUtils.forceDelete(realFile);
-				} catch (IOException e) {
-					classLogger.error("Failed to delete file at path {}", inputFilePath, e);
-					throw new IllegalArgumentException("Error occurred trying to delete file at path " + inputFilePath);
-				}
-			}
-
-			// Collect for Git and cluster sync
-			gitRelativeFilePaths.add(relativePath + "/" + inputFilePath);
-			deletedFiles.add(realFile);
-		}
+		FileSystemUtil.deleteAssetFiles(baseFolderPath, filePaths, new ArrayList<>(), deletedFiles);
 
 		if (deletedFiles.isEmpty()) {
 			throw new IllegalArgumentException("Could not find any of the files passed in to delete");
 		}
 
-		// commit deletions to Git (for each path, only if it has gitVersionFolder)
+		// the repository of the space, which an insight that is not saved does not have
 		String gitVersionFolder = null;
-		if (insight.isSavedInsight() && (space == null || AssetUtility.INSIGHT_SPACE_KEY.equalsIgnoreCase(space))) {
-			IProject project = Utility.getProject(this.insight.getProjectId());
-			gitVersionFolder = AssetUtility.getProjectVersionFolder(project.getProjectName(), insight.getProjectId())
-					.replace("\\", "/");
-		} else if (AssetUtility.USER_SPACE_KEY.equalsIgnoreCase(space)) {
+		if (AssetUtility.USER_SPACE_KEY.equalsIgnoreCase(space)) {
 			AuthProvider provider = user.getPrimaryLogin();
 			String userProjectId = user.getAssetProjectId(provider);
 			if (userProjectId != null && !userProjectId.isEmpty()) {
 				IProject userProject = InternalUtility.getUserAssetProject(userProjectId);
 				gitVersionFolder = AssetUtility
-						.getUserAssetFolder(userProject.getProjectName(), userProject.getProjectId())
+						.getUserAssetVersionFolder(userProject.getProjectName(), userProject.getProjectId())
 						.replace("\\", "/");
 			}
-		} else if (space != null && !space.isEmpty()) {
+		} else if (AssetUtility.isProject(space)) {
 			IProject project = Utility.getProject(space);
 			gitVersionFolder = AssetUtility.getProjectVersionFolder(project.getProjectName(), space).replace("\\", "/");
+		} else if (this.insight.isSavedInsight()) {
+			IProject project = Utility.getProject(this.insight.getProjectId());
+			gitVersionFolder = AssetUtility.getProjectVersionFolder(project.getProjectName(), insight.getProjectId())
+					.replace("\\", "/");
 		}
 
 		if (gitVersionFolder != null) {
-			// remove/commit gitRelativeFilePaths whose realFilePath started with
-			// gitVersionFolder.
+			// only what was inside the repository is committed
 			List<String> toDelete = new ArrayList<>();
 			for (File f : deletedFiles) {
 				String deletedRealPath = f.getAbsolutePath().replace("\\", "/");
-				if (deletedRealPath.startsWith(gitVersionFolder)) {
-					// build the exact Git-relative path for that single deleted file:
-					String relativeGit = relativePath + "/"
-							+ Utility.normalizePath(f.getAbsolutePath().substring(baseFolderPath.length() + 1));
-					toDelete.add(relativeGit);
+				if (deletedRealPath.startsWith(gitVersionFolder + "/")) {
+					// the git helper takes the path after the version folder
+					toDelete.add("/" + Constants.VERSION_FOLDER + deletedRealPath.substring(gitVersionFolder.length()));
 				}
 			}
 			if (!toDelete.isEmpty()) {
@@ -180,32 +137,26 @@ public class DeleteAssetReactor extends AbstractReactor {
 
 		// push to the cloud
 		if (ClusterUtil.IS_CLUSTER) {
-			for (File f : deletedFiles) {
-				String parentPath = f.getParent();
-				if (parentPath == null) {
-					continue;
+			// is it a user asset change
+			if (AssetUtility.USER_SPACE_KEY.equalsIgnoreCase(space)) {
+				AuthProvider provider = user.getPrimaryLogin();
+				String projectId = user.getAssetProjectId(provider);
+				if (projectId != null && !projectId.isEmpty()) {
+					ClusterUtil.pushUserAsset(projectId);
 				}
-
-				// is it a user asset change
-				if (AssetUtility.USER_SPACE_KEY.equalsIgnoreCase(space)) {
-					AuthProvider provider = user.getPrimaryLogin();
-					String projectId = user.getAssetProjectId(provider);
-					if (projectId != null && !projectId.isEmpty()) {
-						ClusterUtil.pushUserAsset(projectId);
+			}
+			// a project asset, where space is the projectId, or a saved insight
+			else if (AssetUtility.isProject(space) || this.insight.isSavedInsight()) {
+				IProject project = Utility
+						.getProject(AssetUtility.isProject(space) ? space : this.insight.getProjectId());
+				// we can limit the push to the parent directories of the deleted content
+				Set<String> parentPaths = new LinkedHashSet<>();
+				for (File f : deletedFiles) {
+					if (f.getParent() != null) {
+						parentPaths.add(f.getParent());
 					}
 				}
-				// is it an insight asset change
-				else if (space == null || space.trim().isEmpty() || space.equals(AssetUtility.INSIGHT_SPACE_KEY)) {
-					if (this.insight.isSavedInsight()) {
-						IProject project = Utility.getProject(this.insight.getProjectId());
-						// we can limit the push the parent directory of the deleted content
-						ClusterUtil.pushProjectFolder(project, parentPath);
-					}
-				}
-				// this is a project asset. space is the projectId
-				else {
-					IProject project = Utility.getProject(space);
-					// we can limit the push the parent directory of the deleted content
+				for (String parentPath : parentPaths) {
 					ClusterUtil.pushProjectFolder(project, parentPath);
 				}
 			}

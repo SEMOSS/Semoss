@@ -56,7 +56,7 @@ import prerna.util.Utility;
  * admin holds on it. The workspace's entry in the model inference logs goes
  * first, then its project is removed from the security database, from user
  * tracking and from disk, and in a cluster from cloud storage. The delete is
- * recorded in the audit trail. The agents built into the platform are kept.
+ * recorded in the audit trail. Built-in agents and personas are kept.
  * This is the admin counterpart to
  * {@link prerna.engine.impl.model.inferencetracking.reactors.workspaces.DeleteWorkspaceReactor},
  * which deletes a workspace its user owns.
@@ -75,8 +75,8 @@ public class AdminDeleteWorkspaceReactor extends AbstractReactor {
 
 	/**
 	 * Deletes the workspace given, once the user is known to be an admin. A
-	 * workspace that does not exist, is built into the platform, or is a project of
-	 * another type stops the run with an error.
+	 * missing workspace, built-in agent, persona or project of another type stops
+	 * the run with an error.
 	 *
 	 * @return true once the workspace is deleted, or an error when the delete fails
 	 */
@@ -97,6 +97,7 @@ public class AdminDeleteWorkspaceReactor extends AbstractReactor {
 		if (!SecurityProjectUtils.projectExists(workspaceId)) {
 			throw new IllegalArgumentException("Workspace " + workspaceId + " does not exist");
 		}
+		SecurityProjectUtils.requireNotTwinForDeletion(workspaceId);
 		IProject project = Utility.getProject(workspaceId);
 		if (project == null || project.getProjectType() != IProject.PROJECT_TYPE.WORKSPACE) {
 			throw new IllegalArgumentException("Project " + workspaceId + " is not a workspace");
@@ -151,8 +152,7 @@ public class AdminDeleteWorkspaceReactor extends AbstractReactor {
 
 				The workspace's entry in the model inference logs is removed, then its project is removed from the \
 				security database and from disk, and in a cluster from cloud storage. The delete is recorded in the \
-				audit trail. The agents built into the platform are refused, and so is a project that is not a \
-				workspace.
+				audit trail. This operation excludes built-in agents, personas and projects of other types.
 
 				Inputs:
 				  workspaceId (required) - the id of the workspace to delete.

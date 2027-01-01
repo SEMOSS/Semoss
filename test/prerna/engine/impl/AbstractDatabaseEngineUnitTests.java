@@ -72,7 +72,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
-import org.openrdf.repository.RepositoryConnection;
 
 import prerna.SemossUnitTest;
 import prerna.engine.api.IDatabaseEngine;
@@ -82,13 +81,12 @@ import prerna.engine.api.IRawSelectWrapper;
 import prerna.engine.impl.owl.OWLEngineFactory;
 import prerna.engine.impl.owl.ReadOnlyOWLEngine;
 import prerna.engine.impl.owl.WriteOWLEngine;
-import prerna.engine.impl.rdf.RDFFileSesameEngine;
+import prerna.engine.impl.rdf.RDFFileRDF4JEngine;
 import prerna.io.connector.secrets.ISecrets;
 import prerna.io.connector.secrets.SecretsFactory;
 import prerna.query.interpreters.SparqlInterpreter;
 import prerna.rdf.engine.wrappers.RawRDBMSSelectWrapper;
 import prerna.rdf.engine.wrappers.WrapperManager;
-import prerna.ui.components.RDFEngineHelper;
 import prerna.util.CSVToOwlMaker;
 import prerna.util.Constants;
 import prerna.util.DIHelperTestUtils;
@@ -97,10 +95,26 @@ import prerna.util.InternalUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
 
+/**
+ * Tests what {@link AbstractDatabaseEngine} does for every database: it opens
+ * from an smss file, looks up properties, keeps the engine of the OWL file,
+ * answers metadata questions from that OWL, and deletes its files.
+ * <p>
+ * Many tests replace the classes that the engine creates with mocks. A mocked
+ * {@link OWLEngineFactory} that hands out a mocked {@link ReadOnlyOWLEngine}
+ * stands in for the metadata of a database, so those tests read no OWL file.
+ */
 public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 
 	private AbstractDatabaseEngine engine;
 
+	/**
+	 * Creates the engine under test. Its data methods do nothing, because the tests
+	 * only use what the abstract class itself does.
+	 *
+	 * @throws IOException declared by the method, although creating the engine
+	 *                     throws nothing
+	 */
 	@BeforeEach
 	public void setup() throws IOException {
 		engine = new AbstractDatabaseEngine() {
@@ -144,6 +158,12 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 	}
 
 	/// setDatabaseZoneId
+	/**
+	 * The engine has no time zone when the smss value is missing, empty or not the
+	 * name of a zone.
+	 *
+	 * @param src the time zone in the smss, or null to leave it out
+	 */
 	@ParameterizedTest
 	@NullAndEmptySource
 	@ValueSource(strings = { "NEVERLAND" })
@@ -157,6 +177,11 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		assertNull(engine.getDatabaseZoneId());
 	}
 
+	/**
+	 * A valid time zone in the smss becomes the time zone of the engine.
+	 *
+	 * @param src the time zone in the smss
+	 */
 	@ParameterizedTest
 	@ValueSource(strings = { "UTC", "America/Chicago" })
 	void testDbZoneID(String src) {
@@ -168,9 +193,15 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 	}
 
 	/// Generate OWL Flat file
+	/**
+	 * Making the OWL of a flat file calls {@link CSVToOwlMaker} once, with the data
+	 * file, the OWL file and the type of the database.
+	 */
 	@Test
 	void testGenerateOwlFromFlatFile() throws Exception {
 		WriteOWLEngine writeOWLEngine = mock(WriteOWLEngine.class);
+		// the static Utility mock proves that no Utility method is called, and the
+		// mocked constructions replace the objects that the engine creates itself
 		try (MockedStatic<Utility> mockUtility = Mockito.mockStatic(Utility.class);
 				MockedConstruction<CSVToOwlMaker> maker = Mockito.mockConstruction(CSVToOwlMaker.class,
 						(mock, context) -> {
@@ -180,7 +211,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 							when(mock.getWriteOWL()).thenReturn(writeOWLEngine);
 						})) {
 
-			RDFFileSesameEngine sesame = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine sesame = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(sesame);
 			when(sesame.getEngineId()).thenReturn("engineId");
 
@@ -197,6 +228,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * A data file with the name REMAKE is handled like any other data file and
+	 * reaches {@link CSVToOwlMaker} as it is.
+	 */
 	@Test
 	void testGenerateOwlFromFlatFileRemake() throws Exception {
 		WriteOWLEngine writeOWLEngine = mock(WriteOWLEngine.class);
@@ -209,7 +244,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 							when(mock.getWriteOWL()).thenReturn(writeOWLEngine);
 						})) {
 
-			RDFFileSesameEngine sesame = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine sesame = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(sesame);
 			when(sesame.getEngineId()).thenReturn("engineId");
 
@@ -227,10 +262,13 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 	}
 
 	/// Close
+	/**
+	 * Closing the engine closes the engine of its OWL file.
+	 */
 	@Test
 	void closeDBsNotNull() throws IOException {
 		try (MockedConstruction<OWLEngineFactory> factoryMock = mockConstruction(OWLEngineFactory.class)) {
-			RDFFileSesameEngine rdf = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine rdf = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(rdf);
 
 			engine.close();
@@ -239,6 +277,9 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * Closing an engine that has no OWL engine works without an error.
+	 */
 	@Test
 	void closeDBsNull() throws IOException {
 		engine.close();
@@ -247,6 +288,9 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 	}
 
 	/// getProperty
+	/**
+	 * A property is null when the engine has no properties loaded at all.
+	 */
 	@Test
 	void generalAllNull() {
 		engine.generalEngineProp = null;
@@ -255,6 +299,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		assertNull(engine.getProperty("key"));
 	}
 
+	/**
+	 * A property is null when the general, OWL and smss properties all lack its
+	 * key.
+	 */
 	@Test
 	void allMissingKey() {
 		Properties general = new Properties();
@@ -269,6 +317,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		assertNull(engine.getProperty("keyMissing"));
 	}
 
+	/**
+	 * The general engine properties win over the OWL and the smss properties when
+	 * all of them have the key.
+	 */
 	@Test
 	void generalEnginePropContainsKeyAndTakesPriority() {
 		Properties general = new Properties();
@@ -283,6 +335,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		assertEquals("general", engine.getProperty("key"));
 	}
 
+	/**
+	 * The OWL properties win over the smss properties when there are no general
+	 * properties.
+	 */
 	@Test
 	void ontoPropertyWhenGeneralUnavailable() {
 		Properties onto = new Properties();
@@ -295,6 +351,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		assertEquals("onto", engine.getProperty("key"));
 	}
 
+	/**
+	 * A property comes from the smss when there are no general and no OWL
+	 * properties.
+	 */
 	@Test
 	void smssPropertyWhenGeneralUnavailable() {
 		CaseInsensitiveProperties smss = new CaseInsensitiveProperties();
@@ -306,11 +366,19 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 	}
 	/// Simple methods
 
+	/**
+	 * The abstract class reports no connection, so each database has to report its
+	 * own.
+	 */
 	@Test
 	void testIsConnected() {
 		assertFalse(engine.isConnected());
 	}
 
+	/**
+	 * A database always keeps the input and output of its calls, even when the smss
+	 * turns that off.
+	 */
 	@Test
 	void testKeepInputOutputIgnoresTheSmssValue() {
 		// the value AbstractEngine.open reads from KEEP_INPUT_OUTPUT=false
@@ -318,22 +386,34 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		assertTrue(engine.keepInputOutput());
 	}
 
+	/**
+	 * The engine returns the id that was set on it.
+	 */
 	@Test
 	void testSetEngineId() {
 		engine.setEngineId("Test");
 		assertEquals("Test", engine.getEngineId());
 	}
 
+	/**
+	 * The action that adds a statement is done by the method addStatement.
+	 */
 	@Test
 	void testGetMethodNameAddStatement() {
 		assertEquals("addStatement", engine.getMethodName(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT));
 	}
 
+	/**
+	 * The action that removes a statement is done by the method removeStatement.
+	 */
 	@Test
 	void testGetMethodNameRmStatement() {
 		assertEquals("removeStatement", engine.getMethodName(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT));
 	}
 
+	/**
+	 * A property that is added is stored with the smss properties.
+	 */
 	@Test
 	void addProperty() {
 		engine.smssProp = new CaseInsensitiveProperties();
@@ -342,6 +422,9 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		assertEquals("bar", engine.smssProp.get("foo"));
 	}
 
+	/**
+	 * The engine returns the base filter values that were set on it.
+	 */
 	@Test
 	void setBaseHash() {
 		engine.setEngineId("testid");
@@ -357,6 +440,9 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 	/// TEST open
 	/// /////////////////////////////////////////////////////
 
+	/**
+	 * Covers opening the engine from an smss file that each test writes.
+	 */
 	@Nested
 	class open {
 
@@ -375,12 +461,20 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 
 		private List<MockedStatic> mockedStatics;
 
+		/**
+		 * Creates the paths and the static mocks that an open needs. The RDF_Map
+		 * settings come from an empty file, the base folder is the temp folder, and the
+		 * methods that read files keep their real code.
+		 *
+		 * @throws IOException if the settings file cannot be written
+		 */
 		@BeforeEach
 		void setupForOpen() throws IOException {
 			tempPath = tempDir;
 			testProps = tempPath.resolve("test.props");
 			testPropsPath = testProps.toAbsolutePath().toString();
 
+			// an empty RDF_Map file, so no setting of the machine reaches the tests
 			Path rdf = tempPath.resolve("RDF_map.prop");
 			Properties prop = new Properties();
 			try (OutputStream os = Files.newOutputStream(rdf)) {
@@ -388,7 +482,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 			}
 			InternalUtility.loadCoreProp(rdf.toAbsolutePath().toString());
 
-			// OWL File
+			// the path of the OWL file that a database without one gets when it opens
 			File generatedOwlPath = tempPath.resolve("generated.owl").toFile();
 			owlFilePath = generatedOwlPath.getAbsolutePath();
 
@@ -397,6 +491,8 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 			mockedStatics = new ArrayList<>();
 
 			mockUtility = Mockito.mockStatic(Utility.class);
+			// the methods below keep their real code, and every other Utility method does
+			// nothing and returns null, zero or false
 			mockUtility.when(() -> Utility.loadProperties(any(String.class))).thenCallRealMethod();
 			mockUtility.when(() -> Utility.normalizePath(any())).thenCallRealMethod();
 			mockUtility.when(Utility::getBaseFolder).thenReturn(tempDir.toAbsolutePath().toString());
@@ -417,6 +513,9 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 			mockedStatics.add(mockUploadUtilities);
 		}
 
+		/**
+		 * Ends the static mocks, which stay active on the thread until they are closed.
+		 */
 		@AfterEach
 		public void teardown() {
 			for (MockedStatic mockedStatic : mockedStatics) {
@@ -426,6 +525,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 			}
 		}
 
+		/**
+		 * A basic engine takes its id and name from the smss file, and an empty time
+		 * zone gives no zone.
+		 */
 		@Test
 		void testOpenSmssPropBasic() throws Exception {
 			Properties p = new Properties();
@@ -445,6 +548,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 			assertNull(engine.getDatabaseZoneId());
 		}
 
+		/**
+		 * An smss file that turns off KEEP_INPUT_OUTPUT does not stop the engine from
+		 * keeping the input and output of its calls.
+		 */
 		@Test
 		void testOpenSmssPropKeepInputOutputFalse() throws Exception {
 			Properties p = new Properties();
@@ -465,6 +572,9 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 			assertTrue(engine.keepInputOutput());
 		}
 
+		/**
+		 * A basic engine takes its time zone from the smss file.
+		 */
 		@Test
 		void testOpenSmssPropBasicZoneIdCorrect() throws Exception {
 			Properties p = new Properties();
@@ -488,17 +598,24 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		/// Opens secrets
 		/// ///////
 
+		/**
+		 * Without a secret store, an engine that is not basic opens with the values of
+		 * its smss file, a new OWL file and a factory for its OWL engines.
+		 */
 		@Test
 		void testOpenSmssPropSecretsNull() throws Exception {
-			RepositoryConnection rc = mock(RepositoryConnection.class);
+			// the engine reads the base filter values of each new OWL engine, and this is
+			// what the mock answers
+			Map<String, String> baseHash = Map.of("foo", "bar");
 			List<Object> args = new ArrayList<>();
-			try (MockedStatic<RDFEngineHelper> rdfEngineHelper = Mockito.mockStatic(RDFEngineHelper.class);
-					MockedConstruction<RDFFileSesameEngine> rdfFileSesameEngine = Mockito
-							.mockConstruction(RDFFileSesameEngine.class, (mock, context) -> {
-								when(mock.getRc()).thenReturn(rc);
-							});
+			try (MockedConstruction<RDFFileRDF4JEngine> rdfFileRDF4JEngine = Mockito
+					.mockConstruction(RDFFileRDF4JEngine.class, (mock, context) -> {
+						when(mock.createBaseFilterHash()).thenReturn(baseHash);
+					});
 					MockedConstruction<OWLEngineFactory> owlEngineFactory = Mockito
 							.mockConstruction(OWLEngineFactory.class, (mock, context) -> {
+								// keeps the arguments of the constructor, which are the OWL engine and the
+								// type, id and name of the database
 								args.add(context.arguments().get(0));
 								args.add(context.arguments().get(1));
 								args.add(context.arguments().get(2));
@@ -518,9 +635,6 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 				mockSmssUtilities.when(() -> SmssUtilities.getEngineProperties(any(CaseInsensitiveProperties.class)))
 						.thenReturn(null);
 
-				Hashtable<Object, Object> baseHash = new Hashtable<>();
-				rdfEngineHelper.when(() -> RDFEngineHelper.createBaseFilterHash(rc)).thenReturn(baseHash);
-
 				engine.open(testPropsPath);
 
 				assertEquals("testEngine", engine.getEngineId());
@@ -529,6 +643,8 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 
 				assertEquals(owlFilePath, engine.getOwlFilePath());
 
+				// the three values of the file and the path of the OWL file, which the open
+				// adds
 				assertEquals(4, engine.getSmssProp().size());
 
 				assertNotNull(engine.getOWLEngineFactory());
@@ -543,9 +659,16 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 	}
 
 	/// CreateBaseRelationEngine
+	/**
+	 * Covers how the engine creates the engine that reads its OWL file.
+	 */
 	@Nested
 	class CreateBaseRelationEngine {
 
+		/**
+		 * Creating the OWL engine closes the current one, stores the path of the OWL
+		 * file in the smss properties, and opens and commits the new one.
+		 */
 		@Test
 		void create() throws Exception {
 			Path base = tempDir.resolve("Semoss");
@@ -554,16 +677,15 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 			rdf.put(Constants.BASE_FOLDER, tempDir.toAbsolutePath().toString());
 			InternalUtility.setCoreProp(rdf);
 
-			RepositoryConnection mockRC = mock(RepositoryConnection.class);
+			Map<String, String> baseHash = Map.of("foo", "bar");
 			try (MockedConstruction<OWLEngineFactory> mockedOwlEngineFactory = mockConstruction(OWLEngineFactory.class);
 					MockedStatic<EngineUtility> mockEngineUtility = mockStatic(EngineUtility.class);
-					MockedConstruction<RDFFileSesameEngine> mockConstructionSesame = mockConstruction(
-							RDFFileSesameEngine.class, (mock, context) -> {
-								when(mock.getRc()).thenReturn(mockRC);
-							});
-					MockedStatic<RDFEngineHelper> mockRDFEngineHelper = mockStatic(RDFEngineHelper.class)) {
-				RDFFileSesameEngine rdfFileSesameEngine = mock(RDFFileSesameEngine.class);
-				engine.setBaseDataEngine(rdfFileSesameEngine);
+					MockedConstruction<RDFFileRDF4JEngine> mockConstructionSesame = mockConstruction(
+							RDFFileRDF4JEngine.class, (mock, context) -> {
+								when(mock.createBaseFilterHash()).thenReturn(baseHash);
+							})) {
+				RDFFileRDF4JEngine rdfFileRDF4JEngine = mock(RDFFileRDF4JEngine.class);
+				engine.setBaseDataEngine(rdfFileRDF4JEngine);
 
 				engine.setEngineId("testId");
 				engine.setEngineName("testEngine");
@@ -571,17 +693,15 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 				CaseInsensitiveProperties p = new CaseInsensitiveProperties();
 				engine.smssProp = p;
 
+				// the OWL file goes to the assets folder of the engine, and a fixed text stands
+				// in for that folder
 				mockEngineUtility.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.DATABASE,
 						"testId", "testEngine")).thenReturn("testFileLocation");
 
-				Hashtable h = new Hashtable();
-				h.put("foo", "bar");
-				mockRDFEngineHelper.when(() -> RDFEngineHelper.createBaseFilterHash(mockRC)).thenReturn(h);
-
 				engine.createBaseRelationEngine();
 
-				verify(rdfFileSesameEngine, times(1)).close();
-				RDFFileSesameEngine created = mockConstructionSesame.constructed().get(0);
+				verify(rdfFileRDF4JEngine, times(1)).close();
+				RDFFileRDF4JEngine created = mockConstructionSesame.constructed().get(0);
 
 				assertTrue(engine.smssProp.getProperty(Constants.OWL).startsWith("testFileLocation"));
 				assertTrue(engine.smssProp.getProperty(Constants.OWL).endsWith("testEngine_OWL.OWL"));
@@ -592,46 +712,60 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The from neighbors of a node are null when the engine has no OWL.
+	 */
 	@Test
 	void getFromNeighborsNull() {
 		assertNull(engine.getFromNeighbors("test", 1));
 		assertNull(engine.getOWLEngineFactory());
 	}
 
+	/**
+	 * The to neighbors of a node are null when the engine has no OWL.
+	 */
 	@Test
 	void getToNeighborsNull() {
 		assertNull(engine.getToNeighbors("test", 1));
 		assertNull(engine.getOWLEngineFactory());
 	}
 
+	/**
+	 * The neighbors of a node are null when the engine has no OWL.
+	 */
 	@Test
 	void getNeighborsNull() {
 		assertNull(engine.getNeighbors("test", 1));
 		assertNull(engine.getOWLEngineFactory());
 	}
 
+	/**
+	 * Setting the path of the OWL file closes the current OWL engine and opens a
+	 * new one on that path.
+	 */
 	@Test
 	void testSetOwlFilePath() throws IOException {
 		Path base = tempDir.resolve("Semoss");
 		Path p = base.resolve("test.owl");
 		String owlpath = p.toAbsolutePath().toString();
 
+		// this first call runs with the real classes, on a path where no file exists
+		// yet
 		engine.setOwlFilePath(owlpath);
 		Files.createDirectories(base);
 		Properties rdf = new Properties();
 		rdf.put(Constants.BASE_FOLDER, tempDir.toAbsolutePath().toString());
 		InternalUtility.setCoreProp(rdf);
 
-		RepositoryConnection mockRC = mock(RepositoryConnection.class);
+		Map<String, String> baseHash = Map.of("foo", "bar");
 		try (MockedConstruction<OWLEngineFactory> ignored = mockConstruction(OWLEngineFactory.class);
 				MockedStatic<EngineUtility> mockEngineUtility = mockStatic(EngineUtility.class);
-				MockedConstruction<RDFFileSesameEngine> mockConstructionSesame = mockConstruction(
-						RDFFileSesameEngine.class, (mock, context) -> {
-							when(mock.getRc()).thenReturn(mockRC);
-						});
-				MockedStatic<RDFEngineHelper> mockRDFEngineHelper = mockStatic(RDFEngineHelper.class)) {
-			RDFFileSesameEngine rdfFileSesameEngine = mock(RDFFileSesameEngine.class);
-			engine.setBaseDataEngine(rdfFileSesameEngine);
+				MockedConstruction<RDFFileRDF4JEngine> mockConstructionSesame = mockConstruction(
+						RDFFileRDF4JEngine.class, (mock, context) -> {
+							when(mock.createBaseFilterHash()).thenReturn(baseHash);
+						})) {
+			RDFFileRDF4JEngine rdfFileRDF4JEngine = mock(RDFFileRDF4JEngine.class);
+			engine.setBaseDataEngine(rdfFileRDF4JEngine);
 
 			engine.setEngineId("testId");
 			engine.setEngineName("testEngine");
@@ -639,15 +773,11 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 			mockEngineUtility.when(() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.DATABASE,
 					"testId", "testEngine")).thenReturn("testFileLocation");
 
-			Hashtable h = new Hashtable();
-			h.put("foo", "bar");
-			mockRDFEngineHelper.when(() -> RDFEngineHelper.createBaseFilterHash(mockRC)).thenReturn(h);
-
 			engine.setOwlFilePath(owlpath);
 
 			// verify createBaseRelationEngine is called
-			verify(rdfFileSesameEngine, times(1)).close();
-			RDFFileSesameEngine created = mockConstructionSesame.constructed().get(0);
+			verify(rdfFileRDF4JEngine, times(1)).close();
+			RDFFileRDF4JEngine created = mockConstructionSesame.constructed().get(0);
 
 			verify(created, times(1)).setBasic(true);
 			verify(created, times(1)).setFilePath(owlpath);
@@ -658,30 +788,40 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		assertNotNull(engine.getOWLEngineFactory());
 	}
 
+	/**
+	 * The engine returns the path of the smss file that was set on it.
+	 */
 	@Test
 	void testSmssFilePath() {
 		engine.setSmssFilePath("test");
 		assertEquals("test", engine.getSmssFilePath());
 	}
 
+	/**
+	 * The OWL text is null when the engine has no OWL.
+	 */
 	@Test
 	void testGetOWLDefinitionNull() {
 		assertNull(engine.getOWLDefinition());
 		assertNull(engine.getOWLEngineFactory());
 	}
 
+	/**
+	 * The OWL text is the one that the read OWL engine returns.
+	 */
 	@Test
 	void testGetOWLDefinition() {
 		ReadOnlyOWLEngine owl = mock(ReadOnlyOWLEngine.class);
 		when(owl.getOWLDefinition()).thenReturn("OWL DEF");
 		try (MockedStatic<Utility> ignored = Mockito.mockStatic(Utility.class);
+				// these mocks keep the engine from creating real OWL objects
 				MockedConstruction<CSVToOwlMaker> ignored2 = Mockito.mockConstruction(CSVToOwlMaker.class);
 				MockedConstruction<OWLEngineFactory> ignored1 = Mockito.mockConstruction(OWLEngineFactory.class,
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(owl);
 						})) {
 
-			RDFFileSesameEngine sesame = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine sesame = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(sesame);
 			when(sesame.getEngineId()).thenReturn("engineId");
 
@@ -693,19 +833,25 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The abstract class builds its queries as SPARQL.
+	 */
 	@Test
 	void testGetQueryInterpreter() {
 		SparqlInterpreter sparqlInterpreter = (SparqlInterpreter) engine.getQueryInterpreter();
 		assertNotNull(sparqlInterpreter);
 	}
 
+	/**
+	 * Committing the OWL commits the engine that holds the OWL file.
+	 */
 	@Test
 	void testCommitOwl() {
 		try (MockedStatic<Utility> ignored = Mockito.mockStatic(Utility.class);
 				MockedConstruction<CSVToOwlMaker> ignored2 = Mockito.mockConstruction(CSVToOwlMaker.class);
 				MockedConstruction<OWLEngineFactory> ignored1 = Mockito.mockConstruction(OWLEngineFactory.class)) {
 
-			RDFFileSesameEngine sesame = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine sesame = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(sesame);
 			when(sesame.getEngineId()).thenReturn("engineId");
 
@@ -718,12 +864,19 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The concepts are null when the engine has no OWL.
+	 */
 	@Test
 	void testGetConceptsNull() {
 		assertNull(engine.getConcepts());
 		assertNull(engine.getOWLEngineFactory());
 	}
 
+	/**
+	 * The concepts are the ones that the read OWL engine returns, in the same
+	 * order.
+	 */
 	@Test
 	void getConcepts() {
 		ReadOnlyOWLEngine owl = mock(ReadOnlyOWLEngine.class);
@@ -732,13 +885,14 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		vec.add("testtwo");
 		when(owl.getConcepts()).thenReturn(vec);
 		try (MockedStatic<Utility> ignored = Mockito.mockStatic(Utility.class);
+				// these mocks keep the engine from creating real OWL objects
 				MockedConstruction<CSVToOwlMaker> ignored2 = Mockito.mockConstruction(CSVToOwlMaker.class);
 				MockedConstruction<OWLEngineFactory> ignored1 = Mockito.mockConstruction(OWLEngineFactory.class,
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(owl);
 						})) {
 
-			RDFFileSesameEngine sesame = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine sesame = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(sesame);
 			when(sesame.getEngineId()).thenReturn("engineId");
 
@@ -752,6 +906,11 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * Lists each action type with the name of the method that does it.
+	 *
+	 * @return the pairs of an action type and a method name
+	 */
 	static Stream<Arguments> methodNamesProvider() {
 		return Stream.of(Arguments.of(IDatabaseEngine.ACTION_TYPE.ADD_STATEMENT, "addStatement"),
 				Arguments.of(IDatabaseEngine.ACTION_TYPE.REMOVE_STATEMENT, "removeStatement"),
@@ -760,12 +919,22 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 				Arguments.of(IDatabaseEngine.ACTION_TYPE.EDGE_UPSERT, "upsertEdge"));
 	}
 
+	/**
+	 * Each action type is done by the method with the expected name.
+	 *
+	 * @param actionType the action type
+	 * @param expected   the name of the method
+	 */
 	@ParameterizedTest
 	@MethodSource("methodNamesProvider")
 	void getMethodName(IDatabaseEngine.ACTION_TYPE actionType, String expected) {
 		assertEquals(expected, engine.getMethodName(actionType));
 	}
 
+	/**
+	 * There are five action types, so a new one fails this test as a reminder to
+	 * give it a method name.
+	 */
 	@Test
 	void makeSureGetMethodNameHasOptionForEachActionType() {
 		assertEquals(5, IDatabaseEngine.ACTION_TYPE.values().length, "IF THIS TEST FAILS, PLEASE ADD"
@@ -773,6 +942,12 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 				+ "SET 5 TO THE CORRECT VALUE.");
 	}
 
+	/**
+	 * An action whose method the engine does not have returns null and throws
+	 * nothing.
+	 *
+	 * @param actionType the action type
+	 */
 	@ParameterizedTest
 	@EnumSource(IDatabaseEngine.ACTION_TYPE.class)
 	void testDoAction(IDatabaseEngine.ACTION_TYPE actionType) {
@@ -781,9 +956,16 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		assertNull(engine.doAction(actionType, args));
 	}
 
+	/**
+	 * Covers removing an engine with its files and its registration.
+	 */
 	@Nested
 	class Delete {
 
+		/**
+		 * Deleting an engine closes its OWL engine, removes the OWL file, the smss file
+		 * and the engine folder, and takes the engine out of the registry.
+		 */
 		@Test
 		void testDelete() throws Exception {
 			FileUtils.cleanDirectory(tempDir.toFile());
@@ -812,6 +994,8 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 			testProps.setProperty(Constants.ENGINE, "testId");
 			testProps.setProperty(Constants.ENGINE_ALIAS, "testEngine");
 
+			// registers the engine the way start up does: in the list of ids, with the path
+			// of its smss, and as loaded
 			Properties rdf = new Properties();
 			rdf.put(Constants.BASE_FOLDER, base.toAbsolutePath().toString());
 			InternalUtility.setCoreProp(rdf);
@@ -823,16 +1007,19 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 			Path engineAssetFolder = engineFolder.resolve("assets");
 			Path engineVersionFolder = engineFolder.resolve("version");
 
-			RepositoryConnection mockRC = mock(RepositoryConnection.class);
+			Map<String, String> baseHash = Map.of("foo", "bar");
 			try (MockedConstruction<OWLEngineFactory> ignored = mockConstruction(OWLEngineFactory.class);
-					MockedConstruction<RDFFileSesameEngine> mockConstructionSesame = mockConstruction(
-							RDFFileSesameEngine.class, (mock, context) -> {
-								when(mock.getRc()).thenReturn(mockRC);
+					MockedConstruction<RDFFileRDF4JEngine> mockConstructionSesame = mockConstruction(
+							RDFFileRDF4JEngine.class, (mock, context) -> {
+								when(mock.createBaseFilterHash()).thenReturn(baseHash);
 							});
 					MockedStatic<EngineUtility> mockedEngineUtility = mockStatic(EngineUtility.class)) {
-				RDFFileSesameEngine rdfFileSesameEngine = mock(RDFFileSesameEngine.class);
-				engine.setBaseDataEngine(rdfFileSesameEngine);
+				// the path of the OWL file is already set, so this mock only takes the place of
+				// its engine
+				RDFFileRDF4JEngine rdfFileRDF4JEngine = mock(RDFFileRDF4JEngine.class);
+				engine.setBaseDataEngine(rdfFileRDF4JEngine);
 
+				// the folder names below lead to the files created above
 				mockedEngineUtility.when(
 						() -> EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.DATABASE, engineNameAndId))
 						.thenReturn(testEngine.toAbsolutePath().toString());
@@ -854,7 +1041,9 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 				engine.open(testProps);
 				engine.delete();
 
-				verify(rdfFileSesameEngine, times(1)).close();
+				// the files are gone, and the registry has no id, no loaded engine and no smss
+				// path left
+				verify(rdfFileRDF4JEngine, times(1)).close();
 				assertTrue(Files.notExists(owlPath));
 				assertTrue(Files.notExists(engineSMSS));
 				assertTrue(Files.notExists(testEngine));
@@ -865,6 +1054,9 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * An insight query for the database runs on the database itself.
+	 */
 	@Test
 	void executeInsightQuery() {
 		try (MockedStatic<Utility> utilMockedStatic = Mockito.mockStatic(Utility.class)) {
@@ -878,21 +1070,25 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * An insight query that is not for the database runs on the engine of the OWL
+	 * file.
+	 */
 	@Test
 	void executeInsightQueryNotDB() {
-		RepositoryConnection mockRC = mock(RepositoryConnection.class);
+		Map<String, String> baseHash = Map.of("foo", "bar");
 		try (MockedConstruction<OWLEngineFactory> ignored = mockConstruction(OWLEngineFactory.class);
-				MockedConstruction<RDFFileSesameEngine> mockConstructionSesame = mockConstruction(
-						RDFFileSesameEngine.class, (mock, context) -> {
-							when(mock.getRc()).thenReturn(mockRC);
+				MockedConstruction<RDFFileRDF4JEngine> mockConstructionSesame = mockConstruction(
+						RDFFileRDF4JEngine.class, (mock, context) -> {
+							when(mock.createBaseFilterHash()).thenReturn(baseHash);
 						});
 				MockedStatic<Utility> utilMockedStatic = Mockito.mockStatic(Utility.class)) {
-			RDFFileSesameEngine rdfFileSesameEngine = mock(RDFFileSesameEngine.class);
-			engine.setBaseDataEngine(rdfFileSesameEngine);
+			RDFFileRDF4JEngine rdfFileRDF4JEngine = mock(RDFFileRDF4JEngine.class);
+			engine.setBaseDataEngine(rdfFileRDF4JEngine);
 
 			Vector<String> queryRet = new Vector<>();
 			queryRet.add("test");
-			utilMockedStatic.when(() -> Utility.getVectorOfReturn("query", rdfFileSesameEngine, true))
+			utilMockedStatic.when(() -> Utility.getVectorOfReturn("query", rdfFileRDF4JEngine, true))
 					.thenReturn(queryRet);
 
 			// test to make sure we're querying against base data engine
@@ -902,18 +1098,25 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The engine returns whether it is basic as it was set.
+	 */
 	@Test
 	void isBasic() {
 		engine.setBasic(false);
 		assertFalse(engine.isBasic());
 	}
 
+	/**
+	 * The base URI of the nodes is the value that the OWL stores for the engine,
+	 * and the result is closed after the read.
+	 */
 	@Test
 	void getNodeBaseUriFromWrapper() throws Exception {
 		try (MockedStatic<WrapperManager> mockedWM = Mockito.mockStatic(WrapperManager.class);
 				MockedConstruction<OWLEngineFactory> ignored = mockConstruction(OWLEngineFactory.class)) {
-			RDFFileSesameEngine rdfFileSesameEngine = mock(RDFFileSesameEngine.class);
-			engine.setBaseDataEngine(rdfFileSesameEngine);
+			RDFFileRDF4JEngine rdfFileRDF4JEngine = mock(RDFFileRDF4JEngine.class);
+			engine.setBaseDataEngine(rdfFileRDF4JEngine);
 
 			WrapperManager wm = mock(WrapperManager.class);
 			mockedWM.when(WrapperManager::getInstance).thenReturn(wm);
@@ -923,7 +1126,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 			IHeadersDataRow row = mock(IHeadersDataRow.class);
 			when(row.getRawValues()).thenReturn(new Object[] { "baseUri" });
 			when(wrapper.next()).thenReturn(row);
-			when(wm.getRawWrapper(rdfFileSesameEngine,
+			when(wm.getRawWrapper(rdfFileRDF4JEngine,
 					"SELECT DISTINCT ?entity WHERE { { <SEMOSS:ENGINE_METADATA> <CONTAINS:BASE_URI> ?entity } } LIMIT 1"))
 					.thenReturn(wrapper);
 
@@ -934,19 +1137,23 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The base URI of the nodes is the SEMOSS default when the OWL stores none, and
+	 * the result is closed after the read.
+	 */
 	@Test
 	void getNodeBaseUriFromWrapperNull() throws Exception {
 		try (MockedStatic<WrapperManager> mockedWM = Mockito.mockStatic(WrapperManager.class);
 				MockedConstruction<OWLEngineFactory> ignored = mockConstruction(OWLEngineFactory.class)) {
-			RDFFileSesameEngine rdfFileSesameEngine = mock(RDFFileSesameEngine.class);
-			engine.setBaseDataEngine(rdfFileSesameEngine);
+			RDFFileRDF4JEngine rdfFileRDF4JEngine = mock(RDFFileRDF4JEngine.class);
+			engine.setBaseDataEngine(rdfFileRDF4JEngine);
 
 			WrapperManager wm = mock(WrapperManager.class);
 			mockedWM.when(WrapperManager::getInstance).thenReturn(wm);
 
 			IRawSelectWrapper wrapper = mock(RawRDBMSSelectWrapper.class);
 			when(wrapper.hasNext()).thenReturn(false);
-			when(wm.getRawWrapper(rdfFileSesameEngine,
+			when(wm.getRawWrapper(rdfFileRDF4JEngine,
 					"SELECT DISTINCT ?entity WHERE { { <SEMOSS:ENGINE_METADATA> <CONTAINS:BASE_URI> ?entity } } LIMIT 1"))
 					.thenReturn(wrapper);
 
@@ -957,12 +1164,18 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The data type of a URI is null when the engine has no OWL.
+	 */
 	@Test
 	void getDataTypesNull() {
 		assertNull(engine.getDataTypes("any"));
 		assertNull(engine.getOWLEngineFactory());
 	}
 
+	/**
+	 * The data type of one URI is the one that the read OWL engine returns.
+	 */
 	@Test
 	void getDataTypes() {
 		ReadOnlyOWLEngine reoe = mock(ReadOnlyOWLEngine.class);
@@ -971,7 +1184,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(reoe);
 						})) {
-			RDFFileSesameEngine mocked = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine mocked = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(mocked);
 
 			when(reoe.getDataTypes("any")).thenReturn("val");
@@ -982,6 +1195,9 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The data types of many URIs are the map that the read OWL engine returns.
+	 */
 	@Test
 	void getDataTypesMap() {
 		ReadOnlyOWLEngine reoe = mock(ReadOnlyOWLEngine.class);
@@ -990,7 +1206,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(reoe);
 						})) {
-			RDFFileSesameEngine mocked = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine mocked = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(mocked);
 
 			Map<String, String> test = new HashMap<>();
@@ -1003,6 +1219,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The additional data type of one URI is the one that the read OWL engine
+	 * returns.
+	 */
 	@Test
 	void getAdtlDataTypes() {
 		ReadOnlyOWLEngine reoe = mock(ReadOnlyOWLEngine.class);
@@ -1011,7 +1231,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(reoe);
 						})) {
-			RDFFileSesameEngine mocked = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine mocked = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(mocked);
 
 			when(reoe.getAdtlDataTypes("any")).thenReturn("val");
@@ -1022,6 +1242,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The additional data types of many URIs are the map that the read OWL engine
+	 * returns.
+	 */
 	@Test
 	void getAdtlDataTypesMap() {
 		ReadOnlyOWLEngine reoe = mock(ReadOnlyOWLEngine.class);
@@ -1030,7 +1254,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(reoe);
 						})) {
-			RDFFileSesameEngine mocked = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine mocked = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(mocked);
 
 			Map<String, String> test = new HashMap<>();
@@ -1043,6 +1267,9 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The metamodel is the one that the read OWL engine returns.
+	 */
 	@Test
 	void getMetaModel() {
 		ReadOnlyOWLEngine reoe = mock(ReadOnlyOWLEngine.class);
@@ -1051,7 +1278,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(reoe);
 						})) {
-			RDFFileSesameEngine mocked = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine mocked = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(mocked);
 
 			Map<String, Object[]> test = new HashMap<>();
@@ -1064,6 +1291,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The file with the positions of the tables is positions.json in the folder of
+	 * the OWL file.
+	 */
 	@Test
 	void getOwlPositionFile() throws IOException {
 		Path p = tempDir.resolve("test.owl");
@@ -1074,6 +1305,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		assertTrue(f.exists());
 	}
 
+	/**
+	 * The pixel names of the concepts are the ones that the read OWL engine
+	 * returns.
+	 */
 	@Test
 	void getPixelConcepts() {
 		ReadOnlyOWLEngine reoe = mock(ReadOnlyOWLEngine.class);
@@ -1082,7 +1317,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(reoe);
 						})) {
-			RDFFileSesameEngine mocked = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine mocked = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(mocked);
 
 			List<String> concepts = new ArrayList<>();
@@ -1095,6 +1330,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The pixel selectors of a concept are the ones that the read OWL engine
+	 * returns.
+	 */
 	@Test
 	void getPixelSelectors() {
 		ReadOnlyOWLEngine reoe = mock(ReadOnlyOWLEngine.class);
@@ -1103,7 +1342,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(reoe);
 						})) {
-			RDFFileSesameEngine mocked = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine mocked = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(mocked);
 
 			List<String> selectors = new ArrayList<>();
@@ -1117,6 +1356,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The pixel selectors of the properties of a concept are the ones that the read
+	 * OWL engine returns.
+	 */
 	@Test
 	void getPropertyPixelSelectors() {
 		ReadOnlyOWLEngine reoe = mock(ReadOnlyOWLEngine.class);
@@ -1125,7 +1368,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(reoe);
 						})) {
-			RDFFileSesameEngine mocked = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine mocked = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(mocked);
 
 			List<String> selectors = new ArrayList<>();
@@ -1139,6 +1382,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The physical URIs of the concepts are the ones that the read OWL engine
+	 * returns.
+	 */
 	@Test
 	void getPhysicalConcepts() {
 		ReadOnlyOWLEngine reoe = mock(ReadOnlyOWLEngine.class);
@@ -1147,7 +1394,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(reoe);
 						})) {
-			RDFFileSesameEngine mocked = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine mocked = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(mocked);
 
 			List<String> selectors = new ArrayList<>();
@@ -1161,6 +1408,9 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The physical relationships are the ones that the read OWL engine returns.
+	 */
 	@Test
 	void getPhysicalRelationships() {
 		ReadOnlyOWLEngine reoe = mock(ReadOnlyOWLEngine.class);
@@ -1169,7 +1419,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(reoe);
 						})) {
-			RDFFileSesameEngine mocked = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine mocked = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(mocked);
 
 			List<String[]> selectors = new ArrayList<>();
@@ -1183,6 +1433,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The property URIs of a physical URI are the ones that the read OWL engine
+	 * returns.
+	 */
 	@Test
 	void getPropertyUris4PhysicalUri() {
 		ReadOnlyOWLEngine reoe = mock(ReadOnlyOWLEngine.class);
@@ -1191,7 +1445,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(reoe);
 						})) {
-			RDFFileSesameEngine mocked = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine mocked = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(mocked);
 
 			List<String> selectors = new ArrayList<>();
@@ -1205,6 +1459,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The physical URI of a pixel selector is the one that the read OWL engine
+	 * returns.
+	 */
 	@Test
 	void getPhysicalUriFromPixelSelector() {
 		ReadOnlyOWLEngine reoe = mock(ReadOnlyOWLEngine.class);
@@ -1213,7 +1471,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(reoe);
 						})) {
-			RDFFileSesameEngine mocked = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine mocked = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(mocked);
 
 			when(reoe.getPhysicalUriFromPixelSelector("test")).thenReturn("test");
@@ -1224,6 +1482,9 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The pixel URI of a physical URI is the one that the read OWL engine returns.
+	 */
 	@Test
 	void getPixelUriFromPhysicalUri() {
 		ReadOnlyOWLEngine reoe = mock(ReadOnlyOWLEngine.class);
@@ -1232,7 +1493,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(reoe);
 						})) {
-			RDFFileSesameEngine mocked = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine mocked = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(mocked);
 
 			when(reoe.getPixelUriFromPhysicalUri("test")).thenReturn("test");
@@ -1243,6 +1504,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The pixel URI of a concept is the one that the read OWL engine returns for
+	 * its physical URI.
+	 */
 	@Test
 	void getConceptPixelUriFromPhysicalUri() {
 		ReadOnlyOWLEngine reoe = mock(ReadOnlyOWLEngine.class);
@@ -1251,7 +1516,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(reoe);
 						})) {
-			RDFFileSesameEngine mocked = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine mocked = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(mocked);
 
 			when(reoe.getConceptPixelUriFromPhysicalUri("test")).thenReturn("test");
@@ -1262,6 +1527,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The pixel URI of a property is the one that the read OWL engine returns for
+	 * the physical URIs of its concept and itself.
+	 */
 	@Test
 	void getPropertyPixelUriFromPhysicalUri() {
 		ReadOnlyOWLEngine reoe = mock(ReadOnlyOWLEngine.class);
@@ -1270,7 +1539,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(reoe);
 						})) {
-			RDFFileSesameEngine mocked = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine mocked = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(mocked);
 
 			when(reoe.getPropertyPixelUriFromPhysicalUri("concept", "physical")).thenReturn("test");
@@ -1281,6 +1550,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The pixel selector of a physical URI is the one that the read OWL engine
+	 * returns.
+	 */
 	@Test
 	void getPixelSelectorFromPhysicalUri() {
 		ReadOnlyOWLEngine reoe = mock(ReadOnlyOWLEngine.class);
@@ -1289,7 +1562,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(reoe);
 						})) {
-			RDFFileSesameEngine mocked = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine mocked = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(mocked);
 
 			when(reoe.getPixelSelectorFromPhysicalUri("test")).thenReturn("test");
@@ -1300,6 +1573,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The conceptual name of a physical URI is the one that the read OWL engine
+	 * returns.
+	 */
 	@Test
 	void getConceptualName() {
 		ReadOnlyOWLEngine reoe = mock(ReadOnlyOWLEngine.class);
@@ -1308,7 +1585,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(reoe);
 						})) {
-			RDFFileSesameEngine mocked = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine mocked = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(mocked);
 
 			when(reoe.getConceptualName("test")).thenReturn("test");
@@ -1319,6 +1596,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The logical names of a physical URI are the ones that the read OWL engine
+	 * returns.
+	 */
 	@Test
 	void getLogicalNames() {
 		ReadOnlyOWLEngine reoe = mock(ReadOnlyOWLEngine.class);
@@ -1327,7 +1608,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(reoe);
 						})) {
-			RDFFileSesameEngine mocked = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine mocked = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(mocked);
 
 			Set<String> val = new HashSet<>();
@@ -1340,6 +1621,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The description of a physical URI is the one that the read OWL engine
+	 * returns.
+	 */
 	@Test
 	void getDescription() {
 		ReadOnlyOWLEngine reoe = mock(ReadOnlyOWLEngine.class);
@@ -1348,7 +1633,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(reoe);
 						})) {
-			RDFFileSesameEngine mocked = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine mocked = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(mocked);
 
 			when(reoe.getDescription("test")).thenReturn("test");
@@ -1359,6 +1644,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The primary key column of a table is the one that the read OWL engine
+	 * returns.
+	 */
 	@Test
 	void getLegacyPrimKey4Table() {
 		ReadOnlyOWLEngine reoe = mock(ReadOnlyOWLEngine.class);
@@ -1367,7 +1656,7 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 						(mock, context) -> {
 							when(mock.getReadOWL()).thenReturn(reoe);
 						})) {
-			RDFFileSesameEngine mocked = mock(RDFFileSesameEngine.class);
+			RDFFileRDF4JEngine mocked = mock(RDFFileRDF4JEngine.class);
 			engine.setBaseDataEngine(mocked);
 
 			when(reoe.getLegacyPrimKey4Table("test")).thenReturn("test");
@@ -1378,6 +1667,10 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		}
 	}
 
+	/**
+	 * The user defined functions are the UDF value of the smss, split at each
+	 * semicolon.
+	 */
 	@Test
 	void getUDF() {
 		Properties p = new Properties();
@@ -1388,6 +1681,9 @@ public class AbstractDatabaseEngineUnitTests extends SemossUnitTest {
 		assertEquals("two", val[1]);
 	}
 
+	/**
+	 * The sub type of a database in the catalog is the name of its database type.
+	 */
 	@Test
 	void getCatalogSubType() {
 		Properties p = new Properties();

@@ -38,6 +38,7 @@ import org.javatuples.Pair;
 import prerna.auth.User;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
+import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -143,10 +144,19 @@ public class JiraUpdateIssueReactor extends AbstractReactor {
 	}
 
 	@Override
+	public Map<String, String> getMcpToolMetadata() {
+		// writes to Jira, so an agent asks before running it
+		Map<String, String> meta = super.getMcpToolMetadata();
+		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
+		return meta;
+	}
+
+	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
 				"Updates an existing Jira issue. Only accepts editable issue fields as returned by JiraGetUpdateFields, plus status or transition for workflow changes.")
-				.key(JIRAID, "Required Jira issue key in KEY-NUMBER format (for example, RTJ-123).").key(PARAM_MAP,
-						"Required object / MAP of editable field key-value pairs as returned by JiraGetUpdateFields. Pass paramMap as a raw JSON object / MAP, not as a quoted JSON string. Also accepts status (target status name) or transition (transition id or name) for workflow changes.");
+				.key(JIRAID, "Required Jira issue key in KEY-NUMBER format (for example, RTJ-123).")
+				.key(PARAM_MAP, key -> key.type(Map.class).minProperties(1).description(
+						"Required object / MAP of editable field key-value pairs as returned by JiraGetUpdateFields. Pass paramMap as a raw JSON object / MAP, not as a quoted JSON string. Also accepts status (target status name) or transition (transition id or name) for workflow changes."));
 	}
 }

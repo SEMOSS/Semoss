@@ -76,10 +76,6 @@ import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.text.TextPosition;
 import org.jsoup.nodes.Attributes;
 
-import prerna.util.Constants;
-
-
-
 /**
  * An example of creating an AcroForm and an empty signature field from scratch.
  * 
@@ -92,6 +88,7 @@ public final class PDFUtility {
 
 	/**
 	 * Create PDDocument
+	 * 
 	 * @param filePath
 	 * @return
 	 * @throws IOException
@@ -104,7 +101,7 @@ public final class PDFUtility {
 	public static void addSignatureBlock(PDDocument document) throws IOException {
 		// Get the last page index of document
 		int pageNum = document.getNumberOfPages();
-		PDPage lastPage = document.getPage(pageNum-1);
+		PDPage lastPage = document.getPage(pageNum - 1);
 
 		// Add a new AcroForm and add that to the document
 		PDAcroForm acroForm = new PDAcroForm(document);
@@ -134,19 +131,17 @@ public final class PDFUtility {
 		// Create empty signature field for each rectangle
 		PDSignatureField signatureField = new PDSignatureField(acroForm);
 		// Warning - partial name must be unique to each signature field
-		//signatureField.setPartialName("Signature");
-		PDAnnotationWidget widget = signatureField.getWidgets().get(0);       
+		// signatureField.setPartialName("Signature");
+		PDAnnotationWidget widget = signatureField.getWidgets().get(0);
 		// Get the sign page index of document
 		int page = rectPage.page;
-		PDPage signPage = document.getPage(page-1);
+		PDPage signPage = document.getPage(page - 1);
 		widget.setRectangle(rect);
 		widget.setPage(signPage);
 		widget.setPrinted(true);
 		signPage.getAnnotations().add(widget);
 		acroForm.getFields().add(signatureField);
 	}
-
-
 
 	/**
 	 * 
@@ -156,28 +151,22 @@ public final class PDFUtility {
 	public static void addSignatureLabel(PDDocument document, String signatureLabel) throws IOException {
 		// Get the last page index of document
 		int pageNum = document.getNumberOfPages();
-		PDPage lastPage = document.getPage(pageNum-1);
+		PDPage lastPage = document.getPage(pageNum - 1);
 
-		PDPageContentStream contentStream = new PDPageContentStream(document, lastPage, AppendMode.APPEND, true);
-		contentStream.beginText();
-		contentStream.setFont(new PDType1Font(Standard14Fonts.FontName.TIMES_ROMAN), 12);
-		contentStream.setLeading(16f);
-		contentStream.newLineAtOffset(375, 65);
-		contentStream.showText(signatureLabel);
-		contentStream.endText();
-		contentStream.close();
+		try (PDPageContentStream contentStream = new PDPageContentStream(document, lastPage, AppendMode.APPEND, true)) {
+			contentStream.beginText();
+			contentStream.setFont(new PDType1Font(Standard14Fonts.FontName.TIMES_ROMAN), 12);
+			contentStream.setLeading(16f);
+			contentStream.newLineAtOffset(375, 65);
+			contentStream.showText(signatureLabel);
+			contentStream.endText();
+		}
 	}
 
-
 	public static void createSignatureBlock(String filePath) throws IOException {
-		PDDocument document = createDocument(filePath);
-		try {
+		try (PDDocument document = createDocument(filePath)) {
 			addSignatureBlock(document);
 			document.save(filePath);
-		} finally {
-			if(document != null) {
-				document.close();
-			}
 		}
 	}
 
@@ -187,38 +176,29 @@ public final class PDFUtility {
 	 * @throws IOException
 	 */
 	public static void createSignatureLabel(String filePath, String signatureLabel) throws IOException {
-		PDDocument document = createDocument(filePath);
-		try {
+		try (PDDocument document = createDocument(filePath)) {
 			addSignatureLabel(document, signatureLabel);
 			document.save(filePath);
-		} finally {
-			if(document != null) {
-				document.close();
-			}
 		}
 	}
-
 
 	/**
 	 * Identify location of specific string in a document on a specific page
 	 */
-	static List<TextPositionSequence> findSubwords(PDDocument document, int page, List<String> searchTerms) throws IOException
-	{
+	static List<TextPositionSequence> findSubwords(PDDocument document, int page, List<String> searchTerms)
+			throws IOException {
 		final List<TextPositionSequence> hits = new ArrayList<TextPositionSequence>();
-		PDFTextStripper stripper = new PDFTextStripper()
-		{
+		PDFTextStripper stripper = new PDFTextStripper() {
 			@Override
-			protected void writeString(String text, List<TextPosition> textPositions) throws IOException
-			{
+			protected void writeString(String text, List<TextPosition> textPositions) throws IOException {
 				TextPositionSequence word = new TextPositionSequence(textPositions);
 				String string = word.toString();
 
 				int fromIndex = 0;
 				int index;
 
-				for ( String searchTerm : searchTerms ) {
-					while ((index = string.indexOf(searchTerm, fromIndex)) > -1)
-					{
+				for (String searchTerm : searchTerms) {
+					while ((index = string.indexOf(searchTerm, fromIndex)) > -1) {
 						hits.add(word.subSequence(index, index + searchTerm.length()));
 						fromIndex = index + 1;
 					}
@@ -243,7 +223,6 @@ public final class PDFUtility {
 		public PDRectangle rect;
 		public final int page;
 		public String keyword;
-
 
 		public RectanglePage(PDRectangle rect, int page, String keyword) {
 			this.rect = rect;
@@ -279,7 +258,7 @@ public final class PDFUtility {
 			this.rect = rect;
 			this.page = page;
 			this.keyword = keyword;
-		}		
+		}
 
 		public FormObject(PDRectangle rect, int page, String keyword, String formType) {
 			this.rect = rect;
@@ -331,53 +310,43 @@ public final class PDFUtility {
 
 	/**
 	 * 
-	 * Function returns Rectangle and Page to use for placing signature field within PDF
+	 * Function returns Rectangle and Page to use for placing signature field within
+	 * PDF
 	 * 
 	 */
 	/**
-	public static ArrayList<RectanglePage> findWordLocation(PDDocument document, List<String> searchTerms) throws IOException
-	{	
-		float x = 0;
-		float y = 0;
-		int pageFound = 0;
-
-		ArrayList<RectanglePage> ret = new ArrayList();
-	    //System.out.printf("* Looking for '%s'\n", searchTerm);
-
-		for (int page = 1; page <= document.getNumberOfPages(); page++) {
-	        List<TextPositionSequence> hits = findSubwords(document, page, searchTerms);
-	        for (TextPositionSequence hit : hits) {
-		        x = hit.getX();
-		        y = hit.textPositions.get(0).getPageHeight() - hit.getY();
-		        pageFound = page;
-		        PDRectangle rect = new PDRectangle(x, y - 42, 180, 40);
-		        RectanglePage addToList = new RectanglePage(rect, pageFound, hit.toString());		        
-		        ret.add(addToList);	        
-	        }
-	    }
-
-	    return ret;
-	}
+	 * public static ArrayList<RectanglePage> findWordLocation(PDDocument document,
+	 * List<String> searchTerms) throws IOException { float x = 0; float y = 0; int
+	 * pageFound = 0;
+	 * 
+	 * ArrayList<RectanglePage> ret = new ArrayList();
+	 * 
+	 * for (int page = 1; page <= document.getNumberOfPages(); page++) {
+	 * List<TextPositionSequence> hits = findSubwords(document, page, searchTerms);
+	 * for (TextPositionSequence hit : hits) { x = hit.getX(); y =
+	 * hit.textPositions.get(0).getPageHeight() - hit.getY(); pageFound = page;
+	 * PDRectangle rect = new PDRectangle(x, y - 42, 180, 40); RectanglePage
+	 * addToList = new RectanglePage(rect, pageFound, hit.toString());
+	 * ret.add(addToList); } }
+	 * 
+	 * return ret; }
 	 */
 
 	/**
+	 * Returns corresponding page location list object for search term list object
 	 * 
 	 * @param document
 	 * @param searchTerms
 	 * @return
 	 * @throws IOException
-	 * 
-	 * Returns corresponding page location list object for search term list object
-	 * 
 	 */
-	public static ArrayList<pageLocation> findWordLocation(PDDocument document, List<String> searchTerms) throws IOException
-	{	
+	public static ArrayList<pageLocation> findWordLocation(PDDocument document, List<String> searchTerms)
+			throws IOException {
 		float x = 0;
 		float y = 0;
 		int pageFound = 0;
 
 		ArrayList<pageLocation> ret = new ArrayList();
-		//System.out.printf("* Looking for '%s'\n", searchTerm);
 
 		for (int page = 1; page <= document.getNumberOfPages(); page++) {
 			List<TextPositionSequence> hits = findSubwords(document, page, searchTerms);
@@ -385,81 +354,68 @@ public final class PDFUtility {
 				x = hit.getX();
 				y = hit.textPositions.get(0).getPageHeight() - hit.getY();
 				pageFound = page;
-				pageLocation addToList = new pageLocation(x, y, pageFound, hit.toString());		        
-				ret.add(addToList);	        
+				pageLocation addToList = new pageLocation(x, y, pageFound, hit.toString());
+				ret.add(addToList);
 			}
 		}
 
 		return ret;
 	}
 
-
 	/**
 	 * 
 	 * Helper class
 	 */
-	public static class TextPositionSequence implements CharSequence
-	{
-		public TextPositionSequence(List<TextPosition> textPositions)
-		{
+	public static class TextPositionSequence implements CharSequence {
+		public TextPositionSequence(List<TextPosition> textPositions) {
 			this(textPositions, 0, textPositions.size());
 		}
 
-		public TextPositionSequence(List<TextPosition> textPositions, int start, int end)
-		{
+		public TextPositionSequence(List<TextPosition> textPositions, int start, int end) {
 			this.textPositions = textPositions;
 			this.start = start;
 			this.end = end;
 		}
 
 		@Override
-		public int length()
-		{
+		public int length() {
 			return end - start;
 		}
 
 		@Override
-		public char charAt(int index)
-		{
+		public char charAt(int index) {
 			TextPosition textPosition = textPositionAt(index);
 			String text = textPosition.getUnicode();
 			return text.charAt(0);
 		}
 
 		@Override
-		public TextPositionSequence subSequence(int start, int end)
-		{
+		public TextPositionSequence subSequence(int start, int end) {
 			return new TextPositionSequence(textPositions, this.start + start, this.start + end);
 		}
 
 		@Override
-		public String toString()
-		{
+		public String toString() {
 			StringBuilder builder = new StringBuilder(length());
-			for (int i = 0; i < length(); i++)
-			{
+			for (int i = 0; i < length(); i++) {
 				builder.append(charAt(i));
 			}
 			return builder.toString();
 		}
 
-		public TextPosition textPositionAt(int index)
-		{
+		public TextPosition textPositionAt(int index) {
 			return textPositions.get(start + index);
 		}
 
-		public float getX()
-		{
+		public float getX() {
 			return textPositions.get(start).getXDirAdj();
 		}
 
-		public float getY()
-		{
+		public float getY() {
 			return textPositions.get(start).getYDirAdj();
 		}
 
-		public float getWidth()
-		{
+		public float getWidth() {
 			if (end == start)
 				return 0;
 			TextPosition first = textPositions.get(start);
@@ -471,29 +427,29 @@ public final class PDFUtility {
 		final int start, end;
 	}
 
-
-
 	/**
 	 * 
 	 * @param document
 	 * @throws IOException
 	 */
-	public static void addPageNumbers(PDDocument document, int startingNumber, boolean ignoreFirstPage) throws IOException {
+	public static void addPageNumbers(PDDocument document, int startingNumber, boolean ignoreFirstPage)
+			throws IOException {
 		int numPages = document.getNumberOfPages();
-		for(int i = 0; i < numPages; i++) {
-			if(i == 0 && ignoreFirstPage) {
+		for (int i = 0; i < numPages; i++) {
+			if (i == 0 && ignoreFirstPage) {
 				continue;
 			}
 			PDPage thisPage = document.getPage(i);
 
-			PDPageContentStream contentStream = new PDPageContentStream(document, thisPage, AppendMode.APPEND, true);
-			contentStream.beginText();
-			contentStream.setFont(new PDType1Font(Standard14Fonts.FontName.TIMES_ROMAN), 8);
-			contentStream.setLeading(16f);
-			contentStream.newLineAtOffset(thisPage.getMediaBox().getWidth()/2, 10);
-			contentStream.showText((startingNumber++) + "");
-			contentStream.endText();
-			contentStream.close();
+			try (PDPageContentStream contentStream = new PDPageContentStream(document, thisPage, AppendMode.APPEND,
+					true)) {
+				contentStream.beginText();
+				contentStream.setFont(new PDType1Font(Standard14Fonts.FontName.TIMES_ROMAN), 8);
+				contentStream.setLeading(16f);
+				contentStream.newLineAtOffset(thisPage.getMediaBox().getWidth() / 2, 10);
+				contentStream.showText((startingNumber++) + "");
+				contentStream.endText();
+			}
 		}
 	}
 
@@ -503,7 +459,7 @@ public final class PDFUtility {
 		style = style.toLowerCase();
 		String attr = "";
 
-		if ( style.lastIndexOf(styleAttr) >= 0 ) {
+		if (style.lastIndexOf(styleAttr) >= 0) {
 			attr = style.substring(style.lastIndexOf(styleAttr) + styleAttr.length()).trim();
 			attr = attr.substring(0, attr.indexOf(";"));
 			attr = attr.replace("px", "");
@@ -531,7 +487,8 @@ public final class PDFUtility {
 	 * @return
 	 * @throws IOException
 	 */
-	public static ArrayList<FormObject> setFormObjectLocation(List<Attributes> elementAttributes, List<pageLocation> pageLocationList) throws IOException {
+	public static ArrayList<FormObject> setFormObjectLocation(List<Attributes> elementAttributes,
+			List<pageLocation> pageLocationList) throws IOException {
 		String heightS;
 		String widthS;
 		String keyword;
@@ -548,15 +505,13 @@ public final class PDFUtility {
 		int pageNum;
 		ArrayList<FormObject> formObjectList = new ArrayList<FormObject>();
 
-
 		// we are going through this list more than we have page location objects
 		for (Attributes elementAttrs : elementAttributes) {
 
 			formType = (String) elementAttrs.get("smss-type");
-			if (formType.equals("")) {			
+			if (formType.equals("")) {
 				formType = "textbox";
 			}
-
 
 			try {
 				heightS = (String) elementAttrs.get("smss-height");
@@ -575,7 +530,6 @@ public final class PDFUtility {
 
 			}
 
-
 			try {
 				widthS = (String) elementAttrs.get("smss-width");
 				widthSize = Float.parseFloat(widthS);
@@ -593,7 +547,6 @@ public final class PDFUtility {
 
 			}
 
-
 			try {
 				xShiftS = (String) elementAttrs.get("smss-xshift");
 				xShift = Float.parseFloat(xShiftS);
@@ -610,28 +563,27 @@ public final class PDFUtility {
 				}
 			}
 
-
 			try {
 				yShiftS = (String) elementAttrs.get("smss-yshift");
 				yShift = Float.parseFloat(yShiftS);
 			} catch (Exception e) {
 				// Specify conditioned on the object type
 				if (formType.equals("signature")) {
-					yShift = - heightSize - 5;
+					yShift = -heightSize - 5;
 				} else if (formType.equals("checkbox")) {
 					yShift = 0;
 				} else if (formType.equals("textbox")) {
-					yShift = - heightSize - 5;
+					yShift = -heightSize - 5;
 				} else {
 					yShift = 0;
 				}
 			}
 
 			// Convert to PDF pts (pts = px * inch / px * pt / inch)
-			//			heightSize = 72 * heightSize / 96;
-			//			widthSize = 72 * widthSize / 96;
-			//			xShift = 72 * xShift / 96;
-			//			yShift = 72 * yShift / 96;
+			// heightSize = 72 * heightSize / 96;
+			// widthSize = 72 * widthSize / 96;
+			// xShift = 72 * xShift / 96;
+			// yShift = 72 * yShift / 96;
 
 			heightSize = convertToPts(heightSize);
 			widthSize = convertToPts(widthSize);
@@ -644,23 +596,22 @@ public final class PDFUtility {
 			pageNum = pageLocationList.get(index).page;
 
 			keyword = (String) elementAttrs.get("smss-value");
-			if (keyword.equals("")) {			
+			if (keyword.equals("")) {
 				keyword = formType + String.valueOf(index);
 			}
 
-			//formObjectList.add(new FormObject(new PDRectangle(LLX, LLY, widthSize, heightSize), pageNum, keyword));
+			// formObjectList.add(new FormObject(new PDRectangle(LLX, LLY, widthSize,
+			// heightSize), pageNum, keyword));
 
-			formObjectList.add(new FormObject(new PDRectangle(LLX + xShift, LLY + yShift, widthSize, heightSize), pageNum, keyword, formType));
-
-			//System.out.println("Attributes in set form: x: " + (LLX + xShift)  + ", y: " + (LLY + yShift)  + ", pageNum: " + pageNum  + ", keyword: " + keyword + ", formType: "  + formType + ", heightSize: " + heightSize + ", widthSize: " + widthSize + ", xshift: " + xShift + ", yshift: " + yShift);
+			formObjectList.add(new FormObject(new PDRectangle(LLX + xShift, LLY + yShift, widthSize, heightSize),
+					pageNum, keyword, formType));
 
 			index++;
 		}
 		return formObjectList;
 	}
 
-
-	/**
+	/*-
 	public static ArrayList<FormObject> setFormObjectLocation(List<String> widthHeightStyle, List<pageLocation> pageLocationList) throws IOException {
 		String heightS;
 		String widthS;
@@ -677,16 +628,16 @@ public final class PDFUtility {
 		float LLY;
 		int pageNum;
 		ArrayList<FormObject> formObjectList = new ArrayList<FormObject>();
-
+	
 		for (String styleAttr : widthHeightStyle) {
-
+	
 			heightS = parseStyleAttr(styleAttr, "height");
 			heightSize = Float.parseFloat(heightS);
 			widthS = parseStyleAttr(styleAttr, "width");
 			widthSize = Float.parseFloat(widthS);
 			xShiftS = parseStyleAttr(styleAttr, "xshift");
 			yShiftS = parseStyleAttr(styleAttr, "yshift");
-
+	
 			if (!xShiftS.equals("")) {
 				xShift = Float.parseFloat(xShiftS);
 			} else {
@@ -697,46 +648,54 @@ public final class PDFUtility {
 			} else {
 				yShift = 0;
 			}
-
+	
 			// Convert to PDF pts (pts = px * inch / px * pt / inch)
 			heightSize = 72 * heightSize / 96;
 			widthSize = 72 * widthSize / 96;
 			xShift = 72 * xShift / 96;
 			yShift = 72 * yShift / 96;
-
+	
 			// Need to determine the tag that we will use
 			formType = parseStyleAttr(styleAttr, "objecttype");
 			LLX = pageLocationList.get(index).xCoord;
 			LLY = pageLocationList.get(index).yCoord;
 			pageNum = pageLocationList.get(index).page;
 			keyword = parseStyleAttr(styleAttr, "defaultValue");
-
+	
 			if (keyword.equals("")) {			
 				keyword = formType + String.valueOf(index);
 			}
-
+	
 			//formObjectList.add(new FormObject(new PDRectangle(LLX, LLY, widthSize, heightSize), pageNum, keyword));
-
+	
 			formObjectList.add(new FormObject(new PDRectangle(LLX + xShift, LLY + yShift, widthSize, heightSize), pageNum, keyword, formType));
-
+	
 			index++;
 		}
 		return formObjectList;
 	}
 	 */
 
-
 	/**
 	 * 
-	 * Parse height and width from style attribute and adjust size of corresponding rectangle
+	 * Parse height and width from style attribute and adjust size of corresponding
+	 * rectangle
 	 * 
-	 * TODO: If we find more elements than signature blocks or vice versa, throw warning
-	 * TODO: Generalize to adjust the size of any rectangle field we put in the PDF
-	 * 	- pass xShift, yShift in style attr
-	 * 	- parse from style attr
-	 *  - apply xShift, yShift
+	 * <ul>
+	 * <li>TODO: If we find more elements than signature blocks or vice versa, throw
+	 * warning</li>
+	 * <li>TODO: Generalize to adjust the size of any rectangle field we put in the
+	 * PDF
+	 * <ul>
+	 * <li>pass xShift, yShift in style attr</li>
+	 * <li>parse from style attr</li>
+	 * <li>apply xShift, yShift</li>
+	 * </ul>
+	 * </li>
+	 * </ul>
 	 */
-	public static void adjustBlockSizes(List<String> widthHeightStyle, List<RectanglePage> rectPageList) throws IOException {
+	public static void adjustBlockSizes(List<String> widthHeightStyle, List<RectanglePage> rectPageList)
+			throws IOException {
 		String heightS;
 		String widthS;
 		float heightSize;
@@ -756,7 +715,7 @@ public final class PDFUtility {
 			widthS = widthS.substring(0, widthS.indexOf(";"));
 			widthS = widthS.replace("px", "");
 
-			widthSize = Float.parseFloat(widthS);						
+			widthSize = Float.parseFloat(widthS);
 
 			// Convert to PDF pts (pts = px * inch / px * pt / inch)
 
@@ -768,7 +727,8 @@ public final class PDFUtility {
 
 			// Reset the rectangle based on new dimensions
 
-			// Need a way to ensure that the element actually matches the signature label - maybe we use ids?
+			// Need a way to ensure that the element actually
+			// matches the signature label - maybe we use ids?
 			rectPageList.get(index).setRectangle(new PDRectangle(LLX, LLY, widthSize, heightSize));
 
 			index++;
@@ -776,16 +736,21 @@ public final class PDFUtility {
 	}
 
 	/**
+	 * Move each checkbox beside its search term, set its size, and add its position
+	 * in the list to its keyword
+	 * 
+	 * TODO: Consider adding a "shift" argument, or getting this from the style
+	 * attr. Could also consider passing the x, y shift as px values in the style
+	 * attr
+	 * <ul>
+	 * <li>right - apply a shift to put checkbox to right of search term</li>
+	 * <li>left - apply a shift to put checkbox to left of search term</li>
+	 * <li>above - apply shift to put above</li>
+	 * <li>below - apply shift to put below</li>
+	 * </ul>
 	 * 
 	 * @param rectPageList
 	 * @throws IOException
-	 * 
-	 * TODO: Consider adding a "shift" argument, or getting this from the style attr
-	 * 	- right - apply a shift to put checkbox to right of search term
-	 * 	- left - apply a shift to put checkbox to left of search term
-	 *  - above - apply shift to put above
-	 *  - below - apply shift to put above
-	 *  Could also consider passing the x, y shift as px values in the style attr
 	 */
 	public static void adjustChecboxSizes(List<RectanglePage> rectPageList) throws IOException {
 
@@ -793,7 +758,7 @@ public final class PDFUtility {
 		float LLX;
 		float LLY;
 
-		for (RectanglePage rp : rectPageList ) {	
+		for (RectanglePage rp : rectPageList) {
 			LLX = rectPageList.get(index).rect.getLowerLeftX();
 			LLY = rectPageList.get(index).rect.getLowerLeftY();
 
@@ -806,15 +771,13 @@ public final class PDFUtility {
 		}
 	}
 
-
-
 	public static void adjustTextboxSizes(List<RectanglePage> rectPageList) throws IOException {
 
 		int index = 0;
 		float LLX;
 		float LLY;
 
-		for (RectanglePage rp : rectPageList ) {	
+		for (RectanglePage rp : rectPageList) {
 			LLX = rectPageList.get(index).rect.getLowerLeftX();
 			LLY = rectPageList.get(index).rect.getLowerLeftY();
 
@@ -828,18 +791,16 @@ public final class PDFUtility {
 
 	}
 
-
-
 	/**
 	 * 
 	 * Add files in a directory as attachments to an existing PDF
-	 * @throws IOException 
+	 * 
+	 * @throws IOException
 	 * 
 	 */
-	public static void attachFiles(PDDocument document, File filedir) throws IOException  {
+	public static void attachFiles(PDDocument document, File filedir) throws IOException {
 		PDEmbeddedFilesNameTreeNode efTree = new PDEmbeddedFilesNameTreeNode();
 		Collection<File> files = FileUtils.listFiles(filedir, null, true);
-		InputStream is;
 		PDComplexFileSpecification fs;
 		PDEmbeddedFile ef;
 		Map efMap = new HashMap();
@@ -848,14 +809,12 @@ public final class PDFUtility {
 		for (File file2 : files) {
 			fs = new PDComplexFileSpecification();
 			fs.setFile(file2.getName());
-			try {
-				is = new FileInputStream(file2.getAbsolutePath());
+			try (InputStream is = new FileInputStream(file2)) {
+				ef = new PDEmbeddedFile(document, is);
 			} catch (FileNotFoundException e) {
-				classLogger.error("Error finding file with path: {}", file2.getAbsolutePath());
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Could not find the file {} to attach", file2.getAbsolutePath(), e);
 				throw new FileNotFoundException("Could not find file. See logs for more details.");
 			}
-			ef = new PDEmbeddedFile(document, is);
 			filesToEmbed.add(ef);
 
 			// set some of the attributes of the embedded file
@@ -866,10 +825,10 @@ public final class PDFUtility {
 			efMap.put(file2.getName(), fs);
 		}
 
-		efTree.setNames( efMap );
-		PDDocumentNameDictionary names = new PDDocumentNameDictionary( document.getDocumentCatalog() );
-		names.setEmbeddedFiles( efTree );
-		document.getDocumentCatalog().setNames( names );
+		efTree.setNames(efMap);
+		PDDocumentNameDictionary names = new PDDocumentNameDictionary(document.getDocumentCatalog());
+		names.setEmbeddedFiles(efTree);
+		document.getDocumentCatalog().setNames(names);
 	}
 
 	/**
@@ -880,7 +839,7 @@ public final class PDFUtility {
 	 */
 	public static void addTextField(PDDocument document, FormObject rectPage) throws IOException {
 		int pageNum = rectPage.page;
-		PDPage page = document.getPage(pageNum-1);
+		PDPage page = document.getPage(pageNum - 1);
 		PDRectangle rect = rectPage.rect;
 		PDAcroForm acroForm = document.getDocumentCatalog().getAcroForm();
 		if (acroForm == null) {
@@ -899,13 +858,13 @@ public final class PDFUtility {
 		pdAppearanceStream.setBBox(rect);
 		normalAppearances.setItem("Yes", pdAppearanceStream);
 
-		PDPageContentStream contentStream = new PDPageContentStream(document, page, AppendMode.APPEND, false);
-		contentStream.addRect(rect.getLowerLeftX(), rect.getLowerLeftY(), rect.getWidth(), rect.getHeight());
-		contentStream.setLineWidth(1);
-		contentStream.setNonStrokingColor(Color.WHITE);
-		contentStream.setStrokingColor(Color.BLACK);
-		contentStream.stroke();
-		contentStream.close();
+		try (PDPageContentStream contentStream = new PDPageContentStream(document, page, AppendMode.APPEND, false)) {
+			contentStream.addRect(rect.getLowerLeftX(), rect.getLowerLeftY(), rect.getWidth(), rect.getHeight());
+			contentStream.setLineWidth(1);
+			contentStream.setNonStrokingColor(Color.WHITE);
+			contentStream.setStrokingColor(Color.BLACK);
+			contentStream.stroke();
+		}
 
 		PDTextField textBox = new PDTextField(acroForm);
 		acroForm.getFields().add(textBox);
@@ -922,8 +881,7 @@ public final class PDFUtility {
 		textBox.setDefaultAppearance(defaultAppearance);
 
 		List<PDAnnotationWidget> widgets = textBox.getWidgets();
-		for (PDAnnotationWidget pdAnnotationWidget : widgets)
-		{
+		for (PDAnnotationWidget pdAnnotationWidget : widgets) {
 			pdAnnotationWidget.setRectangle(rect);
 			pdAnnotationWidget.setPage(page);
 			page.getAnnotations().add(pdAnnotationWidget);
@@ -941,7 +899,7 @@ public final class PDFUtility {
 	 */
 	public static void addCheckbox(PDDocument document, FormObject rectPage) throws IOException {
 		int pageNum = rectPage.page;
-		PDPage page = document.getPage(pageNum-1);
+		PDPage page = document.getPage(pageNum - 1);
 		PDRectangle rect = rectPage.rect;
 		PDAcroForm acroForm = document.getDocumentCatalog().getAcroForm();
 		if (acroForm == null) {
@@ -957,8 +915,7 @@ public final class PDFUtility {
 
 		PDAppearanceStream pdAppearanceStream = new PDAppearanceStream(document);
 		pdAppearanceStream.setResources(new PDResources());
-		try (PDPageContentStream pdPageContentStream = new PDPageContentStream(document, pdAppearanceStream))
-		{
+		try (PDPageContentStream pdPageContentStream = new PDPageContentStream(document, pdAppearanceStream)) {
 			float fontSize = Float.min(rect.getWidth(), rect.getHeight()) - 2;
 			pdPageContentStream.setFont(new PDType1Font(Standard14Fonts.FontName.ZAPF_DINGBATS), fontSize);
 			pdPageContentStream.beginText();
@@ -971,8 +928,7 @@ public final class PDFUtility {
 
 		pdAppearanceStream = new PDAppearanceStream(document);
 		pdAppearanceStream.setResources(new PDResources());
-		try (PDPageContentStream pdPageContentStream = new PDPageContentStream(document, pdAppearanceStream))
-		{
+		try (PDPageContentStream pdPageContentStream = new PDPageContentStream(document, pdAppearanceStream)) {
 			pdPageContentStream.setFont(new PDType1Font(Standard14Fonts.FontName.ZAPF_DINGBATS), 14.5f);
 			pdPageContentStream.beginText();
 			pdPageContentStream.newLineAtOffset(3, 4);
@@ -982,13 +938,13 @@ public final class PDFUtility {
 		pdAppearanceStream.setBBox(new PDRectangle(rect.getWidth(), rect.getHeight()));
 		normalAppearances.setItem("Off", pdAppearanceStream);
 
-		PDPageContentStream contentStream = new PDPageContentStream(document, page, AppendMode.APPEND, false);
-		contentStream.addRect(rect.getLowerLeftX(), rect.getLowerLeftY(), rect.getWidth(), rect.getHeight());
-		contentStream.setLineWidth(1);
-		contentStream.setNonStrokingColor(Color.WHITE);
-		contentStream.setStrokingColor(Color.BLACK);
-		contentStream.stroke();
-		contentStream.close();
+		try (PDPageContentStream contentStream = new PDPageContentStream(document, page, AppendMode.APPEND, false)) {
+			contentStream.addRect(rect.getLowerLeftX(), rect.getLowerLeftY(), rect.getWidth(), rect.getHeight());
+			contentStream.setLineWidth(1);
+			contentStream.setNonStrokingColor(Color.WHITE);
+			contentStream.setStrokingColor(Color.BLACK);
+			contentStream.stroke();
+		}
 
 		PDCheckBox checkBox = new PDCheckBox(acroForm);
 		acroForm.getFields().add(checkBox);
@@ -996,8 +952,7 @@ public final class PDFUtility {
 		checkBox.setFieldFlags(4);
 
 		List<PDAnnotationWidget> widgets = checkBox.getWidgets();
-		for (PDAnnotationWidget pdAnnotationWidget : widgets)
-		{
+		for (PDAnnotationWidget pdAnnotationWidget : widgets) {
 			pdAnnotationWidget.setRectangle(rect);
 			pdAnnotationWidget.setPage(page);
 			page.getAnnotations().add(pdAnnotationWidget);
@@ -1007,18 +962,13 @@ public final class PDFUtility {
 		checkBox.unCheck();
 	}
 
-
-
 	public static void addPDFObjects(PDDocument document, ArrayList<FormObject> formObjectList) throws IOException {
-		for (FormObject fo : formObjectList ) {
+		for (FormObject fo : formObjectList) {
 			if (fo.formType.equals("signature")) {
-				//System.out.println("Trying to add signature");
 				addSignatureBlock(document, fo);
 			} else if (fo.formType.equals("checkbox")) {
-				//System.out.println("Trying to add check");
 				addCheckbox(document, fo);
 			} else if (fo.formType.equals("textbox")) {
-				//System.out.println("Trying to add textbox");
 				addTextField(document, fo);
 			}
 		}
@@ -1032,7 +982,7 @@ public final class PDFUtility {
 				status = true;
 			}
 		} catch (IOException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to look for images in the pdf {}, so it is read as having none", filePath, e);
 		}
 		return status;
 	}
@@ -1068,6 +1018,5 @@ public final class PDFUtility {
 
 		return images;
 	}
-
 
 }
