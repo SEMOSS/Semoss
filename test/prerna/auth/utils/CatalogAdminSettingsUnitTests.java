@@ -131,6 +131,17 @@ class CatalogAdminSettingsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	}
 
 	@Test
+	void theExternalAgentSettingIsRead() {
+		assertFalse(CatalogAdminSettings.adminOnlyExternalAgent());
+
+		CatalogAdminSettings.load(Map.of("ADMIN_ONLY_WORKSPACE_EXTERNAL_AGENT", "true")::get);
+
+		assertTrue(CatalogAdminSettings.adminOnlyExternalAgent());
+		assertFalse(CatalogAdminSettings.adminOnlyExternalMcp());
+		assertFalse(CatalogAdminSettings.adminOnly(Resource.WORKSPACE, Operation.ADD));
+	}
+
+	@Test
 	void eachProjectTypeUsesItsResource() {
 		assertEquals(Resource.PROJECT, Resource.of(IProject.PROJECT_TYPE.BLOCKS));
 		assertEquals(Resource.PROJECT, Resource.of(IProject.PROJECT_TYPE.CODE));

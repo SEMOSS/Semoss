@@ -58,6 +58,7 @@ import prerna.engine.impl.SmssFile;
 import prerna.engine.impl.SmssFileSettingsGuard;
 import prerna.engine.impl.SmssUtilities;
 import prerna.project.api.IProject;
+import prerna.project.impl.ProjectExternalAgent;
 import prerna.project.impl.ProjectRemoteMCP;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
@@ -128,6 +129,8 @@ public class UploadProjectReactor extends AbstractReactor {
 		File smssFile = null;
 		Properties projectProperties = null;
 		JsonObject agentMetadata = null;
+		// whether the uploaded project is an agent that runs outside the platform
+		boolean externalAgent = false;
 		// unzip files to temp project folder
 		boolean error = false;
 		try {
@@ -181,6 +184,7 @@ public class UploadProjectReactor extends AbstractReactor {
 			// the upload is always a new project, so it has no external MCP to keep
 			ProjectRemoteMCP.requireUserCanSet(user,
 					ValueUtils.trimToNull(projectProperties.getProperty(IProject.MCP_ENDPOINT)), null);
+			externalAgent = ProjectExternalAgent.requireUserCanUpload(user, projectProperties, null);
 			try {
 				// both become the project folder and file names, so check them before they are
 				// used in a path
@@ -335,6 +339,10 @@ public class UploadProjectReactor extends AbstractReactor {
 
 			logger.info("{}) Grabbing project insights", step);
 			SecurityProjectUtils.addProject(projectId, global, user);
+
+			if (externalAgent) {
+				SecurityProjectUtils.setExternalAgent(user, projectId, true);
+			}
 
 			// see if we have any dependencies or metadata to load
 			{

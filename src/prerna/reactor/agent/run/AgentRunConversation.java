@@ -80,8 +80,8 @@ import prerna.util.ValueUtils;
  * </ul>
  *
  * <p>
- * Only turns of the SEMOSS harness are saved: the other harnesses keep their
- * conversations in their own transcripts.
+ * Only turns of the SEMOSS harness and of external agents are saved: the other
+ * harnesses keep their conversations in their own transcripts.
  */
 public final class AgentRunConversation {
 
@@ -158,12 +158,36 @@ public final class AgentRunConversation {
 	}
 
 	/**
+	 * Adds a run's question to its room as the platform saves it, for a harness that
+	 * writes its own turn. Adding it again changes nothing. The caller holds the
+	 * room's lock, has the room's latest messages, and saves the room.
+	 *
+	 * @param room      the run's room
+	 * @param runId     the run
+	 * @param ornaments ornaments to put on the message
+	 * @return the message's id
+	 * @throws IllegalStateException when the run is not recorded
+	 */
+	public static String addQuestion(Room room, String runId, Map<String, Object> ornaments) {
+		if (findInput(turnMessages(room, runId), runId) == null) {
+			AgentRunRecord run = AgentRunStore.getRunForPlatform(runId);
+			if (run == null || run.request() == null) {
+				throw new IllegalStateException("The run " + runId + " is not recorded");
+			}
+			InputMessage question = buildInput(room, run, lastMessageId(room));
+			ornaments.forEach(question::setOrnament);
+			room.getMessages().add(question);
+		}
+		return inputMessageId(runId);
+	}
+
+	/**
 	 * Saves a stopped or failed run's turn, waiting for the room's lock as long as
 	 * any room write does.
 	 *
 	 * @param runId the run
 	 * @return true when the room holds the turn, saved now or before; false when
-	 *         the run is not a stopped or failed SEMOSS run, its room has no saved
+	 *         the run is not a stopped or failed one kept here, its room has no saved
 	 *         row, or a later run already wrote to the room
 	 * @throws IllegalStateException when the room stays busy, or the save fails
 	 */
@@ -215,10 +239,10 @@ public final class AgentRunConversation {
 	private static boolean save(String runId, Long lockWaitMs) {
 		// The run's row, read for the platform rather than for a user
 		AgentRunRecord run = AgentRunStore.getRunForPlatform(runId);
-		// Only a stopped or failed run of the SEMOSS harness, with a room and a
-		// user, has a turn to save here
+		// Only a stopped or failed run whose harness keeps its turns in the room, with
+		// a room and a user, has a turn to save here
 		if (run == null || run.roomId() == null || run.userId() == null || !isStoppedOrFailed(run.status())
-				|| run.request() == null || !AgentRunService.isSemossHarness(run.request().getHarnessType())) {
+				|| run.request() == null || !AgentRunService.keepsTurnsInRoom(run.request().getHarnessType())) {
 			return false;
 		}
 		// A message its sender removed while it waited never ran, so it has no turn

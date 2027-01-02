@@ -76,6 +76,7 @@ import prerna.query.interpreters.sql.SqlInterpreter;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.AndQueryFilter;
 import prerna.query.querystruct.filters.GenRowFilters;
+import prerna.query.querystruct.filters.OrQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.IQuerySort;
 import prerna.query.querystruct.selectors.QueryColumnOrderBySelector;
@@ -87,6 +88,7 @@ import prerna.query.querystruct.selectors.QueryIfSelector;
 import prerna.query.querystruct.selectors.QueryOpaqueSelector;
 import prerna.query.querystruct.selectors.QueryTypedColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
+import prerna.reactor.agent.a2a.A2AAgentHarness;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.security.SessionIds;
@@ -1958,28 +1960,16 @@ public class ModelInferenceLogsUtils {
 		qs.addSelector(new QueryColumnSelector("ROOM__PINNED"));
 		qs.addSelector(new QueryColumnSelector("ROOM__WORKSPACE_ID"));
 
-		// Subquery to filter only rooms that are active and fit query restraints
-		SelectQueryStruct subQs = new SelectQueryStruct();
-		subQs.addSelector(new QueryColumnSelector("ROOM__ROOM_ID"));
-		subQs.addRelation("ROOM__ROOM_ID", "MESSAGE__ROOM_ID", "inner.join");
-		subQs.addExplicitFilter(LoginFilters.belongsToLogin("ROOM__USER_ID", "ROOM__USER_TYPE", userIdAndType));
-		subQs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("ROOM__IS_ACTIVE", "==", true, PixelDataType.BOOLEAN));
-		subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("MESSAGE__MESSAGE_DATA", "!=", null));
-		if (projectId != null) {
-			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ROOM__PROJECT_ID", "==", projectId));
-		}
-		if (!includeUnnamedRooms) {
-			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ROOM__ROOM_NAME", "!=", null));
-			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ROOM__ROOM_NAME", "!=", ""));
-		}
-		if (!includeChildRooms) {
-			// Exclude subagent rooms -- these are real Room rows (their roomId is the
-			// subagent's runId) created purely as a spawned subagent's private
-			// workspace, not user-initiated conversations. See AgentSubAgentRegistry.
-			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ROOM__PARENT_ROOM_ID", "==", null));
-		}
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("ROOM__ROOM_ID", "==", subQs));
+		// Only rooms that are active, fit the restraints and have a saved message or an
+		// external agent's run
+		OrQueryFilter withConversation = new OrQueryFilter();
+		withConversation.addFilter(SimpleQueryFilter.makeColToSubQuery("ROOM__ROOM_ID", "==",
+				userRoomsQuery(userIdAndType, projectId, includeUnnamedRooms, includeChildRooms, "MESSAGE",
+						SimpleQueryFilter.makeColToValFilter("MESSAGE__MESSAGE_DATA", "!=", null))));
+		withConversation.addFilter(SimpleQueryFilter.makeColToSubQuery("ROOM__ROOM_ID", "==",
+				userRoomsQuery(userIdAndType, projectId, includeUnnamedRooms, includeChildRooms, "AGENT_RUN",
+						externalAgentRun())));
+		qs.addExplicitFilter(withConversation);
 
 		// SEARCH
 		if (!ValueUtils.isBlank(search)) {
@@ -2107,9 +2097,12 @@ public class ModelInferenceLogsUtils {
 		List<Object> whereParams = new ArrayList<>();
 		inner.append(" WHERE ").append(ownerCondition("r.", userIdAndType)).append(" AND r.IS_ACTIVE = TRUE");
 		whereParams.addAll(ownerValues(userIdAndType));
-		// matches getUserConversations: only rooms with at least one saved message
+		// matches getUserConversations: only rooms with at least one saved message, or
+		// one an external agent ran in, whose model calls are not made here
 		inner.append(
-				" AND EXISTS (SELECT 1 FROM MESSAGE m WHERE m.ROOM_ID = r.ROOM_ID AND m.MESSAGE_DATA IS NOT NULL)");
+				" AND (EXISTS (SELECT 1 FROM MESSAGE m WHERE m.ROOM_ID = r.ROOM_ID AND m.MESSAGE_DATA IS NOT NULL)");
+		inner.append(" OR EXISTS (SELECT 1 FROM AGENT_RUN ar WHERE ar.ROOM_ID = r.ROOM_ID AND ar.HARNESS_TYPE = ?))");
+		whereParams.add(A2AAgentHarness.NAME);
 		if (projectId != null) {
 			inner.append(" AND r.PROJECT_ID = ?");
 			whereParams.add(projectId);
@@ -3667,6 +3660,47 @@ public class ModelInferenceLogsUtils {
 		return cfg;
 	}
 
+	/** Keeps the runs of external agents, which log no model calls here. */
+	private static SimpleQueryFilter externalAgentRun() {
+		return SimpleQueryFilter.makeColToValFilter("AGENT_RUN__HARNESS_TYPE", "==", A2AAgentHarness.NAME);
+	}
+
+	/**
+	 * The ids of a user's active rooms that have a matching row in another table.
+	 *
+	 * @param userIdAndType       the user's id and login type
+	 * @param projectId           the project the rooms are of, or null for any
+	 * @param includeUnnamedRooms whether rooms without a name are included
+	 * @param includeChildRooms   whether subagent rooms are included
+	 * @param table               the other table, which has a ROOM_ID
+	 * @param rows                which of its rows count
+	 * @return the query
+	 */
+	private static SelectQueryStruct userRoomsQuery(Pair<String, String> userIdAndType, String projectId,
+			boolean includeUnnamedRooms, boolean includeChildRooms, String table, SimpleQueryFilter rows) {
+		SelectQueryStruct subQs = new SelectQueryStruct();
+		subQs.addSelector(new QueryColumnSelector("ROOM__ROOM_ID"));
+		subQs.addRelation("ROOM__ROOM_ID", table + "__ROOM_ID", "inner.join");
+		subQs.addExplicitFilter(LoginFilters.belongsToLogin("ROOM__USER_ID", "ROOM__USER_TYPE", userIdAndType));
+		subQs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter("ROOM__IS_ACTIVE", "==", true, PixelDataType.BOOLEAN));
+		subQs.addExplicitFilter(rows);
+		if (projectId != null) {
+			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ROOM__PROJECT_ID", "==", projectId));
+		}
+		if (!includeUnnamedRooms) {
+			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ROOM__ROOM_NAME", "!=", null));
+			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ROOM__ROOM_NAME", "!=", ""));
+		}
+		if (!includeChildRooms) {
+			// Exclude subagent rooms -- these are real Room rows (their roomId is the
+			// subagent's runId) created purely as a spawned subagent's private
+			// workspace, not user-initiated conversations. See AgentSubAgentRegistry.
+			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ROOM__PARENT_ROOM_ID", "==", null));
+		}
+		return subQs;
+	}
+
 	/**
 	 * Returns paginated room entries for a workspace visible to the requesting
 	 * user.
@@ -3697,7 +3731,7 @@ public class ModelInferenceLogsUtils {
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("ROOM__IS_ACTIVE", "==", true, PixelDataType.BOOLEAN));
 
-		// room has at least one non-null message
+		// room has at least one non-null message, or a run of an external agent
 		SelectQueryStruct messageExistsQs = new SelectQueryStruct();
 		messageExistsQs.addSelector(new QueryColumnSelector("MESSAGE__ROOM_ID"));
 		messageExistsQs.addRelation("MESSAGE__ROOM_ID", "ROOM__ROOM_ID", "inner.join");
@@ -3707,7 +3741,15 @@ public class ModelInferenceLogsUtils {
 		messageExistsQs.addExplicitFilter(LoginFilters.belongsToAnyLogin("ROOM__USER_ID", "ROOM__USER_TYPE", user));
 		messageExistsQs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("ROOM__IS_ACTIVE", "==", true, PixelDataType.BOOLEAN));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("ROOM__ROOM_ID", "==", messageExistsQs));
+		SelectQueryStruct externalRunExistsQs = new SelectQueryStruct();
+		externalRunExistsQs.addSelector(new QueryColumnSelector("AGENT_RUN__ROOM_ID"));
+		externalRunExistsQs.addExplicitFilter(externalAgentRun());
+		externalRunExistsQs
+				.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("AGENT_RUN__WORKSPACE_ID", "==", workspaceId));
+		OrQueryFilter withConversation = new OrQueryFilter();
+		withConversation.addFilter(SimpleQueryFilter.makeColToSubQuery("ROOM__ROOM_ID", "==", messageExistsQs));
+		withConversation.addFilter(SimpleQueryFilter.makeColToSubQuery("ROOM__ROOM_ID", "==", externalRunExistsQs));
+		qs.addExplicitFilter(withConversation);
 
 		// append other filters directly in
 		if (filters != null && !filters.isEmpty()) {

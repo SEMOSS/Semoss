@@ -27,9 +27,11 @@
  *******************************************************************************/
 package prerna.project.impl;
 
+import java.io.File;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -39,7 +41,9 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Stream;
+import java.util.zip.ZipOutputStream;
 
+import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -56,7 +60,9 @@ import prerna.security.SecretRedactor;
 import prerna.util.Constants;
 import prerna.util.InternalUtility;
 import prerna.util.ProjectSyncUtility;
+import prerna.util.Utility;
 import prerna.util.ValueUtils;
+import prerna.util.ZipUtils;
 
 /**
  * Points a project's MCP at an external MCP server in place of the tools
@@ -78,6 +84,9 @@ public final class ProjectRemoteMCP {
 			Stream.of(IProject.MCP_AUTH_SCHEME, IProject.MCP_AUTH_TOKEN, IProject.MCP_CLIENT_REQUEST_TIMEOUT_SECONDS,
 					IProject.MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS, IProject.MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS,
 					IProject.MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB)).toList();
+
+	/** How the smss keys end that hold a credential for an outside server. */
+	private static final String AUTH_TOKEN_SUFFIX = "_AUTH_TOKEN";
 
 	/**
 	 * An external MCP server for a project: its http or https url, and the optional
@@ -391,4 +400,36 @@ public final class ProjectRemoteMCP {
 			lock.unlock();
 		}
 	}
+
+	/**
+	 * Adds a project's smss to an export's zip, at its top level, without the
+	 * credentials of the outside servers it connects to: an export can go to
+	 * anyone, and a credential is for this project. Whoever imports it enters their
+	 * own. Every key that ends in {@value #AUTH_TOKEN_SUFFIX} holds one.
+	 *
+	 * @param smss the project's smss file
+	 * @param zos  the open zip
+	 * @throws IOException when the file cannot be read or added
+	 */
+	public static void addSmssToZip(File smss, ZipOutputStream zos) throws IOException {
+		Properties values = Utility.loadProperties(smss.getAbsolutePath());
+		List<String> tokens = values.stringPropertyNames().stream().filter(key -> key.endsWith(AUTH_TOKEN_SUFFIX))
+				.filter(key -> !ValueUtils.isBlank(values.getProperty(key))).toList();
+		if (tokens.isEmpty()) {
+			ZipUtils.addToZipFile(smss, zos);
+			return;
+		}
+		// a copy under the same name, so the zip entry keeps it, in a folder only this
+		// server's user can read
+		Path folder = Files.createTempDirectory("project-export");
+		try {
+			File copy = folder.resolve(smss.getName()).toFile();
+			FileUtils.copyFile(smss, copy);
+			SmssFile.update(copy.toPath(), text -> tokens.forEach(key -> text.set(key, "")));
+			ZipUtils.addToZipFile(copy, zos);
+		} finally {
+			FileUtils.deleteDirectory(folder.toFile());
+		}
+	}
+
 }

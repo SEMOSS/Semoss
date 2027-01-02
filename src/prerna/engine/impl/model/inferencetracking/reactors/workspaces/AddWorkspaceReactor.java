@@ -64,11 +64,33 @@ public class AddWorkspaceReactor extends AbstractWorkspaceReactor {
 
 	@Override
 	public NounMetadata execute() {
-		return createWorkspace(false);
+		return createWorkspace((user, workspaceId, project) -> {
+		});
 	}
 
-	/** Keep the persona mark inside creation so a refused mark rolls back the new workspace. */
-	protected NounMetadata createWorkspace(boolean persona) {
+	/** What a kind of agent adds to its new workspace. */
+	@FunctionalInterface
+	protected interface CreationStep {
+		/**
+		 * Finishes the new workspace.
+		 *
+		 * @param user        the signed in user, who owns it
+		 * @param workspaceId the workspace's id
+		 * @param project     the workspace's project
+		 * @throws Exception when it cannot be finished, which removes the workspace
+		 */
+		void finish(User user, String workspaceId, IProject project) throws Exception;
+	}
+
+	/**
+	 * Creates a workspace from the reactor's inputs.
+	 *
+	 * @param lastStep what makes it the kind of agent it is, such as a persona's
+	 *                 mark. It is part of the creation, so a refusal there rolls back
+	 *                 the new workspace
+	 * @return the new workspace's id, or an error
+	 */
+	protected NounMetadata createWorkspace(CreationStep lastStep) {
 		Logger logger = getLogger(CLASS_NAME);
 
 		organizeKeys();
@@ -114,9 +136,7 @@ public class AddWorkspaceReactor extends AbstractWorkspaceReactor {
 					workspaceName, workspaceDescription, workspaceSystemPrompt, workspaceResources,
 					configJsonWithCoreFields(workspaceSystemPrompt, engines, projectDependencies, skillIds,
 							useDefaultToolsProvided, useDefaultTools));
-			if (persona) {
-				SecurityProjectUtils.markDigitalTwin(user, workspaceId);
-			}
+			lastStep.finish(user, workspaceId, workspaceProject);
 		} catch (Exception e) {
 			classLogger.error("Failed to create workspace '{}' (ID: {}).", workspaceName, workspaceId, e);
 			if (workspaceProject != null) {
