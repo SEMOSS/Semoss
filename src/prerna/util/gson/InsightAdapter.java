@@ -260,8 +260,6 @@ public class InsightAdapter extends TypeAdapter<Insight> {
 	
 	@Override
 	public Insight read(JsonReader in) throws IOException {
-		String baseFolder = Utility.getBaseFolder();
-
 		Insight insight = new Insight();
 		// TODO: this is because the BE adds a default sheet for new insights
 		// but this is not required for cached insights
@@ -301,21 +299,9 @@ public class InsightAdapter extends TypeAdapter<Insight> {
 			while(in.hasNext()) {
 				String k = in.nextName();
 				if(k.equals("file")) {
-					String path = deparameterizePath(in.nextString(), baseFolder, projectName, projectId);
-					String normalizedPath = Utility.normalizePath(path);
-
-					if(!(new File(normalizedPath).exists())) {
-						InsightCacheUtility.unzipFile(zip, FilenameUtils.getName(normalizedPath), normalizedPath);
-					}
-					cf.setFrameCacheLocation(path);
+					cf.setFrameCacheLocation(getCachedFile(in.nextString()));
 				} else if(k.equals("meta")) {
-					String path = deparameterizePath(in.nextString(), baseFolder, projectName, projectId);
-					String normalizedPath = Utility.normalizePath(path);
-
-					if(!(new File(normalizedPath).exists())) {
-						InsightCacheUtility.unzipFile(zip, FilenameUtils.getName(normalizedPath), normalizedPath);
-					}
-					cf.setFrameMetaCacheLocation(normalizedPath);
+					cf.setFrameMetaCacheLocation(getCachedFile(in.nextString()));
 				} else if(k.equals("type")) {
 					cf.setFrameType(in.nextString());
 				} else if(k.equals("name")) {
@@ -326,13 +312,7 @@ public class InsightAdapter extends TypeAdapter<Insight> {
 					if(peek == JsonToken.NULL) {
 						in.nextNull();
 					} else {
-						String path = deparameterizePath(in.nextString(), baseFolder, projectName, projectId);
-						String normalizedPath = Utility.normalizePath(path);
-
-						if(!(new File(normalizedPath).exists())) {
-							InsightCacheUtility.unzipFile(zip, FilenameUtils.getName(normalizedPath), normalizedPath);
-						}
-						cf.setFrameStateCacheLocation(normalizedPath);
+						cf.setFrameStateCacheLocation(getCachedFile(in.nextString()));
 					}
 				} else if(k.equals("keys")) {
 					in.beginArray();
@@ -443,32 +423,22 @@ public class InsightAdapter extends TypeAdapter<Insight> {
 		return path;
 	}
 	
-	private static String deparameterizePath(String path, String baseFolder, String engineName, String engineId) {
-		if(path == null) {
-			return null;
+	/**
+	 * Finds a file of the cache that is being read, and takes it out of the zip when
+	 * it is not on the disk yet. All files of a cache are next to its zip, so only
+	 * the name in the saved path counts.
+	 *
+	 * @param savedPath the path in the JSON of the cache
+	 * @return the full path of the file
+	 * @throws IllegalArgumentException when the file is a link to another folder
+	 */
+	private String getCachedFile(String savedPath) {
+		String folder = new File(this.zip.getName()).getAbsoluteFile().getParent();
+		File file = Utility.fileInFolder(folder, FilenameUtils.getName(savedPath));
+		if(!file.exists()) {
+			InsightCacheUtility.unzipFile(this.zip, file.getName(), file.getPath());
 		}
-		
-		// if we have a separator in the parameterized path
-		// we do not want a separator in baseFolder
-		// if there is no separator in the parameterized path
-		// then we do want a separator in baseFolder
-		
-		// separator parameterized path 
-		if(path.contains("@" + Constants.BASE_FOLDER + "@\\") || path.contains("@" + Constants.BASE_FOLDER + "@/")) {
-			if(baseFolder.endsWith("/") || baseFolder.endsWith("\\")) {
-				baseFolder = baseFolder.substring(0, baseFolder.length()-1);
-			}
-		}
-		// no separator in parameterized path
-		else {
-			if(!baseFolder.endsWith("/") && !baseFolder.endsWith("\\")) {
-				baseFolder += DIR_SEPARATOR;
-			}
-		}
-		
-		path = path.replace("@" + Constants.BASE_FOLDER + "@", baseFolder);
-		path = path.replace("@" + Constants.ENGINE + "@", SmssUtilities.getUniqueName(engineName, engineId));
-		return path;
+		return Utility.normalizePath(file.getPath());
 	}
 
 	public void setUserContext(Insight existingInsight) {

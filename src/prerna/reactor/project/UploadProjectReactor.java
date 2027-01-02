@@ -281,6 +281,13 @@ public class UploadProjectReactor extends AbstractReactor {
 			FileUtils.copyFile(smssFile, finalProjectSmssF);
 			logger.info("{}) Done", step);
 			step++;
+
+			try {
+				SmssFileSettingsGuard.requireUserCanOpenUpload(user, IEngine.CATALOG_TYPE.PROJECT, prop,
+						finalProjectSmssF);
+			} catch (IllegalArgumentException e) {
+				throw new SemossPixelException(e.getMessage(), false);
+			}
 		} catch (SemossPixelException e) {
 			error = true;
 			throw e;

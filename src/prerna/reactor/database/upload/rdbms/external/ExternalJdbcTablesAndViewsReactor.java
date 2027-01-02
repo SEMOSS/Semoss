@@ -50,8 +50,10 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
+import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
+import prerna.util.sql.CallerDatabase;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
@@ -72,12 +74,9 @@ public class ExternalJdbcTablesAndViewsReactor extends AbstractReactor {
 		Map<String, Object> connectionDetails = getConDetails();
 		if (connectionDetails != null) {
 			String host = (String) connectionDetails.get(AbstractSqlQueryUtil.HOSTNAME);
-			if (host != null) {
-				String testUpdatedHost = this.insight.getAbsoluteInsightFolderPath(host);
-				if (new File(testUpdatedHost).exists()) {
-					host = testUpdatedHost;
-					connectionDetails.put(AbstractSqlQueryUtil.HOSTNAME, host);
-				}
+			File databaseFile = UploadInputUtility.getDatabaseFile(this.insight, host);
+			if (databaseFile != null) {
+				connectionDetails.put(AbstractSqlQueryUtil.HOSTNAME, databaseFile.getPath());
 			}
 		}
 
@@ -88,6 +87,7 @@ public class ExternalJdbcTablesAndViewsReactor extends AbstractReactor {
 		RdbmsTypeEnum driverEnum = RdbmsTypeEnum.getEnumFromString(driver);
 		AbstractSqlQueryUtil queryUtil = SqlQueryUtilFactory.initialize(driverEnum);
 
+		CallerDatabase database = null;
 		Connection con = null;
 		DatabaseMetaData meta = null;
 		Statement tableStmt = null;
@@ -96,6 +96,9 @@ public class ExternalJdbcTablesAndViewsReactor extends AbstractReactor {
 			String connectionUrl = null;
 			try {
 				connectionUrl = queryUtil.setConnectionDetailsfromMap(connectionDetails);
+				// the details can hold a whole URL, which is used in place of the host
+				database = new CallerDatabase(this.insight.getUser(), this.insight.getInsightFolder(), connectionUrl);
+				connectionUrl = database.url();
 			} catch (RuntimeException e) {
 				throw new SemossPixelException(
 						new NounMetadata("Unable to generation connection url with message " + e.getMessage(),
@@ -208,6 +211,7 @@ public class ExternalJdbcTablesAndViewsReactor extends AbstractReactor {
 			closeAutoClosable(tablesRs, logger);
 			closeAutoClosable(tableStmt, logger);
 			closeAutoClosable(con, logger);
+			closeAutoClosable(database, logger);
 		}
 	}
 

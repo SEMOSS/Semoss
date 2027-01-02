@@ -352,7 +352,7 @@ public abstract class AbstractSqlQueryUtil {
 			credentials.setProperty("password", password);
 		}
 		Driver driver = DriverManager.getDriver(connectionUrl);
-		Connection connection = driver.connect(connectionUrl, credentials);
+		Connection connection = driver.connect(CallerJdbcUrl.withLocalFilesOff(connectionUrl), credentials);
 		if (connection == null) {
 			throw new SQLException("JDBC driver " + driver.getClass().getName() + " did not open a connection");
 		}
@@ -667,24 +667,23 @@ public abstract class AbstractSqlQueryUtil {
 	}
 
 	/**
+	 * Reads a blob as text, with a newline between its lines.
 	 * 
-	 * @param blob
-	 * @return
+	 * @param blob the blob, or null
+	 * @return the text, or null for no blob
+	 * @throws SQLException when the blob cannot be opened
+	 * @throws IOException  when the blob cannot be read
 	 */
 	public static String flushBlobToString(Blob blob) throws SQLException, IOException {
 		if (blob == null) {
 			return null;
 		}
-		StringBuffer strOut = new StringBuffer();
+		StringBuilder strOut = new StringBuilder();
 		String aux;
 
-		InputStream is = null;
-		InputStreamReader isr = null;
-		BufferedReader br = null;
-		try {
-			is = blob.getBinaryStream();
-			isr = new InputStreamReader(is, StandardCharsets.UTF_8);
-			br = new BufferedReader(isr);
+		try (InputStream is = blob.getBinaryStream();
+				InputStreamReader isr = new InputStreamReader(is, StandardCharsets.UTF_8);
+				BufferedReader br = new BufferedReader(isr)) {
 			boolean firstLine = true;
 			while ((aux = br.readLine()) != null) {
 				if (!firstLine) {
@@ -694,68 +693,39 @@ public abstract class AbstractSqlQueryUtil {
 				strOut.append(aux);
 				firstLine = false;
 			}
-		} finally {
-			if (is != null) {
-				try {
-					is.close();
-				} catch (IOException e) {
-					classLogger.error("Failed to close blob InputStream: {}", e.getMessage(), e);
-				}
-			}
-			if (isr != null) {
-				try {
-					isr.close();
-				} catch (IOException e) {
-					classLogger.error("Failed to close blob InputStreamReader: {}", e.getMessage(), e);
-				}
-			}
-			if (br != null) {
-				try {
-					br.close();
-				} catch (IOException e) {
-					classLogger.error("Failed to close blob BufferedReader: {}", e.getMessage(), e);
-				}
-			}
 		}
 		return strOut.toString();
 	}
 
 	/**
-	 * Flush clob to string
+	 * Reads a clob as text.
 	 * 
-	 * @param inputClob
-	 * @return
+	 * @param inputClob the clob, or null
+	 * @return the text, or null for no clob and for one that cannot be read
 	 */
 	public static String flushClobToString(java.sql.Clob inputClob) {
-		Reader inputstream = null;
-		if (inputClob != null) {
-			try {
-				inputstream = inputClob.getCharacterStream();
-				return IOUtils.toString(inputstream);
-			} catch (SQLException sqe) {
-				classLogger.error("Failed to read clob character stream: {}", sqe.getMessage(), sqe);
-			} catch (IOException e) {
-				classLogger.error("Failed to read clob character stream: {}", e.getMessage(), e);
-			}
+		if (inputClob == null) {
+			return null;
 		}
-		return null;
+		try (Reader reader = inputClob.getCharacterStream()) {
+			return IOUtils.toString(reader);
+		} catch (SQLException | IOException e) {
+			classLogger.error("Failed to read clob character stream: {}", e.getMessage(), e);
+			return null;
+		}
 	}
 
 	/**
+	 * Copies the text of one clob to another.
 	 * 
-	 * @param sourceClob
-	 * @param targetClob
-	 * @throws SQLException
-	 * @throws IOException
+	 * @param sourceClob the clob to read
+	 * @param targetClob the clob to write, from its first character on
+	 * @throws SQLException when a clob cannot be opened
+	 * @throws IOException  when the text cannot be copied
 	 */
 	public static void transferClob(Clob sourceClob, Clob targetClob) throws SQLException, IOException {
-		InputStream source = sourceClob.getAsciiStream();
-		OutputStream target = targetClob.setAsciiStream(1);
-
-		byte[] buf = new byte[8192];
-		int length;
-		while ((length = source.read(buf)) > 0) {
-			target.write(buf, 0, length);
+		try (InputStream source = sourceClob.getAsciiStream(); OutputStream target = targetClob.setAsciiStream(1)) {
+			source.transferTo(target);
 		}
 	}
 

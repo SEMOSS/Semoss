@@ -52,8 +52,10 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
+import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
+import prerna.util.sql.CallerDatabase;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
@@ -78,12 +80,9 @@ public class ExternalJdbcSchemaReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Must define the connection details");
 		}
 		String host = (String) connectionDetails.get(AbstractSqlQueryUtil.HOSTNAME);
-		if (host != null) {
-			String testUpdatedHost = this.insight.getAbsoluteInsightFolderPath(host);
-			if (new File(testUpdatedHost).exists()) {
-				host = testUpdatedHost;
-				connectionDetails.put(AbstractSqlQueryUtil.HOSTNAME, host);
-			}
+		File databaseFile = UploadInputUtility.getDatabaseFile(this.insight, host);
+		if (databaseFile != null) {
+			connectionDetails.put(AbstractSqlQueryUtil.HOSTNAME, databaseFile.getPath());
 		}
 
 		String driver = (String) connectionDetails.get(Constants.RDBMS_TYPE);
@@ -96,12 +95,16 @@ public class ExternalJdbcSchemaReactor extends AbstractReactor {
 		List<String> tableAndViewFilters = getFilters();
 		boolean hasFilters = !tableAndViewFilters.isEmpty();
 
+		CallerDatabase database = null;
 		Connection con = null;
 		DatabaseMetaData meta = null;
 		try {
 			String connectionUrl = null;
 			try {
 				connectionUrl = queryUtil.setConnectionDetailsfromMap(connectionDetails);
+				// the details can hold a whole URL, which is used in place of the host
+				database = new CallerDatabase(this.insight.getUser(), this.insight.getInsightFolder(), connectionUrl);
+				connectionUrl = database.url();
 			} catch (RuntimeException e) {
 				throw new SemossPixelException(
 						new NounMetadata("Unable to generation connection url with message " + e.getMessage(),
@@ -273,7 +276,7 @@ public class ExternalJdbcSchemaReactor extends AbstractReactor {
 			}
 			logger.info("Done parsing database metadata");
 
-			HashMap<String, Object> ret = new HashMap<String, Object>();
+			Map<String, Object> ret = new HashMap<>();
 			ret.put(TABLES_KEY, databaseTables);
 			ret.put(RELATIONS_KEY, databaseJoins);
 			Map<String, Map<String, Double>> positions = GenerateMetamodelLayout
@@ -287,6 +290,10 @@ public class ExternalJdbcSchemaReactor extends AbstractReactor {
 				} catch (SQLException e) {
 					classLogger.error("Failed to close JDBC connection", e);
 				}
+			}
+			// after the connection, since this deletes the copy of a file it had open
+			if (database != null) {
+				database.close();
 			}
 		}
 	}

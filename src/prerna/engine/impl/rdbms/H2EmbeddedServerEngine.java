@@ -32,6 +32,7 @@ import java.io.IOException;
 import java.sql.SQLException;
 
 import org.apache.commons.io.FilenameUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.h2.tools.Server;
@@ -82,7 +83,10 @@ public class H2EmbeddedServerEngine extends RDBMSNativeEngine implements IEmbedd
 				String port = PortAllocator.getInstance().getNextAvailablePort() + "";
 				// create a random user and password
 				// get the connection object and start up the frame
-				server = Server.createTcpServer("-tcpPort", port, "-tcpAllowOthers");
+				// the server opens only databases in the folder of this one
+				String databaseFolder = new File(StringUtils.substringBefore(baseConnUrl, ";")).getAbsoluteFile()
+						.getParent();
+				server = Server.createTcpServer("-tcpPort", port, "-tcpAllowOthers", "-baseDir", databaseFolder);
 				serverUrl = "jdbc:h2:" + server.getURL() + "/nio:" + baseConnUrl;
 				server.start();
 			} catch (SQLException e) {

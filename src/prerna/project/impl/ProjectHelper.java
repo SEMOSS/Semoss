@@ -56,6 +56,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import org.apache.commons.io.FileUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -89,6 +90,7 @@ import prerna.util.InternalUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
+import prerna.util.sql.CallerJdbcUrl;
 import prerna.util.sql.RdbmsTypeEnum;
 
 public final class ProjectHelper {
@@ -559,7 +561,8 @@ public final class ProjectHelper {
 		} else {
 			// An H2 url names the database without the .mv.db extension, which H2 adds
 			// to find the file
-			connURL = rdbmsInsightsType.getUrlPrefix() + ":nio:" + insightDatabaseLoc.replace(".mv.db", "");
+			connURL = rdbmsInsightsType.getUrlPrefix() + ":nio:"
+					+ Strings.CS.removeEnd(insightDatabaseLoc, CallerJdbcUrl.H2_FILE_SUFFIX);
 			insightSmssProp.put(Constants.USERNAME, "sa");
 			insightSmssProp.put(Constants.PASSWORD, "");
 		}
