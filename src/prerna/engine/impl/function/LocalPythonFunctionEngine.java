@@ -50,6 +50,7 @@ import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Settings;
 import prerna.util.Utility;
+import prerna.util.sandbox.EngineSandbox;
 
 public class LocalPythonFunctionEngine extends AbstractFunctionEngine {
 
@@ -72,6 +73,8 @@ public class LocalPythonFunctionEngine extends AbstractFunctionEngine {
 
 	protected final ClientProcessWrapper cpw = new ClientProcessWrapper();
 	protected PyTranslator pyTranslator = null;
+	/** The jail of the running python process; null when engines are not jailed. */
+	protected volatile EngineSandbox sandbox = null;
 	/** How long a call waits for python, at most 24 hours. */
 	protected Duration timeout = MAX_TIMEOUT;
 	/**
@@ -180,8 +183,12 @@ public class LocalPythonFunctionEngine extends AbstractFunctionEngine {
 		boolean nativePyServer = true;
 		try {
 			this.cpw.setEngineOwned(true);
-			this.cpw.createProcessAndClient(nativePyServer, null, port, venvPath, serverDirectory, debug, timeout,
-					loggerLevel);
+			closeSandbox();
+			// a process that is attached to was started by someone else
+			this.sandbox = debug ? null
+					: EngineSandbox.create(this.getEngineId(), this.engineDirectoryPath, venvPath);
+			this.cpw.createProcessAndClient(nativePyServer, this.sandbox == null ? null : this.sandbox.helper(), port,
+					venvPath, serverDirectory, debug, timeout, loggerLevel);
 		} catch (Exception e) {
 			classLogger.error("Failed to create python process client for local function engine: {}",
 					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
@@ -247,16 +254,33 @@ public class LocalPythonFunctionEngine extends AbstractFunctionEngine {
 
 		checkSocketStatus();
 
-		StringBuilder callMaker = new StringBuilder(this.functionName);
-		callMaker.append("(**").append(PyUtils.determineStringType(parameterValues)).append(")");
+		try (EngineSandbox.Call call = EngineSandbox.newCall(this.sandbox, executingInsight)) {
+			StringBuilder callMaker = new StringBuilder(this.functionName);
+			callMaker.append("(**").append(PyUtils.determineStringType(call.lendAll(parameterValues))).append(")");
 
-		return pyTranslator.runDirectPyNoCancelTrace(executingInsight, this.timeout, this.timeoutMessage,
-				callMaker.toString());
+			try {
+				return call.restorePaths(pyTranslator.runDirectPyNoCancelTrace(executingInsight, this.timeout,
+						this.timeoutMessage, callMaker.toString()));
+			} finally {
+				// also what it wrote before it failed
+				call.finish();
+			}
+		}
+	}
+
+	/** Deletes the jail of a python process that is gone. */
+	private void closeSandbox() {
+		EngineSandbox last = this.sandbox;
+		this.sandbox = null;
+		if (last != null) {
+			last.close();
+		}
 	}
 
 	@Override
 	public void close() throws IOException {
 		this.cpw.shutdown(true);
+		closeSandbox();
 	}
 
 	@Override

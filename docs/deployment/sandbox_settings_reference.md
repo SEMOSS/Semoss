@@ -32,6 +32,7 @@ jail at all (the "generic" column): python runs as a child of Tomcat and only th
 | Key | No jail | fakechroot | namespace | nono | OpenShell |
 | --- | --- | --- | --- | --- | --- |
 | `CHROOT_ENABLE`, `SANDBOX_MODE` | x | x | x | x | x |
+| `SANDBOX_ENGINES` | - | x | - | x | - |
 | `CHROOT_DIR` | - | x | x | x | x |
 | `SANDBOX_PATH` | - | x | x | x | - |
 | `ULIMIT_PROCESS` | x | x | x | x | - (use `OPENSHELL_MEMORY`) |
@@ -59,6 +60,7 @@ are needed instead.
 | --- | --- | --- | --- | --- |
 | `CHROOT_ENABLE` | `false` | `true` | `CHROOT_ENABLE` | Master switch. `false` disables every jail whatever `SANDBOX_MODE` says |
 | `SANDBOX_MODE` | `FAKECHROOT` | `FAKECHROOT` | `SANDBOX_MODE` (or `CHROOT_SANDBOX_MODE`) | `FAKECHROOT`, `NAMESPACE` (alias `NSJAIL`), `NONO` or `OPENSHELL`. Any other value, including `OFF`, means `FAKECHROOT` and logs a warning |
+| `SANDBOX_ENGINES` | `false` | not set | none | `true` also jails the python of each engine, see [Jailing engines](sandbox_configuration.md#jailing-engines). Fakechroot and nono only |
 | `CHROOT_DIR` | none | `/opt/chroot` | `CHROOT_DIR` | Folder holding each user's chroot folder and the shared template. Required when `CHROOT_ENABLE` is true |
 | `SANDBOX_PATH` | none | `/usr/lib/python/semossvenv/bin:/usr/local/bin:/usr/bin:/bin` | `SANDBOX_PATH` | Executable directories visible inside the jail |
 | `ULIMIT_PROCESS` | none (no cap) | blank | `ULIMIT_PROCESS` | Virtual memory cap in KB (`ulimit -v`) for workers |

@@ -1,5 +1,5 @@
 from pathlib import Path
-import base64, mimetypes, uuid, requests
+import base64, mimetypes, tempfile, uuid, requests
 from urllib.parse import urlparse
 from typing import List, Optional, Union, Dict, Any, Tuple
 from pydantic import BaseModel
@@ -203,8 +203,8 @@ class AskSageMessageBuilder:
         if not media_content:
             raise ValueError("No media_content found on message.")
 
-        temp_dir = Path(__file__).resolve().parent / "temp_image_dir"
-        temp_dir.mkdir(parents=True, exist_ok=True)
+        # not next to this file: a sandboxed engine cannot write to the shared code
+        temp_dir = Path(tempfile.gettempdir())
 
         def _unique_name(ext: Optional[str]) -> Path:
             ext = (ext or "").lstrip(".")

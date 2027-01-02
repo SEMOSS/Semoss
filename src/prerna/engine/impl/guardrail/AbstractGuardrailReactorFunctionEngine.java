@@ -53,6 +53,7 @@ import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.sandbox.EngineSandbox;
 
 public abstract class AbstractGuardrailReactorFunctionEngine extends AbstractReactorFunctionEngine
 		implements IGuardrailReactorFunctionEngine {
@@ -163,6 +164,8 @@ public abstract class AbstractGuardrailReactorFunctionEngine extends AbstractRea
 		} else {
 			classLogger.info("{} engine folder {} does not exist", eType, engineFolder);
 		}
+
+		EngineSandbox.deleteCache(this.engineId);
 
 		classLogger.info("Deleting {} engine smss {}", eType, this.smssFilePath);
 		File smssFile = new File(this.smssFilePath);

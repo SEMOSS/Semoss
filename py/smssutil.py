@@ -23,7 +23,10 @@ def _ensure_home_dir() -> None:
 
 def _use_real_hf_cache() -> None:
     # a sandbox relocates HOME, so docling would download its models into it; reuse the account's own cache
-    if os.environ.get("HF_HUB_CACHE") or os.environ.get("HF_HOME"):
+    # an engine's sandbox names a cache of its own, and may not open the account's
+    if any(
+        os.environ.get(name) for name in ("HF_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME")
+    ):
         return
     try:
         import pwd

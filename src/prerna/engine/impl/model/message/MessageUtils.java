@@ -38,6 +38,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -50,6 +51,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import com.google.gson.JsonSerializer;
 import com.google.gson.ToNumberPolicy;
 import com.google.gson.reflect.TypeToken;
@@ -668,6 +670,71 @@ public class MessageUtils {
 			}
 		}
 		return messages.toString();
+	}
+
+	/**
+	 * Names other files in a message history that Java built: the filePath of each
+	 * media and of each block in a tool output's envelope. A path anywhere else,
+	 * such as in a tool call's arguments, is text and stays as it is.
+	 *
+	 * @param messageJson the history, as {@link #toJsonArrayWithImageData(List)}
+	 *                    writes it
+	 * @param toPath      the path to send for each one named
+	 * @return the history with those paths
+	 */
+	public static String replaceFilePaths(String messageJson, UnaryOperator<String> toPath) {
+		if (!messageJson.contains(FILE_PATH)) {
+			return messageJson;
+		}
+		JsonArray messages = JsonParser.parseString(messageJson).getAsJsonArray();
+		for (JsonElement messageElement : messages) {
+			if (!messageElement.isJsonObject()) {
+				continue;
+			}
+			JsonObject message = messageElement.getAsJsonObject();
+			if (message.get("mediaInputs") instanceof JsonArray mediaInputs) {
+				mediaInputs.forEach(media -> replaceFilePath(media, toPath));
+			}
+			if (!(message.get("parts") instanceof JsonArray parts)) {
+				continue;
+			}
+			for (JsonElement part : parts) {
+				if (!(part instanceof JsonObject partObject)) {
+					continue;
+				}
+				replaceFilePath(partObject.get("mediaInfo"), toPath);
+				if (partObject.get("toolResult") instanceof JsonObject toolResult
+						&& toolResult.get("output") instanceof JsonPrimitive output && output.isString()) {
+					toolResult.addProperty("output", replaceToolOutputPaths(output.getAsString(), toPath));
+				}
+			}
+		}
+		return messages.toString();
+	}
+
+	private static String replaceToolOutputPaths(String output, UnaryOperator<String> toPath) {
+		if (!output.contains(FILE_PATH)) {
+			return output;
+		}
+		JsonObject envelope;
+		try {
+			envelope = JsonParser.parseString(output).getAsJsonObject();
+		} catch (RuntimeException e) {
+			// Not an envelope
+			return output;
+		}
+		if (!(envelope.get(MCPUtility.SEMOSS_MULTIMODAL_TOOL_RESPONSE_KEY) instanceof JsonArray blocks)) {
+			return output;
+		}
+		blocks.forEach(block -> replaceFilePath(block, toPath));
+		return envelope.toString();
+	}
+
+	private static void replaceFilePath(JsonElement holder, UnaryOperator<String> toPath) {
+		if (holder instanceof JsonObject object && object.get(FILE_PATH) instanceof JsonPrimitive path
+				&& path.isString()) {
+			object.addProperty(FILE_PATH, toPath.apply(path.getAsString()));
+		}
 	}
 
 	/**

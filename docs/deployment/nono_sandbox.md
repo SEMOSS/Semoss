@@ -314,6 +314,8 @@ with `NONO_ALLOW_DOMAINS` (or `NONO_ALLOW_ALL_NETWORK=true`) so the code can rea
   `SANDBOX_SECRETS`, the worker must restart to pick up the new proxy route. Set
   `NONO_SECRET_PROXY=true` to avoid that (see above). On macOS the proxy is unavailable; load the
   project first or use `NONO_PHANTOM_SECRETS=false` (see "Running on macOS").
+- **Engines**: an engine's python runs under `nono` only with `SANDBOX_ENGINES=true`; see
+  [Jailing engines](sandbox_configuration.md#jailing-engines).
 - **Java workers**: Java workers do not run under `nono` and fall back to `FakechrootSandbox`
   (logged once).
 - **One-shot commands**: `NonoSandbox.exec()` runs `/bin/bash -c` directly under `nono run --silent`,
