@@ -93,6 +93,11 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 	protected transient File databaseFolder;
 	protected transient File tempSmss;
 	protected transient File smssFile;
+	/**
+	 * The database file in the insight folder that the new database has a copy of,
+	 * or null when there is none.
+	 */
+	private transient File uploadedFile;
 
 	protected transient boolean error = false;
 	protected transient boolean internal = false;
@@ -138,6 +143,9 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 			// Also adds the database to the security database as private
 			UploadUtilities.updateMetadata(this.databaseId, user);
 			this.logger.info("Complete");
+
+			SecurityEngineUtils.addEngineOwner(user, this.databaseId);
+			ClusterUtil.pushEngine(this.databaseId);
 		} catch (Exception e) {
 			classLogger.error("Failed to create database {} ({})", this.databaseName, this.databaseId, e);
 			this.error = true;
@@ -153,16 +161,16 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 		} finally {
 			if (this.error) {
 				// need to delete everything...
-				UploadUtilities.cleanUpCreateNewError(this.database, this.databaseId, this.tempSmss, this.smssFile,
-						this.databaseFolder);
+				UploadUtilities.cleanUpCreateNewError(user, this.database, this.databaseId, this.tempSmss,
+						this.smssFile, this.databaseFolder);
 			}
 		}
 
-		// Reached only when the create succeeded, since a failure rethrows above
-		// after the cleanup
-		SecurityEngineUtils.addEngineOwner(user, this.databaseId);
-
-		ClusterUtil.pushEngine(this.databaseId);
+		// The database has its own copy, so the file leaves the insight
+		if (this.uploadedFile != null && !FileUtils.deleteQuietly(this.uploadedFile)) {
+			classLogger.warn("Could not delete the uploaded file of database {} ({})", this.databaseName,
+					this.databaseId);
+		}
 
 		Map<String, Object> retMap = UploadUtilities.getEngineReturnData(this.insight.getUser(), this.databaseId);
 		return new NounMetadata(retMap, PixelDataType.UPLOAD_RETURN_MAP, PixelOperationType.MARKET_PLACE_ADDITION);
@@ -193,10 +201,7 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 				}
 				// the user can still change the original, so the copy is the one to check
 				H2FileCheck.requireUserCanOpen(this.insight.getUser(), new File(newLocation));
-				if (!FileUtils.deleteQuietly(f)) {
-					classLogger.warn("Could not delete the uploaded file of database {} ({})", this.databaseName,
-							this.databaseId);
-				}
+				this.uploadedFile = f;
 				connectionDetails.put(AbstractSqlQueryUtil.HOSTNAME, newLocation);
 			}
 		}

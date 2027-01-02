@@ -128,6 +128,11 @@ public class RdbmsExternalUploadReactor extends AbstractReactor {
 	 * succeeded.
 	 */
 	protected transient File smssFile;
+	/**
+	 * The database file in the insight folder that the new database has a copy of,
+	 * or null when there is none.
+	 */
+	private transient File uploadedFile;
 
 	/**
 	 * Whether the upload failed, in which case the files of a new database are
@@ -221,6 +226,8 @@ public class RdbmsExternalUploadReactor extends AbstractReactor {
 					throw err;
 				}
 			}
+
+			ClusterUtil.pushEngine(this.databaseId);
 		} else { // if database doesn't exist create new
 			try {
 				// what user passed in is the database name
@@ -246,6 +253,7 @@ public class RdbmsExternalUploadReactor extends AbstractReactor {
 				UploadUtilities.addEngineToDIHelper(this.databaseId, this.databaseName, this.database, this.smssFile);
 				// sync metadata
 				this.logger.info("Process database metadata to allow for traversing across databases");
+				// Also adds the database to the security database as private
 				UploadUtilities.updateMetadata(this.databaseId, user);
 
 				// adding all the git here
@@ -257,6 +265,9 @@ public class RdbmsExternalUploadReactor extends AbstractReactor {
 				 * GitRepoUtils.init(versionFolder);
 				 */
 				this.logger.info("Complete");
+
+				SecurityEngineUtils.addEngineOwner(user, this.databaseId);
+				ClusterUtil.pushEngine(this.databaseId);
 			} catch (Exception e) {
 				classLogger.error("Failed to create new external database {}",
 						Utility.cleanLogString(this.databaseName), e);
@@ -273,17 +284,17 @@ public class RdbmsExternalUploadReactor extends AbstractReactor {
 			} finally {
 				if (this.error) {
 					// need to delete everything...
-					UploadUtilities.cleanUpCreateNewError(this.database, this.databaseId, this.tempSmss, this.smssFile,
-							this.databaseFolder);
+					UploadUtilities.cleanUpCreateNewError(user, this.database, this.databaseId, this.tempSmss,
+							this.smssFile, this.databaseFolder);
 				}
 			}
 
-			// Reached only when the create succeeded, since a failure rethrows
-			// above after the cleanup
-			SecurityEngineUtils.addEngineOwner(user, this.databaseId);
+			// The database has its own copy, so the file leaves the insight
+			if (this.uploadedFile != null && !FileUtils.deleteQuietly(this.uploadedFile)) {
+				classLogger.warn("Could not delete the uploaded file of database {} ({})",
+						Utility.cleanLogString(this.databaseName), this.databaseId);
+			}
 		}
-
-		ClusterUtil.pushEngine(this.databaseId);
 
 		Map<String, Object> retMap = UploadUtilities.getEngineReturnData(this.insight.getUser(), this.databaseId);
 		return new NounMetadata(retMap, PixelDataType.UPLOAD_RETURN_MAP, PixelOperationType.MARKET_PLACE_ADDITION);
@@ -303,19 +314,17 @@ public class RdbmsExternalUploadReactor extends AbstractReactor {
 	private void generateNewDatabase(User user) throws Exception {
 		Logger logger = getLogger(CLASS_NAME);
 
-		File originalFileLocation = null;
 		Map<String, Object> connectionDetails = getConDetails();
 		if (connectionDetails != null) {
 			String host = (String) connectionDetails.get(AbstractSqlQueryUtil.HOSTNAME);
 			// When the host names a file in the insight folder, the file is copied
-			// into the new database folder and the host points at the copy; the
-			// original is deleted once the metadata is written
-			originalFileLocation = UploadInputUtility.getDatabaseFile(this.insight, host);
-			if (originalFileLocation != null) {
+			// into the new database folder and the host points at the copy
+			this.uploadedFile = UploadInputUtility.getDatabaseFile(this.insight, host);
+			if (this.uploadedFile != null) {
 				String newLocation = this.databaseFolder.getAbsolutePath() + DIR_SEPARATOR
-						+ FilenameUtils.getName(originalFileLocation.getAbsolutePath());
+						+ FilenameUtils.getName(this.uploadedFile.getAbsolutePath());
 				try {
-					Files.copy(originalFileLocation, new File(newLocation));
+					Files.copy(this.uploadedFile, new File(newLocation));
 				} catch (IOException e) {
 					throw new IOException("Unable to relocate database to correct database folder", e);
 				}
@@ -407,23 +416,6 @@ public class RdbmsExternalUploadReactor extends AbstractReactor {
 			owlEngine.commit();
 			owlEngine.export();
 			logger.info("{}. Complete", stepCounter);
-			stepCounter++;
-
-			logger.info("{}. Process database metadata to allow for traversing across databases", stepCounter);
-			UploadUtilities.updateMetadata(this.databaseId, user);
-			logger.info("{}. Complete", stepCounter);
-			stepCounter++;
-
-			if (originalFileLocation != null && originalFileLocation.exists()) {
-				try {
-					FileUtils.forceDelete(originalFileLocation);
-				} catch (IOException e) {
-					// ignore but log
-					classLogger.warn(
-							"After successful upload, unable to delete sql database file uploaded into temp location {}",
-							originalFileLocation.getAbsolutePath(), e);
-				}
-			}
 		}
 	}
 

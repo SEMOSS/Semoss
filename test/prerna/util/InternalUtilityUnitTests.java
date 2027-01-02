@@ -50,7 +50,6 @@ import static org.mockito.Mockito.when;
 import java.io.File;
 import java.io.IOException;
 import java.lang.invoke.MethodHandles;
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -132,7 +131,7 @@ class InternalUtilityUnitTests {
 
 	@BeforeEach
 	void setup() throws ReflectiveOperationException {
-		this.helper = newHelper();
+		this.helper = DIHelperTestUtils.newHelper();
 		this.helper.putProperty(Constants.BASE_FOLDER, this.directory.toString());
 		this.diHelper = mockStatic(DIHelper.class, Mockito.CALLS_REAL_METHODS);
 		this.diHelper.when(DIHelper::getInstance).thenReturn(this.helper);
@@ -270,6 +269,45 @@ class InternalUtilityUnitTests {
 	}
 
 	@Test
+	void removeEngineIdTakesOutThatIdOnly() {
+		InternalUtility.setEngineIds("engine-10;engine-1;engine-2;engine-1");
+
+		InternalUtility.removeEngineId(ENGINE_ID);
+		assertEquals("engine-10;engine-2", InternalUtility.getEngineIds());
+
+		InternalUtility.removeEngineId(ENGINE_ID);
+		assertEquals("engine-10;engine-2", InternalUtility.getEngineIds());
+	}
+
+	@Test
+	void theOnlyEngineCanBeAddedAgainAfterItIsTakenOutOfTheRegistry() {
+		InternalUtility.addEngineId(ENGINE_ID);
+		DIHelperTestUtils.setLoadedEngine(ENGINE_ID, mock(IEngine.class));
+
+		UploadUtilities.removeEngineFromDIHelper(ENGINE_ID);
+
+		assertNull(InternalUtility.getLoadedEngine(ENGINE_ID));
+		assertTrue(InternalUtility.addEngineId(ENGINE_ID));
+		assertEquals(ENGINE_ID, InternalUtility.getEngineIds());
+	}
+
+	@Test
+	void anEngineIsTakenOutOfTheRegistryBeforeStartUpListsTheIds() {
+		UploadUtilities.removeEngineFromDIHelper(ENGINE_ID);
+
+		assertNull(InternalUtility.getEngineIds());
+	}
+
+	@Test
+	void aNewEngineThatIsListedAlreadyIsNotListedTwice() {
+		InternalUtility.addEngineId(ENGINE_ID);
+
+		UploadUtilities.addEngineToDIHelper(ENGINE_ID, "Sales", mock(IEngine.class), new File("Sales__engine-1.smss"));
+
+		assertEquals(ENGINE_ID, InternalUtility.getEngineIds());
+	}
+
+	@Test
 	void getLoadedEngineIsTheEngineObjectOnly() {
 		assertNull(InternalUtility.getLoadedEngine(ENGINE_ID));
 
@@ -386,6 +424,26 @@ class InternalUtilityUnitTests {
 		assertFalse(InternalUtility.addProjectId(OTHER_PROJECT_ID));
 
 		assertEquals(OTHER_PROJECT_ID + ";" + PROJECT_ID, InternalUtility.getProjectIds());
+	}
+
+	@Test
+	void removeProjectIdTakesOutThatIdOnly() {
+		InternalUtility.setProjectIds("project-10;project-1;project-2");
+
+		InternalUtility.removeProjectId(PROJECT_ID);
+
+		assertEquals("project-10;project-2", InternalUtility.getProjectIds());
+	}
+
+	@Test
+	void theOnlyProjectCanBeAddedAgainAfterItIsTakenOutOfTheRegistry() {
+		InternalUtility.registerNewProject(PROJECT_ID, mock(IProject.class), "/semoss/project/Sales__project-1.smss");
+
+		UploadUtilities.removeProjectFromDIHelper(PROJECT_ID);
+
+		assertNull(InternalUtility.getProjectSmssPath(PROJECT_ID));
+		assertTrue(InternalUtility.addProjectId(PROJECT_ID));
+		assertEquals(PROJECT_ID, InternalUtility.getProjectIds());
 	}
 
 	@Test
@@ -1137,23 +1195,6 @@ class InternalUtilityUnitTests {
 				() -> InternalUtility.setOwnerAndGroupPermissionsRecursively(missing));
 		assertThrows(IllegalArgumentException.class,
 				() -> InternalUtility.setOwnerAndGroupPermissionsRecursively(file));
-	}
-
-	/**
-	 * A DIHelper set up the way the singleton is, but not the singleton, so a test
-	 * changes nothing another test reads.
-	 */
-	private static DIHelper newHelper() throws ReflectiveOperationException {
-		Constructor<DIHelper> constructor = DIHelper.class.getDeclaredConstructor();
-		constructor.setAccessible(true);
-		DIHelper helper = constructor.newInstance();
-		helper.setCoreProp(new Properties());
-		for (String name : List.of("engineProp", "projectProp")) {
-			Field field = DIHelper.class.getDeclaredField(name);
-			field.setAccessible(true);
-			field.set(helper, new Properties());
-		}
-		return helper;
 	}
 
 	/**

@@ -158,6 +158,8 @@ public abstract class AbstractDatabaseUploadFileReactor extends AbstractReactor 
 				// need to rollback
 				// TODO:
 			}
+
+			ClusterUtil.pushEngine(this.databaseId);
 		} else {
 			try {
 				// make a new id
@@ -185,8 +187,10 @@ public abstract class AbstractDatabaseUploadFileReactor extends AbstractReactor 
 				this.logger.info("Process database metadata to allow for traversing across databases");
 				// Also adds the database to the security database as private
 				UploadUtilities.updateMetadata(this.databaseId, user);
-
 				this.logger.info("Complete");
+
+				SecurityEngineUtils.addEngineOwner(user, this.databaseId);
+				ClusterUtil.pushEngine(this.databaseId);
 			} catch (Exception e) {
 				classLogger.error("Error occurred while generating new database '{}': {}", this.databaseName,
 						e.getMessage(), e);
@@ -204,17 +208,12 @@ public abstract class AbstractDatabaseUploadFileReactor extends AbstractReactor 
 				closeFileHelpers();
 				if (this.error) {
 					// need to delete everything...
-					UploadUtilities.cleanUpCreateNewError(this.database, this.databaseId, this.smssFile, this.tempSmss,
-							this.databaseFolder);
+					UploadUtilities.cleanUpCreateNewError(user, this.database, this.databaseId, this.tempSmss,
+							this.smssFile, this.databaseFolder);
 				}
 			}
 
-			// Reached only when the create succeeded, since a failure rethrows
-			// above after the cleanup
-			SecurityEngineUtils.addEngineOwner(user, this.databaseId);
 		}
-
-		ClusterUtil.pushEngine(this.databaseId);
 
 		Map<String, Object> retMap = UploadUtilities.getEngineReturnData(this.insight.getUser(), this.databaseId);
 		return new NounMetadata(retMap, PixelDataType.UPLOAD_RETURN_MAP, PixelOperationType.MARKET_PLACE_ADDITION);

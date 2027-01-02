@@ -188,15 +188,8 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 					functionId, functionName, Map.of("functionType", functionType.getFunctionName()));
 		} catch (Exception e) {
 			classLogger.error("Unable to create function engine '{}' ({})", functionName, functionId, e);
-			// Closes the engine and deletes its smss files, its folder, its DIHelper
-			// entries and its stored secrets; the error comes back as the result
-			// instead of being thrown
-			UploadUtilities.cleanUpCreateNewError(function, functionId, tempSmss, smssFile, specificEngineFolder);
-			// cleanUpCreateNewError leaves the security database alone, so the
-			// engine's rows there are deleted here
-			if (SecurityEngineUtils.containsEngineId(functionId)) {
-				SecurityEngineUtils.deleteEngine(user, functionId);
-			}
+			// The error comes back as the result instead of being thrown
+			UploadUtilities.cleanUpCreateNewError(user, function, functionId, tempSmss, smssFile, specificEngineFolder);
 			// The message of a file error names the file by its path on the server
 			String message = e instanceof IOException ? "Could not create the function engine " + functionName
 					: e.getMessage();

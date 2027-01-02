@@ -226,10 +226,8 @@ public class CreateVectorDatabaseEngineReactor extends AbstractReactor {
 					Map.of("global", global, "vectorType", vectorDbType.getVectorDatabaseName()));
 		} catch (Exception e) {
 			classLogger.error("Failed to create vector database engine {} ({})", vectorDbName, vectorDbId, e);
-			// Closes the engine and deletes its smss files, its engine folder, its
-			// DIHelper entries and its stored secrets; the error comes back as the
-			// result instead of being thrown
-			UploadUtilities.cleanUpCreateNewError(vectorDb, vectorDbId, tempSmss, smssFile, specificEngineFolder);
+			// The error comes back as the result instead of being thrown
+			UploadUtilities.cleanUpCreateNewError(user, vectorDb, vectorDbId, tempSmss, smssFile, specificEngineFolder);
 			return new NounMetadata(e.getMessage(), PixelDataType.CONST_STRING, PixelOperationType.ERROR);
 		}
 

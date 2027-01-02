@@ -148,8 +148,8 @@ class CreateModelEngineTokenLimitsUnitTests {
 				IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, reactor::execute);
 				assertSame(initializationFailure, failure.getCause());
 				engines.verify(() -> SecurityEngineUtils.deleteEngine(any(), anyString()), never());
-				uploads.verify(
-						() -> UploadUtilities.cleanUpCreateNewError(any(), eq(engineId.get()), any(), isNull(), any()));
+				uploads.verify(() -> UploadUtilities.cleanUpCreateNewError(eq(user), any(), eq(engineId.get()), any(),
+						isNull(), any()));
 				uploads.verify(() -> UploadUtilities.getEngineReturnData(any(), anyString()), never());
 			} else {
 				NounMetadata result = reactor.execute();

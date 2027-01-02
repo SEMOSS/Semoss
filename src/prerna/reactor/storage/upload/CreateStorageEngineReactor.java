@@ -173,9 +173,7 @@ public class CreateStorageEngineReactor extends AbstractReactor {
 		} catch (Exception e) {
 			classLogger.error("Failed to create storage engine name={} id={}, cleaning up what was written",
 					storageName, storageId, e);
-			// Closes the engine and deletes its smss files, its engine folder, its
-			// DIHelper entries and its stored secrets
-			UploadUtilities.cleanUpCreateNewError(storage, storageId, tempSmss, smssFile, specificEngineFolder);
+			UploadUtilities.cleanUpCreateNewError(user, storage, storageId, tempSmss, smssFile, specificEngineFolder);
 			throw new IllegalArgumentException("Failed to create storage engine. Error: " + e.getMessage(), e);
 		}
 

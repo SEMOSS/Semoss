@@ -223,12 +223,7 @@ public class CreateModelEngineReactor extends AbstractReactor {
 					modelName, Map.of("global", global, "modelType", modelType.getModelName()));
 		} catch (Exception e) {
 			classLogger.error("Failed to create model engine {} ({})", modelName, modelId, e);
-			UploadUtilities.cleanUpCreateNewError(model, modelId, tempSmss, smssFile, specificEngineFolder);
-			// cleanUpCreateNewError leaves the security database alone, so the
-			// engine's rows there, its model metadata included, are deleted here
-			if (SecurityEngineUtils.containsEngineId(modelId)) {
-				SecurityEngineUtils.deleteEngine(user, modelId);
-			}
+			UploadUtilities.cleanUpCreateNewError(user, model, modelId, tempSmss, smssFile, specificEngineFolder);
 			throw new IllegalArgumentException("Unable to create model engine " + modelName, e);
 		}
 

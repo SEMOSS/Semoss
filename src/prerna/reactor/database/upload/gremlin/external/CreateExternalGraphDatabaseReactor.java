@@ -91,11 +91,10 @@ public class CreateExternalGraphDatabaseReactor extends AbstractCreateExternalGr
 	}
 
 	@Override
-	protected IDatabaseEngine generateEngine() throws Exception {
+	protected IDatabaseEngine generateEngine() {
 		TinkerEngine tinkerEng = new TinkerEngine();
 		tinkerEng.setEngineId(this.newDatabaseId);
 		tinkerEng.setEngineName(this.newDatabaseName);
-		tinkerEng.open(this.smssFile.getAbsolutePath());
 		return tinkerEng;
 	}
 

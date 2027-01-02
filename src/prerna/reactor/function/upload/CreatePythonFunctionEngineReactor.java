@@ -44,6 +44,7 @@ import org.apache.logging.log4j.Logger;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.CatalogAdminSettings;
 import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.CatalogAdminSettings.Resource;
@@ -65,9 +66,18 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.usertracking.AuditEventType;
 import prerna.usertracking.AuditTargetType;
 import prerna.usertracking.UserAuditTrailUtils;
+import prerna.util.EngineUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
+import prerna.util.git.GitRepoUtils;
 
+/**
+ * Creates a function engine that runs a Python file, and makes the caller its
+ * owner. The file holds the Python source the caller sends, or a starter
+ * function made from the name and the parameters in the function details. When
+ * a step fails, what was made of the engine is deleted and the error comes back
+ * as the result.
+ */
 public class CreatePythonFunctionEngineReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CreatePythonFunctionEngineReactor.class);
@@ -80,7 +90,9 @@ public class CreatePythonFunctionEngineReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		User user = requireUser();
-		if (!SecurityQueryUtils.userIsPublisher(user)) {
+
+		// When admins choose who can publish, only a publisher can make an engine
+		if (AbstractSecurityUtils.adminSetPublisher() && !SecurityQueryUtils.userIsPublisher(user)) {
 			throwUserNotPublisherError();
 		}
 		// validate we have not restricted this to only admins
@@ -124,7 +136,7 @@ public class CreatePythonFunctionEngineReactor extends AbstractReactor {
 		try {
 			functionType = FunctionTypeEnum.getEnumFromName(functionTypeStr);
 		} catch (Exception e) {
-			throw new IllegalArgumentException("Invalid function type " + functionTypeStr);
+			throw new IllegalArgumentException("Invalid function type " + functionTypeStr, e);
 		}
 		if (functionType != FunctionTypeEnum.LOCAL_PYTHON) {
 			throw new IllegalArgumentException("CreatePythonFunctionEngine requires the LOCAL_PYTHON function type");
@@ -138,12 +150,14 @@ public class CreatePythonFunctionEngineReactor extends AbstractReactor {
 		try {
 			// validate engine
 			UploadUtilities.validateEngine(IEngine.CATALOG_TYPE.FUNCTION, user, functionName, functionId);
-			specificEngineFolder = UploadUtilities.generateSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.FUNCTION,
+			specificEngineFolder = UploadUtilities.generateSpecificEngineFolder(IEngine.CATALOG_TYPE.FUNCTION,
 					functionId, functionName);
-			// create main.py file with provided content
-			createPythonFile(specificEngineFolder, pythonFileName, functionDetails);
+			File specificEngineAssetsFolder = UploadUtilities
+					.generateSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.FUNCTION, functionId, functionName);
+			// The function runs this file from the engine's assets folder
+			createPythonFile(specificEngineAssetsFolder, pythonFileName, functionDetails);
 			String functionClass = functionType.getFunctionClass();
-			function = (IFunctionEngine) Class.forName(functionClass).newInstance();
+			function = (IFunctionEngine) Class.forName(functionClass).getDeclaredConstructor().newInstance();
 			tempSmss = UploadUtilities.createTemporaryFunctionSmss(functionId, functionName, functionClass,
 					functionDetails);
 
@@ -162,16 +176,29 @@ public class CreatePythonFunctionEngineReactor extends AbstractReactor {
 
 			SecurityEngineUtils.addEngineOwner(user, functionId);
 
+			// The version folder is a git repository that starts with the Python file.
+			// The engine works without one, so a failure here is only logged
+			try {
+				String versionFolder = EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.FUNCTION,
+						functionId, functionName);
+				GitRepoUtils.init(versionFolder);
+				GitRepoUtils.addAllFiles(versionFolder, false);
+				GitRepoUtils.commitAddedFiles(versionFolder, "initial: created function engine " + functionName, user);
+			} catch (Exception e) {
+				classLogger.warn("Unable to initialize git for function engine {}", functionId, e);
+			}
+
 			ClusterUtil.pushEngine(functionId);
 			UserAuditTrailUtils.recordEngineLifecycle(user, AuditEventType.FUNCTION_CREATE, AuditTargetType.FUNCTION,
 					functionId, functionName, Map.of("functionType", functionType.getFunctionName()));
 		} catch (Exception e) {
 			classLogger.error("Unable to create Python function engine '{}' ({})", functionName, functionId, e);
-			// Closes the engine and deletes its smss files, its assets folder, its
-			// DIHelper entries and its stored secrets; the error comes back as the
-			// result instead of being thrown
-			UploadUtilities.cleanUpCreateNewError(function, functionId, tempSmss, smssFile, specificEngineFolder);
-			return new NounMetadata(e.getMessage(), PixelDataType.CONST_STRING, PixelOperationType.ERROR);
+			// The error comes back as the result instead of being thrown
+			UploadUtilities.cleanUpCreateNewError(user, function, functionId, tempSmss, smssFile, specificEngineFolder);
+			// The message of a file error names the file by its path on the server
+			String message = e instanceof IOException ? "Could not create the function engine " + functionName
+					: e.getMessage();
+			return new NounMetadata(message, PixelDataType.CONST_STRING, PixelOperationType.ERROR);
 		}
 
 		Map<String, Object> retMap = UploadUtilities.getEngineReturnData(this.insight.getUser(), functionId);
@@ -179,9 +206,11 @@ public class CreatePythonFunctionEngineReactor extends AbstractReactor {
 	}
 
 	/**
-	 * 
-	 * @param input
-	 * @return
+	 * Turns a catalog name into the name of the engine: the words of the name, each
+	 * with a capital first letter, written together.
+	 *
+	 * @param input the catalog name, such as {@code tax calculator}
+	 * @return the name of the engine, such as {@code TaxCalculator}
 	 */
 	private static String toUpperCamelCase(String input) {
 		// Split the input string by spaces or non-alphabetic characters
@@ -199,20 +228,26 @@ public class CreatePythonFunctionEngineReactor extends AbstractReactor {
 	}
 
 	/**
-	 * 
-	 * @param specificEngineFolder
-	 * @param pythonFileName
-	 * @param functionDetails
-	 * @throws IOException
+	 * Writes the Python file of the function. It holds the source the caller sent
+	 * as content, or else a starter function with the required parameters. A file
+	 * that is already there stays as it is.
+	 *
+	 * @param assetsFolder    the assets folder of the engine
+	 * @param pythonFileName  the name of the file
+	 * @param functionDetails the settings of the function, which name the function
+	 *                        and its parameters
+	 * @throws IOException              when the file cannot be written
+	 * @throws IllegalArgumentException when the starter function has no name, or a
+	 *                                  name that Python does not accept
 	 */
-	private void createPythonFile(File specificEngineFolder, String pythonFileName, Map<String, Object> functionDetails)
+	private void createPythonFile(File assetsFolder, String pythonFileName, Map<String, Object> functionDetails)
 			throws IOException {
-		File mainPy = new File(specificEngineFolder, pythonFileName);
+		File mainPy = new File(assetsFolder, pythonFileName);
 		String fileContent = this.keyValue.get(ReactorKeysEnum.CONTENT.getKey());
 
 		if (mainPy.exists()) {
 			classLogger.warn("Python file '{}' already exists in engine folder {}", pythonFileName,
-					specificEngineFolder.getAbsolutePath());
+					assetsFolder.getAbsolutePath());
 			return;
 		}
 		// UI has passed the full .py content
@@ -282,6 +317,12 @@ public class CreatePythonFunctionEngineReactor extends AbstractReactor {
 		}
 	}
 
+	/**
+	 * Gives a list in the function details as JSON text.
+	 *
+	 * @param value the list, or its JSON text, or null
+	 * @return the JSON text, which is an empty list for null or blank text
+	 */
 	private static String asJsonList(Object value) {
 		if (value == null || value.toString().isBlank()) {
 			return "[]";
@@ -289,6 +330,13 @@ public class CreatePythonFunctionEngineReactor extends AbstractReactor {
 		return value instanceof String stringValue ? stringValue : GSON.toJson(value);
 	}
 
+	/**
+	 * Refuses a name that cannot be written into the Python source as it is.
+	 *
+	 * @param value the name
+	 * @param field what the name is for, which the error says
+	 * @throws IllegalArgumentException when it is not a plain Python identifier
+	 */
 	private static void validatePythonIdentifier(String value, String field) {
 		if (value == null || !value.matches("[A-Za-z_][A-Za-z0-9_]*")) {
 			throw new IllegalArgumentException("The Python " + field + " must be a valid identifier");

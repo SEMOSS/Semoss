@@ -62,6 +62,7 @@ import prerna.usertracking.AuditTargetType;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
+import prerna.util.git.GitRepoUtils;
 
 class CreatePythonFunctionEngineAuditTest {
 
@@ -105,6 +106,7 @@ class CreatePythonFunctionEngineAuditTest {
 				var uploads = mockStatic(UploadUtilities.class);
 				var files = mockStatic(FileUtils.class);
 				var cluster = mockStatic(ClusterUtil.class);
+				var git = mockStatic(GitRepoUtils.class);
 				var audit = mockStatic(UserAuditTrailUtils.class);
 				var functions = mockConstruction(LocalPythonFunctionEngine.class)) {
 			publishers.when(() -> SecurityQueryUtils.userIsPublisher(user)).thenReturn(true);

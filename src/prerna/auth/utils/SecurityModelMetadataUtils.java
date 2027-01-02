@@ -279,6 +279,30 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 	}
 
 	/**
+	 * Deletes the metadata of a model engine, its prices included. This checks no
+	 * permissions and deletes nothing else of the model, so it is for a model whose
+	 * creation failed; {@link SecurityEngineUtils#deleteEngine(User, String)}
+	 * deletes all rows of a model, its metadata included.
+	 *
+	 * @param engineId the model engine
+	 * @throws IllegalArgumentException when the metadata cannot be deleted
+	 */
+	public static void deleteModelMetadata(String engineId) {
+		try {
+			QueryExecutionUtility.executeUpdate(SystemEngineRegistry.getSecurityDb(),
+					"DELETE FROM MODELMETADATA WHERE ENGINEID=?", ps -> ps.setString(1, engineId));
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			classLogger.error("Failed to delete model metadata for engine {}", engineId, e);
+			throw new IllegalArgumentException("Failed to delete model metadata", e);
+		} finally {
+			// the model's prices are part of its metadata
+			ModelUsageCost.clearCache(engineId);
+		}
+	}
+
+	/**
 	 * Update the user-editable metadata for a user who edits the model, which the
 	 * caller checks: {@link Constants#PRICING} needs an owner of the model,
 	 * directly or through a team, since the prices decide how far the model's cost
