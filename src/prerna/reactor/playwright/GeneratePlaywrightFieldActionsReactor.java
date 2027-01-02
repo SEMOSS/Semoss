@@ -259,7 +259,8 @@ public class GeneratePlaywrightFieldActionsReactor extends AbstractReactor {
 			      if (!selector) continue;
 			      const tag = el.tagName.toLowerCase();
 			      const label = getLabel(el);
-			      const isPassword = tag === 'input' && (el.type || '').toLowerCase() === 'password';
+			      const isPassword = (el.type || '').toLowerCase() === 'password' ||
+			        /(?:^| )(?:one-time-code|cc-[a-z-]+|current-password|new-password)$/.test(el.autocomplete || '');
 			      const currentValue = isPassword ? ''
 			        : tag === 'input' || tag === 'textarea' || tag === 'select'
 			          ? (el.value || '') : (el.innerText || el.textContent || '');
