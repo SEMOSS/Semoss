@@ -132,6 +132,19 @@ public class RJavaTranslatorFactory {
 	}
 
 	/**
+	 * Returns whether this instance has R. The {@code USE_R} setting says so, and
+	 * JRI on Windows also needs the paths of R.
+	 *
+	 * @return true when a connection to R can be made
+	 */
+	public static boolean rEnabled() {
+		if (!INIT) {
+			init();
+		}
+		return USE_R && getAttemptConnection();
+	}
+
+	/**
 	 * Returns whether R runs in each user's Java worker, over TCP, rather than in
 	 * this process or an Rserve process.
 	 *

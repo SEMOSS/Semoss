@@ -48,7 +48,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Iterator;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import org.apache.logging.log4j.Logger;
 import org.junit.jupiter.api.AfterEach;
@@ -60,11 +63,16 @@ import org.mockito.MockedStatic;
 import prerna.algorithm.api.ITableDataFrame;
 import prerna.algorithm.api.SemossDataType;
 import prerna.ds.nativeframe.NativeFrame;
+import prerna.ds.py.PandasFrame;
+import prerna.ds.py.PyTranslator;
+import prerna.ds.py.PyUtils;
 import prerna.ds.r.RDataTable;
+import prerna.ds.rdbms.h2.H2Frame;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
 import prerna.masterdatabase.utility.MetadataUtility;
+import prerna.om.HeadersDataRow;
 import prerna.om.Insight;
 import prerna.query.interpreters.sql.SqlInterpreter;
 import prerna.query.querystruct.AbstractQueryStruct.QUERY_STRUCT_TYPE;
@@ -72,6 +80,7 @@ import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.reactor.frame.r.util.AbstractRJavaTranslator;
+import prerna.reactor.frame.r.util.RJavaTranslatorFactory;
 import prerna.sablecc2.om.Join;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -96,6 +105,8 @@ class MergeReactorUnitTests {
 	private MockedStatic<MasterDatabaseUtility> columnTypes;
 	private MockedStatic<WrapperManager> wrapperManager;
 	private MockedStatic<Utility> utility;
+	private MockedStatic<RJavaTranslatorFactory> rEnabled;
+	private MockedStatic<PyUtils> pyEnabled;
 
 	@BeforeEach
 	void setUp() throws Exception {
@@ -120,6 +131,9 @@ class MergeReactorUnitTests {
 		columnTypes.when(() -> MasterDatabaseUtility.getBasicDataType(any(), any(), any())).thenReturn("STRING");
 		utility = mockStatic(Utility.class, CALLS_REAL_METHODS);
 		utility.when(Utility::getInsightCacheDir).thenReturn(cacheDir.toString());
+		rEnabled = mockStatic(RJavaTranslatorFactory.class);
+		pyEnabled = mockStatic(PyUtils.class, CALLS_REAL_METHODS);
+		pyEnabled.when(PyUtils::pyEnabled).thenReturn(false);
 	}
 
 	@AfterEach
@@ -127,6 +141,8 @@ class MergeReactorUnitTests {
 		if (wrapperManager != null) {
 			wrapperManager.close();
 		}
+		pyEnabled.close();
+		rEnabled.close();
 		utility.close();
 		columnTypes.close();
 		metadata.close();
@@ -163,23 +179,72 @@ class MergeReactorUnitTests {
 
 	@Test
 	void aQueryOnAnotherDatabaseIsJoinedInR() throws Exception {
+		rEnabled.when(RJavaTranslatorFactory::rEnabled).thenReturn(true);
+		pyEnabled.when(PyUtils::pyEnabled).thenReturn(true);
 		NativeFrame frame = nativeFrame("movieFrame", movieQuery());
 		when(insight.getCurrentFrame()).thenReturn(frame);
-		IRawSelectWrapper newRows = rows("Film_Name", "Score");
+		IRawSelectWrapper newRows = ratingRows();
 		runQueriesWith(newRows);
 
 		ITableDataFrame merged = merge(frame, ratingQuery(otherDatabase));
 
 		assertInstanceOf(RDataTable.class, merged);
+		assertEquals("movieFrame", merged.getName());
 		verify(r).executeEmptyR(contains("by.x = c(\"Movie_Title\"), by.y = c(\"Film_Name\")"));
 		verify(newRows, atLeastOnce()).close();
 		verify(insight).setCurrentFrame(merged);
 	}
 
 	@Test
+	void aQueryOnAnotherDatabaseIsJoinedInPythonWithoutR() throws Exception {
+		pyEnabled.when(PyUtils::pyEnabled).thenReturn(true);
+		PyTranslator python = mock(PyTranslator.class);
+		when(python.getLong(anyString())).thenReturn(1L);
+		when(insight.getPyTranslator()).thenReturn(python);
+		NativeFrame frame = nativeFrame("movieFrame", movieQuery());
+		runQueriesWith(ratingRows());
+
+		ITableDataFrame merged = merge(frame, ratingQuery(otherDatabase));
+
+		assertInstanceOf(PandasFrame.class, merged);
+		assertEquals("movieFrame", merged.getName());
+		verify(python).runScript(contains("left_on=['Movie_Title'], right_on=['Film_Name']"));
+	}
+
+	@Test
+	void aQueryOnAnotherDatabaseIsJoinedInAGridWithoutRAndPython() throws Exception {
+		NativeFrame frame = nativeFrame("movieFrame", movieQuery());
+		when(insight.getCurrentFrame()).thenReturn(frame);
+		runQueriesWith(ratingRows());
+
+		ITableDataFrame merged = merge(frame, ratingQuery(otherDatabase));
+
+		try {
+			assertInstanceOf(H2Frame.class, merged);
+			assertEquals("movieFrame", merged.getName());
+			assertEquals(List.of("Alien, Fox, 9"), gridRows((H2Frame) merged, "Movie_Title", "Studio", "Score"));
+			verify(insight).setCurrentFrame(merged);
+		} finally {
+			merged.close();
+		}
+	}
+
+	@Test
+	void aFailedJoinClosesTheNewFrame() throws Exception {
+		NativeFrame frame = nativeFrame("movieFrame", movieQuery());
+		IRawSelectWrapper newRows = ratingRows();
+		when(newRows.hasNext()).thenThrow(new IllegalStateException("The query failed"));
+		runQueriesWith(newRows);
+
+		assertThrows(SemossPixelException.class, () -> merge(frame, ratingQuery(otherDatabase)));
+
+		assertEquals(0, cacheDir.toFile().list().length);
+	}
+
+	@Test
 	void rowsOverTheSizeLimitKeepTheirOwnError() throws Exception {
 		NativeFrame frame = nativeFrame("movieFrame", movieQuery());
-		IRawSelectWrapper newRows = rows("Film_Name", "Score");
+		IRawSelectWrapper newRows = ratingRows();
 		runQueriesWith(newRows);
 
 		try (MockedStatic<FrameSizeRetrictions> limits = mockStatic(FrameSizeRetrictions.class)) {
@@ -241,20 +306,44 @@ class MergeReactorUnitTests {
 	 */
 	private void runQueriesWith(IRawSelectWrapper newRows) throws Exception {
 		queries = mock(WrapperManager.class);
-		IRawSelectWrapper movieRows = rows("Movie_Title", "Studio");
 		wrapperManager = mockStatic(WrapperManager.class, CALLS_REAL_METHODS);
 		WrapperManager real = WrapperManager.getInstance();
 		when(queries.getRawWrapper(any(), any(SelectQueryStruct.class)))
-				.thenAnswer(call -> call.getArgument(0) == otherDatabase ? newRows : movieRows);
+				.thenAnswer(call -> call.getArgument(0) == otherDatabase ? newRows : movieRows());
 		when(queries.getRawWrapper(any(), anyString()))
 				.thenAnswer(call -> real.getRawWrapper(call.getArgument(0), call.<String>getArgument(1)));
 		wrapperManager.when(WrapperManager::getInstance).thenReturn(queries);
 	}
 
-	private static IRawSelectWrapper rows(String... headers) {
+	private static IRawSelectWrapper movieRows() {
+		return rows(new String[] { "Movie_Title", "Studio" }, new Object[] { "Alien", "Fox" },
+				new Object[] { "Brazil", "Universal" });
+	}
+
+	private static IRawSelectWrapper ratingRows() {
+		return rows(new String[] { "Film_Name", "Score" }, new Object[] { "Alien", "9" },
+				new Object[] { "Casablanca", "10" });
+	}
+
+	private static IRawSelectWrapper rows(String[] headers, Object[]... values) {
+		Iterator<Object[]> remaining = List.of(values).iterator();
 		IRawSelectWrapper rows = mock(IRawSelectWrapper.class);
 		when(rows.getHeaders()).thenReturn(headers);
 		when(rows.getTypes()).thenReturn(new SemossDataType[] { SemossDataType.STRING, SemossDataType.STRING });
+		when(rows.hasNext()).thenAnswer(call -> remaining.hasNext());
+		when(rows.next()).thenAnswer(call -> new HeadersDataRow(headers, remaining.next()));
+		return rows;
+	}
+
+	private static List<String> gridRows(H2Frame grid, String... columns) throws Exception {
+		List<String> rows = new ArrayList<>();
+		String sql = "SELECT " + String.join(", ", columns) + " FROM " + grid.getName();
+		try (IRawSelectWrapper result = grid.query(sql)) {
+			while (result.hasNext()) {
+				rows.add(Arrays.stream(result.next().getValues()).map(String::valueOf)
+						.collect(Collectors.joining(", ")));
+			}
+		}
 		return rows;
 	}
 
