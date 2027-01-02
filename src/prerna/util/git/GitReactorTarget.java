@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.util.git;
 
+import java.util.Map;
+
 import prerna.auth.User;
 import prerna.sablecc2.om.PixelOperationType;
 
@@ -71,4 +73,22 @@ public interface GitReactorTarget {
 	 * Called only after the permission check has passed.
 	 */
 	GitTargetHandle resolve(String targetId);
+
+	/** Whether creating a branch also switches the target's folder to it. */
+	default boolean checksOutNewBranch() {
+		return true;
+	}
+
+	/** Called before the target's folder switches branch. */
+	default void beforeCheckout(User user, String targetId, String branch) {
+	}
+
+	/**
+	 * Called after the target's folder switched branch.
+	 *
+	 * @return entries to add to the result
+	 */
+	default Map<String, Object> afterCheckout(String targetId, String branch) {
+		return Map.of();
+	}
 }

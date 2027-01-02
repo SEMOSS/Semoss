@@ -70,6 +70,7 @@ public class SearchAssetReactor extends AbstractReactor {
 		// get specific search location
 		String location = assetFolder;
 		if (keyValue.containsKey(keysToGet[1])) {
+			AssetUtility.checkReadPath(keyValue.get(keysToGet[1]));
 			File folder = Utility.fileInFolder(assetFolder, keyValue.get(keysToGet[1]));
 			if (!folder.isDirectory()) {
 				throw new IllegalArgumentException("Cannot find the folder " + keyValue.get(keysToGet[1]));

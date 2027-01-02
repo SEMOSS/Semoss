@@ -83,7 +83,7 @@ class ProjectGitCreateBranchReactorTest {
 
 	@BeforeEach
 	void setUp() throws Exception {
-		git = Git.init().setDirectory(tempDir.toFile()).call();
+		git = Git.init().setDirectory(tempDir.toFile()).setInitialBranch("main").call();
 		Files.writeString(tempDir.resolve("a.txt"), "content");
 		git.add().addFilepattern("a.txt").call();
 		git.commit().setMessage("init").setAuthor("Test", "test@test.com").call();
@@ -134,11 +134,11 @@ class ProjectGitCreateBranchReactorTest {
 	}
 
 	@Test
-	void createsAndChecksOutNewBranch() throws Exception {
+	void createsNewBranchWithoutChangingTheDefaultOne() throws Exception {
 		Map<String, Object> result = run("feature/example", null);
 
 		assertEquals("feature/example", result.get("branch"));
-		assertEquals("feature/example", git.getRepository().getBranch());
+		assertEquals("main", git.getRepository().getBranch());
 		assertEquals(git.getRepository().resolve("HEAD").getName(), result.get("headCommitId"));
 	}
 

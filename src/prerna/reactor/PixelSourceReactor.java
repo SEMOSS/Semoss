@@ -65,6 +65,7 @@ public class PixelSourceReactor extends AbstractReactor {
 		String relativePath = this.keyValue.get(this.keysToGet[0]);
 		String space = this.keyValue.get(this.keysToGet[1]);
 		String assetFolder = AssetUtility.getRootFolderPath(this.insight, space, false);
+		AssetUtility.checkReadPath(relativePath);
 		File file = Utility.fileInFolder(assetFolder, relativePath);
 
 		// with a sandbox, the one of the user gets the folder too, for code the pixel

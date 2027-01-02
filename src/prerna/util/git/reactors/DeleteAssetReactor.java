@@ -33,6 +33,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
+import prerna.util.git.ProjectSpace;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
@@ -106,6 +107,8 @@ public class DeleteAssetReactor extends AbstractReactor {
 						.getUserAssetVersionFolder(userProject.getProjectName(), userProject.getProjectId())
 						.replace("\\", "/");
 			}
+		} else if (ProjectSpace.parse(space).branch() != null) {
+			gitVersionFolder = ProjectSpace.parse(space).versionFolder().replace("\\", "/");
 		} else if (AssetUtility.isProject(space)) {
 			IProject project = Utility.getProject(space);
 			gitVersionFolder = AssetUtility.getProjectVersionFolder(project.getProjectName(), space).replace("\\", "/");
@@ -128,6 +131,7 @@ public class DeleteAssetReactor extends AbstractReactor {
 			if (!toDelete.isEmpty()) {
 				GitDestroyer.removeSpecificFiles(gitVersionFolder, true, toDelete);
 				GitRepoUtils.commitAddedFiles(gitVersionFolder, comment, author, email);
+				ProjectSpace.parse(space).commitBack();
 			}
 		}
 
@@ -147,8 +151,8 @@ public class DeleteAssetReactor extends AbstractReactor {
 			}
 			// a project asset, where space is the projectId, or a saved insight
 			else if (AssetUtility.isProject(space) || this.insight.isSavedInsight()) {
-				IProject project = Utility
-						.getProject(AssetUtility.isProject(space) ? space : this.insight.getProjectId());
+				IProject project = Utility.getProject(
+						AssetUtility.isProject(space) ? ProjectSpace.projectId(space) : this.insight.getProjectId());
 				// we can limit the push to the parent directories of the deleted content
 				Set<String> parentPaths = new LinkedHashSet<>();
 				for (File f : deletedFiles) {

@@ -41,18 +41,17 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.collaboration.WorkTwinFiles;
-import prerna.engine.api.IEngine;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
 import prerna.util.FileSystemUtil.SavedAsset;
 import prerna.util.Utility;
 import prerna.util.ZipUtils;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.git.ProjectSpace;
 
 /**
  * Unzips a zip file in a project's assets folder into the folder it is in,
@@ -72,7 +71,8 @@ public class UnzipAppAssetFileReactor extends AbstractReactor {
 		organizeKeys();
 		User user = this.insight.getUser();
 
-		String projectId = this.keyValue.get(this.keysToGet[0]);
+		ProjectSpace space = ProjectSpace.parse(this.keyValue.get(this.keysToGet[0]));
+		String projectId = space.projectId();
 		if (!SecurityProjectUtils.userCanEditProject(user, projectId)) {
 			throw new IllegalArgumentException(
 					"Project " + projectId + " does not exist or user does not have access to edit assets.");
@@ -90,9 +90,7 @@ public class UnzipAppAssetFileReactor extends AbstractReactor {
 			fileRelativePath = fileRelativePath.substring(1);
 		}
 
-		String assetFolder = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
-				project.getEngineId(), project.getEngineName());
-		File zipFile = Utility.fileInFolder(assetFolder, fileRelativePath);
+		File zipFile = Utility.fileInFolder(space.assetsFolder(), fileRelativePath);
 		String zipFileLocation = zipFile.getPath();
 		if (!zipFile.isFile()) {
 			throw new IllegalArgumentException("Cannot find zip file '" + fileRelativePath + "'");
@@ -116,13 +114,13 @@ public class UnzipAppAssetFileReactor extends AbstractReactor {
 		}
 
 		// track unzipped files in git
-		String gitFolder = EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT,
-				project.getEngineId(), project.getEngineName());
+		String gitFolder = space.versionFolder();
 		GitRepoUtils.addAllFiles(gitFolder, false);
 		AccessToken accessToken = user.getAccessToken(user.getPrimaryLogin());
 		String author = accessToken.getResolvedUsername();
 		String email = accessToken.getEmail();
 		GitRepoUtils.commitAddedFiles(gitFolder, "add: unzipped " + fileRelativePath, author, email);
+		space.commitBack();
 
 		// handle synchronization to the cloud
 		ClusterUtil.pushProjectFolder(project, zipFile.getParent());

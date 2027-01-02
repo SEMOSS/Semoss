@@ -55,6 +55,7 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.git.ProjectSpace;
 
 /**
  * Reads the inputs that the upload reactors share, such as the file, the table,
@@ -323,9 +324,20 @@ public final class UploadInputUtility {
 	 */
 	public static String getFilePath(Insight in, String fileLocation, String space, boolean writesToSpace) {
 		String relative = INSIGHT_FOLDER_PREFIX.matcher(fileLocation.trim().replace("\\", "/")).replaceFirst("");
+		// viewers can read a space, and its git data holds every branch
+		AssetUtility.checkReadPath(relative);
 
 		String spaceFolder;
-		if (AssetUtility.isProject(space)) {
+		if (AssetUtility.isProject(space) && ProjectSpace.parse(space).branch() != null) {
+			// also checks that the user can edit the project, as only editors reach a
+			// branch
+			spaceFolder = AssetUtility.getRootFolderPath(in, space, true);
+			File asset = Utility.fileInFolder(
+					spaceFolder + "/" + Constants.VERSION_FOLDER + "/" + Constants.ASSETS_FOLDER, relative);
+			if (asset.exists()) {
+				return asset.getPath().replace("\\", "/");
+			}
+		} else if (AssetUtility.isProject(space)) {
 			// the permission comes before a look at what is in the project
 			EngineAccessGuard.requireProjectPermission(space,
 					writesToSpace ? AccessPermissionEnum.EDIT : AccessPermissionEnum.READ_ONLY);

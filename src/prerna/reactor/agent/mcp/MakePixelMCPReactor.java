@@ -49,10 +49,11 @@ import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.git.ProjectSpace;
 
 public class MakePixelMCPReactor extends AbstractReactor {
 
@@ -76,21 +77,26 @@ public class MakePixelMCPReactor extends AbstractReactor {
 		organizeKeys();
 		User user = requireUser();
 
-		String projectId = resolveContextEngineId(this.keyValue.get(this.keysToGet[0]));
+		String passedId = this.keyValue.get(this.keysToGet[0]);
+		ProjectSpace space = ProjectSpace.parse(resolveContextEngineId(passedId));
+		String projectId = space.projectId();
+		if (ValueUtils.isBlank(passedId) && projectId.equals(this.insight.getContextProjectId())) {
+			space = new ProjectSpace(projectId, this.insight.getContextProjectBranch());
+		}
 		if (!SecurityProjectUtils.userCanEditProject(user, projectId)) {
 			throw new IllegalArgumentException(
 					"Project " + projectId + " does not exist or user does not have access to edit.");
 		}
 		IProject project = Utility.getProject(projectId);
-		String projectAssetFolder = AssetUtility.getProjectAssetsFolder(projectId);
+		String projectAssetFolder = space.assetsFolder();
 
 		List<String> reactorNames = getNounAsStringList(ReactorKeysEnum.REACTOR.getKey());
 		List<String> packageNames = getNounAsStringList(PACKAGE_KEY);
 		List<Map<String, Object>> mcpMetadataList = getList(ReactorKeysEnum.MCP_METADATA.getKey());
 		boolean scanAll = PixelMCPToolBuilder.isFullScan(reactorNames, packageNames);
 
-		JSONArray toolsArray = PixelMCPToolBuilder.buildTools(this.insight, project, reactorNames, packageNames,
-				mcpMetadataList);
+		JSONArray toolsArray = PixelMCPToolBuilder.buildTools(this.insight, project, space.branch(), reactorNames,
+				packageNames, mcpMetadataList);
 
 		// Both the scan and the explicit-reactor path feed this array.
 		MCPUtility.stampGenerator(toolsArray, GENERATOR_ID);
@@ -123,9 +129,7 @@ public class MakePixelMCPReactor extends AbstractReactor {
 		// add tags
 		MCPUtility.addMCPTag(user, project);
 
-		String versionGitFolder = AssetUtility.getProjectVersionFolder(project.getProjectName(),
-				project.getProjectId());
-		String assetFolder = AssetUtility.getProjectAssetsFolder(project.getProjectName(), project.getProjectId());
+		String versionGitFolder = space.versionFolder();
 		String comment = this.keyValue.get(ReactorKeysEnum.COMMENT_KEY.getKey());
 		if (comment == null) {
 			comment = "add: configured Pixel MCP tool";
@@ -143,8 +147,9 @@ public class MakePixelMCPReactor extends AbstractReactor {
 		GitRepoUtils.addSpecificFiles(versionGitFolder, gitRelativeFilePaths);
 		// commit it
 		GitRepoUtils.commitAddedFiles(versionGitFolder, comment, author, email);
+		space.commitBack();
 		// handle synchronization to the cloud
-		ClusterUtil.pushProjectFolder(project, assetFolder);
+		ClusterUtil.pushProjectFolder(project, projectAssetFolder);
 
 		return new NounMetadata(mcpJson, PixelDataType.JSON_OBJECT);
 	}

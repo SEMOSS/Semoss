@@ -47,6 +47,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -62,6 +63,7 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.UserAssetUtils;
 import prerna.project.api.IProject;
+import prerna.util.git.ProjectSpace;
 import prerna.util.sandbox.JailSecrets;
 import prerna.util.sandbox.NonoWorkspace;
 import prerna.util.sandbox.SandboxInjector;
@@ -686,7 +688,8 @@ public class SymlinkHelper {
 	 * <p>
 	 * A folder that is a project's app root, or inside one, is not linked on its
 	 * own: the whole project is put in the chroot by the user's permission on it,
-	 * as {@link #symlinkProject(User, String)} does.
+	 * as {@link #symlinkProject(User, String)} does. A folder of one of the
+	 * project's branches is given only to a user who can edit the project.
 	 *
 	 * @param sourceDirName absolute host path of the directory to expose inside the
 	 *                      chroot
@@ -706,6 +709,18 @@ public class SymlinkHelper {
 				return false;
 			}
 			return true;
+		}
+		String baseFolder = Utility.getBaseFolder();
+		ProjectFolder branch = sourceDirName == null || baseFolder == null ? null
+				: ProjectFolder.ofBranch(Paths.get(sourceDirName), Paths.get(baseFolder));
+		if (branch != null) {
+			if (this.user == null || !SecurityProjectUtils.userCanEditProject(this.user, branch.projectId())) {
+				classLogger.warn("Not giving a branch of project {} to a user who cannot edit it", branch.projectId());
+				revokeBranches(branch.appRoot().getParent());
+				return false;
+			}
+			// the whole branch, whichever of its folders was asked for
+			sourceDirName = branch.appRoot().toString().replace("\\", "/");
 		}
 		if (isPyFolderOrInside(sourceDirName)) {
 			// The shared python code folder is never mounted RW, never deposited
@@ -1036,6 +1051,7 @@ public class SymlinkHelper {
 				createChrootSymlink(appRoot);
 				return;
 			}
+			revokeBranches(Paths.get(appRoot).resolveSibling(ProjectSpace.BRANCHES_FOLDER));
 			refreshProjectCopy(projectId, Paths.get(appRoot), inChroot);
 			if (injectMode) {
 				enqueueOrInject(appRoot, inChroot.toString(), false);
@@ -1043,6 +1059,26 @@ public class SymlinkHelper {
 		} catch (IOException e) {
 			throw new UncheckedIOException("Unable to put project " + projectId + " in the user's folder", e);
 		}
+	}
+
+	/**
+	 * Takes back every branch folder of a project that was given while the user
+	 * could still edit it.
+	 *
+	 * @param branches the folder that holds the project's branch folders
+	 */
+	private synchronized void revokeBranches(Path branches) {
+		String prefix = branches.toString().replace("\\", "/") + "/";
+		Set<String> given = new HashSet<>(activeTransports.keySet());
+		given.addAll(activeInjects.keySet());
+		given.removeIf(path -> !path.startsWith(prefix));
+		File[] links = Paths.get(userChrootFolder).resolve(prefix.substring(1)).toFile().listFiles();
+		if (links != null) {
+			for (File link : links) {
+				given.add(prefix + link.getName());
+			}
+		}
+		given.forEach(this::revoke);
 	}
 
 	/**
@@ -1201,7 +1237,8 @@ public class SymlinkHelper {
 	 * A project's app root, found from a folder that is the app root or inside it.
 	 *
 	 * @param projectId the project
-	 * @param appRoot   the project's app root folder
+	 * @param appRoot   the project's app root folder, or the folder that stands in
+	 *                  for it on a branch
 	 */
 	record ProjectFolder(String projectId, Path appRoot) {
 
@@ -1227,6 +1264,29 @@ public class SymlinkHelper {
 			}
 			return new ProjectFolder(projectFolder.substring(idAt + PROJECT_FOLDER_ID_SEPARATOR.length()),
 					projects.resolve(projectFolder).resolve(Constants.APP_ROOT_FOLDER));
+		}
+
+		/**
+		 * Finds the project branch a folder belongs to.
+		 *
+		 * @param folder     an absolute folder path
+		 * @param baseFolder the SEMOSS home, which holds the project folders
+		 * @return the project and the branch's folder, or null when the folder is not
+		 *         part of a branch
+		 */
+		static ProjectFolder ofBranch(Path folder, Path baseFolder) {
+			Path projects = baseFolder.resolve(Constants.PROJECT_FOLDER).toAbsolutePath().normalize();
+			Path candidate = folder.toAbsolutePath().normalize();
+			int depth = projects.getNameCount();
+			if (!candidate.startsWith(projects) || candidate.getNameCount() < depth + 3
+					|| !ProjectSpace.BRANCHES_FOLDER.equals(candidate.getName(depth + 1).toString())) {
+				return null;
+			}
+			String projectFolder = candidate.getName(depth).toString();
+			int idAt = projectFolder.lastIndexOf(PROJECT_FOLDER_ID_SEPARATOR);
+			return new ProjectFolder(
+					idAt < 0 ? projectFolder : projectFolder.substring(idAt + PROJECT_FOLDER_ID_SEPARATOR.length()),
+					projects.resolve(candidate.subpath(depth, depth + 3)));
 		}
 	}
 

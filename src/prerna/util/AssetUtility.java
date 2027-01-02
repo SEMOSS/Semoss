@@ -35,6 +35,7 @@ import java.nio.file.StandardCopyOption;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.util.git.ProjectSpace;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityInsightUtils;
@@ -78,7 +79,8 @@ public class AssetUtility {
 	 * Finds the folder a space stands for, after checking that the user may use it:
 	 * <ul>
 	 * <li>a project id is the app root of that project. Reading it needs view
-	 * permission on the project and changing it needs edit permission;</li>
+	 * permission on the project and changing it needs edit permission. With a branch,
+	 * as {@code <project id>::<branch>}, it always needs edit permission;</li>
 	 * <li>{@code USER} is the app root of the user's own assets;</li>
 	 * <li>{@code INSIGHT}, or no space, is the folder of the insight. Changing a
 	 * saved insight needs edit permission on it.</li>
@@ -96,12 +98,17 @@ public class AssetUtility {
 		// sandbox, so it is asked for whatever the space is
 		String rootFolder = in.getInsightFolder();
 		if (isProject(space)) {
-			boolean hasPermission = editRequired ? SecurityProjectUtils.userCanEditProject(in.getUser(), space)
-					: SecurityProjectUtils.userCanViewProject(in.getUser(), space);
+			// a project id, optionally with a branch. Only the default branch is open to
+			// viewers
+			ProjectSpace projectSpace = ProjectSpace.parse(space);
+			String projectId = projectSpace.projectId();
+			boolean hasPermission = editRequired || projectSpace.branch() != null
+					? SecurityProjectUtils.userCanEditProject(in.getUser(), projectId)
+					: SecurityProjectUtils.userCanViewProject(in.getUser(), projectId);
 			if (!hasPermission) {
 				throw new IllegalArgumentException("User does not have permission for this project");
 			}
-			rootFolder = getProjectAppRootFolder(getProjectName(space), space);
+			rootFolder = projectSpace.appRoot();
 		} else if (USER_SPACE_KEY.equalsIgnoreCase(space)) {
 			User user = in.getUser();
 			AuthProvider provider = user.getPrimaryLogin();
@@ -111,6 +118,27 @@ public class AssetUtility {
 			throw new IllegalArgumentException("User does not have permission for this insight");
 		}
 		return Utility.normalizePath(rootFolder.replace('\\', '/')).replace("\\", "/");
+	}
+
+	/**
+	 * Checks a path a caller gave, before a file is read with it under the folder of
+	 * a space ({@link #getRootFolderPath}). The path may not climb out of that
+	 * folder, and may not go into git data: that holds every branch and the whole
+	 * history, while the folder itself is open to viewers.
+	 *
+	 * @param path the path, relative to the folder
+	 * @throws IllegalArgumentException when the path is not allowed
+	 */
+	public static void checkReadPath(String path) {
+		if (path == null) {
+			return;
+		}
+		// throws for a path that climbs out
+		for (String part : Utility.normalizePath(path).split("/")) {
+			if (part.equalsIgnoreCase(".git")) {
+				throw new IllegalArgumentException("Git data cannot be read as a file");
+			}
+		}
 	}
 
 	/**

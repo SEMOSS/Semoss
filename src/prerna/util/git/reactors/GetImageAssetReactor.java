@@ -76,6 +76,7 @@ public class GetImageAssetReactor extends AbstractReactor {
 
 		// specify a file
 		String asset = Utility.normalizePath(keyValue.get(keysToGet[0]));
+		AssetUtility.checkReadPath(asset);
 		File image = Utility.fileInFolder(assetFolder, asset);
 		// grab the version
 		String version = null;

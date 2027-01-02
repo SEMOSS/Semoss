@@ -45,6 +45,7 @@ import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.Settings;
 import prerna.util.Utility;
+import prerna.util.git.ProjectSpace;
 
 @Deprecated
 public class ReloadInsightClassesReactor extends AbstractReactor {
@@ -83,14 +84,24 @@ public class ReloadInsightClassesReactor extends AbstractReactor {
 			if (insight.getContextProjectId() != null) {
 				IProject project = Utility.getProject(insight.getContextProjectId());
 				try {
-					clearProjectAssets(project, release);
+					String branch = insight.getContextProjectBranch();
+					if (branch != null) {
+						if (release) {
+							ProjectSpace.publishableProjectId(insight.getUser(),
+									new ProjectSpace(project.getProjectId(), branch).id());
+						}
+						project.compileBranchReactors(branch);
+					} else {
+						clearProjectAssets(project, release);
+					}
 					messages.add("Compiled reactors for project '" + project.getProjectId() + "'.");
 				} catch (IllegalArgumentException e) {
 					messages.add(e.getMessage());
 				}
 			}
 			// clear the insight saved reactor
-			if (insight.getProjectId() != null) {
+			if (insight.getProjectId() != null && (insight.getContextProjectBranch() == null
+					|| !insight.getProjectId().equals(insight.getContextProjectId()))) {
 				IProject project = Utility.getProject(insight.getProjectId());
 				try {
 					clearProjectAssets(project, release);

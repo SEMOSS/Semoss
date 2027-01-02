@@ -46,6 +46,7 @@ import prerna.util.Constants;
 import prerna.util.SymlinkHelper;
 import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
+import prerna.util.git.ProjectSpace;
 import prerna.util.sandbox.ISandbox;
 import prerna.util.sandbox.SandboxSettings;
 import prerna.util.sandbox.SandboxTransporter;
@@ -75,7 +76,9 @@ public class LoadPyFromFileReactor extends AbstractReactor {
 		if (keyValue.containsKey(keysToGet[2])) {
 			String space = keyValue.get(keysToGet[2]);
 			if (AssetUtility.isProject(space)) {
-				appFolder = AssetUtility.getProjectAssetsFolder(space) + "/" + Constants.PY_BASE_FOLDER;
+				ProjectSpace projectSpace = ProjectSpace.parse(space);
+				appFolder = (projectSpace.branch() == null ? AssetUtility.getProjectAssetsFolder(space)
+						: projectSpace.assetsFolder()) + "/" + Constants.PY_BASE_FOLDER;
 				appFolder = appFolder.replace("\\", "/");
 			}
 		}

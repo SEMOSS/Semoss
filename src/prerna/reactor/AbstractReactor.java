@@ -2729,7 +2729,11 @@ public abstract class AbstractReactor implements IReactor {
 	 *                                  path leads out of it
 	 */
 	protected File getSpaceFile(String path, String space, boolean editRequired) {
-		return Utility.fileInFolder(AssetUtility.getRootFolderPath(this.insight, space, editRequired), path);
+		String rootFolder = AssetUtility.getRootFolderPath(this.insight, space, editRequired);
+		if (!editRequired) {
+			AssetUtility.checkReadPath(path);
+		}
+		return Utility.fileInFolder(rootFolder, path);
 	}
 
 	/**

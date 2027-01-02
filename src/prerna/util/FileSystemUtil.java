@@ -773,7 +773,23 @@ public final class FileSystemUtil {
 	 *                                  symbolic link
 	 */
 	public static String prepareAssetForDownload(String rootFolder, String relativeFilePath, String insightFolder) {
-		return prepareCleanedPath(rootFolder, cleanRelativePath(relativeFilePath), insightFolder);
+		return prepareCleanedPath(rootFolder, cleanRelativePath(relativeFilePath), insightFolder, false);
+	}
+
+	/**
+	 * Prepares a file or folder for download as
+	 * {@link #prepareAssetForDownload(String, String, String)} does, where the zip
+	 * of a project's folder leaves out its git data. That holds every branch and
+	 * the whole history, while the folder is open to viewers.
+	 *
+	 * @param rootFolder       the folder everything has to stay in
+	 * @param relativeFilePath the path to download as the caller sent it
+	 * @param insightFolder    the folder the zip file of a folder is made in
+	 * @return the absolute path to the file ready for download
+	 */
+	public static String prepareAssetForDownloadWithoutGit(String rootFolder, String relativeFilePath,
+			String insightFolder) {
+		return prepareCleanedPath(rootFolder, cleanRelativePath(relativeFilePath), insightFolder, true);
 	}
 
 	/**
@@ -784,12 +800,14 @@ public final class FileSystemUtil {
 	 * @param relativeFilePath the path from {@link #cleanRelativePath(String)}, or
 	 *                         null for the root folder itself
 	 * @param insightFolder    the folder the zip file of a folder is made in
+	 * @param withoutGit       whether the zip leaves out the git data
 	 * @return the absolute path to the file ready for download
 	 * @throws IllegalArgumentException when nothing exists at the path, it leads
 	 *                                  out of the root folder, or the folder cannot
 	 *                                  be zipped
 	 */
-	private static String prepareCleanedPath(String rootFolder, String relativeFilePath, String insightFolder) {
+	private static String prepareCleanedPath(String rootFolder, String relativeFilePath, String insightFolder,
+			boolean withoutGit) {
 		File toDownloadF = Utility.fileInFolder(rootFolder, relativeFilePath);
 		if (!toDownloadF.exists()) {
 			throw new IllegalArgumentException(
@@ -799,7 +817,10 @@ public final class FileSystemUtil {
 		String downloadFileLocation = null;
 		if (toDownloadF.isDirectory()) {
 			String zipFileLocation = Utility.getUniqueFilePath(insightFolder, toDownloadF.getName() + ".zip");
-			zipFolder(toDownloadF.getAbsolutePath(), zipFileLocation);
+			String name = toDownloadF.getName();
+			zipFolder(toDownloadF.getAbsolutePath(), zipFileLocation, withoutGit
+					? List.of(name + "/.git", name + "/" + Constants.VERSION_FOLDER + "/.git")
+					: null);
 			downloadFileLocation = zipFileLocation;
 		} else {
 			downloadFileLocation = toDownloadF.getAbsolutePath();
@@ -812,12 +833,14 @@ public final class FileSystemUtil {
 	 *
 	 * @param folder       The absolute path to the folder to zip.
 	 * @param downloadPath The path where the output zip file will be saved.
+	 * @param ignoreDirs   the folders to leave out, starting with the name of the
+	 *                     zipped folder, or null for none
 	 * @throws IllegalArgumentException when the zip file cannot be written
 	 */
-	private static void zipFolder(String folder, String downloadPath) {
+	private static void zipFolder(String folder, String downloadPath, List<String> ignoreDirs) {
 		ZipOutputStream zos = null;
 		try {
-			zos = ZipUtils.zipFolder(folder, downloadPath);
+			zos = ZipUtils.zipFolder(folder, downloadPath, ignoreDirs, null);
 		} catch (IOException e) {
 			classLogger.error("Error zipping folder {} to {}", Utility.cleanLogString(folder),
 					Utility.cleanLogString(downloadPath), e);

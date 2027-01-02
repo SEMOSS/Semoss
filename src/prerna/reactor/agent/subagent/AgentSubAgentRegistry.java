@@ -314,6 +314,7 @@ public final class AgentSubAgentRegistry {
 			}
 			childInsight.setProjectId(callerInsight.getProjectId());
 			childInsight.setContextProjectId(callerInsight.getContextProjectId());
+			childInsight.setContextProjectBranch(callerInsight.getContextProjectBranch());
 
 			// 5. Submit the child as a durable AgentRun. The run id is pre-generated so
 			// subagent depth metadata is visible before the worker can start executing.

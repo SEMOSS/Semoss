@@ -42,6 +42,7 @@ import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.git.ProjectSpace;
 
 /**
  * Returns the content of a file of a space as text, read as UTF-8. The space is
@@ -74,6 +75,7 @@ public class GetAssetReactor extends AbstractReactor {
 
 		// specify a file
 		String asset = Utility.normalizePath(this.keyValue.get(keysToGet[0]));
+		AssetUtility.checkReadPath(asset);
 		if (!asset.startsWith("/") && !asset.startsWith("\\")) {
 			asset = "/" + asset;
 		}
@@ -97,6 +99,7 @@ public class GetAssetReactor extends AbstractReactor {
 			String readFolder = assetFolder;
 			try {
 				if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
+					ProjectSpace.parse(space).giveToSandbox(this.insight.getUser());
 					// the same folder as the user's sandbox shows it
 					readFolder = Paths.get(this.insight.getUser().getUserSymlinkHelper().getUserChrootFolder(),
 							assetFolder.startsWith("/") ? assetFolder.substring(1) : assetFolder).toString();

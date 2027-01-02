@@ -49,6 +49,7 @@ import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.git.ProjectSpace;
 import prerna.util.sandbox.SandboxPaths;
 
 public class MakePythonMCPReactor extends AbstractReactor {
@@ -62,7 +63,9 @@ public class MakePythonMCPReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
-		String engineId = resolveContextEngineId(this.keyValue.get(this.keysToGet[0].split(",")[0]));
+		ProjectSpace space = ProjectSpace
+				.parse(resolveContextEngineId(this.keyValue.get(this.keysToGet[0].split(",")[0])));
+		String engineId = space.projectId();
 		User user = requireUser();
 
 		// get engine
@@ -94,10 +97,11 @@ public class MakePythonMCPReactor extends AbstractReactor {
 			}
 		}
 
-		String engineAssetsFolder = EngineUtility.getSpecificEngineAssetsFolder(engineType, engineId,
-				engine.getEngineName());
-		String versionGitFolder = EngineUtility.getSpecificEngineVersionFolder(engineType, engineId,
-				engine.getEngineName());
+		boolean isProject = engineType == CATALOG_TYPE.PROJECT;
+		String engineAssetsFolder = isProject ? space.assetsFolder()
+				: EngineUtility.getSpecificEngineAssetsFolder(engineType, engineId, engine.getEngineName());
+		String versionGitFolder = isProject ? space.versionFolder()
+				: EngineUtility.getSpecificEngineVersionFolder(engineType, engineId, engine.getEngineName());
 
 		List<String> gitRelativeFilePaths = new ArrayList<>();
 
@@ -189,6 +193,9 @@ public class MakePythonMCPReactor extends AbstractReactor {
 		GitRepoUtils.addSpecificFiles(versionGitFolder, gitRelativeFilePaths);
 		// commit it
 		GitRepoUtils.commitAddedFiles(versionGitFolder, comment, author, email);
+		if (isProject) {
+			space.commitBack();
+		}
 		// handle synchronization to the cloud
 		if (engineType == CATALOG_TYPE.PROJECT) {
 			ClusterUtil.pushProjectFolder((IProject) engine, engineAssetsFolder);

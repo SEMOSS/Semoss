@@ -48,6 +48,7 @@ import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.AssetUtility;
 import prerna.util.Utility;
 
 /**
@@ -75,6 +76,7 @@ public class PdfToImageReactor extends AbstractReactor {
 		}
 
 		String filePath = this.keyValue.get(this.keysToGet[0]);
+		AssetUtility.checkReadPath(filePath);
 		String space = this.keyValue.get(this.keysToGet[1]);
 		// the images are written next to the PDF and replace the ones that are there,
 		// so a project or a saved insight needs edit permission

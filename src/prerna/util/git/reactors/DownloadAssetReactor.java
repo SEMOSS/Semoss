@@ -53,11 +53,13 @@ public class DownloadAssetReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		organizeKeys();
 		String filePath = this.keyValue.get(this.keysToGet[0]);
+		AssetUtility.checkReadPath(filePath);
 		String space = this.keyValue.get(this.keysToGet[1]);
 		String rootFolder = AssetUtility.getRootFolderPath(this.insight, space, false);
 
-		// a folder is zipped into the insight, since the user may only read the space
-		String downloadFileLocation = FileSystemUtil.prepareAssetForDownload(rootFolder, filePath,
+		// a folder is zipped into the insight, since the user may only read the space,
+		// and without its git data, which holds every branch
+		String downloadFileLocation = FileSystemUtil.prepareAssetForDownloadWithoutGit(rootFolder, filePath,
 				this.insight.getInsightFolder());
 
 		// store the insight file

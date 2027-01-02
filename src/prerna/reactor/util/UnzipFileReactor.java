@@ -34,6 +34,7 @@ import java.util.zip.ZipException;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.util.git.ProjectSpace;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
@@ -94,7 +95,7 @@ public class UnzipFileReactor extends AbstractReactor {
 				classLogger.error("Failed to load engine {}", Utility.cleanLogString(space), ex);
 			}
 			if (engine == null) {
-				engine = Utility.getProject(space);
+				engine = Utility.getProject(ProjectSpace.projectId(space));
 			}
 
 			if (engine == null) {
@@ -104,7 +105,8 @@ public class UnzipFileReactor extends AbstractReactor {
 			SecurityCachedAccessUtils.checkEngineEditSecurity(engine, user);
 
 			engineType = engine.getCatalogType();
-			zipFileLocation = EngineUtility.getSpecificEngineAssetsFolder(engineType, space, engine.getEngineName());
+			zipFileLocation = ProjectSpace.parse(space).branch() != null ? ProjectSpace.parse(space).assetsFolder()
+					: EngineUtility.getSpecificEngineAssetsFolder(engineType, space, engine.getEngineName());
 		}
 		File zipFile = Utility.fileInFolder(zipFileLocation, fileRelativePath);
 		if (!zipFile.isFile()) {
@@ -125,13 +127,13 @@ public class UnzipFileReactor extends AbstractReactor {
 		// track unzipped files in git when space is a project
 		if (engine != null && engineType == CATALOG_TYPE.PROJECT) {
 			try {
-				String gitFolder = EngineUtility.getSpecificEngineVersionFolder(CATALOG_TYPE.PROJECT,
-						engine.getEngineId(), engine.getEngineName());
+				String gitFolder = ProjectSpace.parse(space).versionFolder();
 				GitRepoUtils.addAllFiles(gitFolder, false);
 				AccessToken accessToken = user.getAccessToken(user.getPrimaryLogin());
 				String author = accessToken.getUsername();
 				String email = accessToken.getEmail();
 				GitRepoUtils.commitAddedFiles(gitFolder, "add: unzipped " + fileRelativePath, author, email);
+				ProjectSpace.parse(space).commitBack();
 			} catch (Exception e) {
 				classLogger.error("Error committing unzipped files to git for project {}", space, e);
 			}

@@ -40,6 +40,7 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.git.ProjectSpace;
 
 public class LoadAppReactor extends AbstractReactor {
 
@@ -90,7 +91,7 @@ public class LoadAppReactor extends AbstractReactor {
 		Map<String, Object> result = new HashMap<>();
 		result.put("message", loadedAppMessage(projectId));
 		try {
-			result.put("dependencies", SecurityCatalogDependencyUtils.getNamedDependencies(projectId));
+			result.put("dependencies", SecurityCatalogDependencyUtils.getNamedDependencies(ProjectSpace.projectId(projectId)));
 		} catch (RuntimeException e) {
 			classLogger.warn("Loaded app {} but could not read its named dependencies", projectId, e);
 		}

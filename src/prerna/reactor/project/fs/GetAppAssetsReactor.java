@@ -29,17 +29,15 @@ package prerna.reactor.project.fs;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
-import prerna.engine.api.IEngine;
-import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
+import prerna.util.git.ProjectSpace;
 
 /**
  * Returns the contents of a file in a project's assets folder as text. A user
@@ -57,16 +55,16 @@ public class GetAppAssetsReactor extends AbstractReactor {
 		organizeKeys();
 		User user = this.insight.getUser();
 
-		String projectId = this.keyValue.get(this.keysToGet[0]);
+		ProjectSpace space = ProjectSpace.parse(this.keyValue.get(this.keysToGet[0]));
+		String projectId = space.projectId();
 		// editors/owners can read everything; view-only users are confined to the
 		// public folder
 		boolean canEdit = SecurityProjectUtils.userCanEditProject(user, projectId);
-		if (!canEdit && !SecurityProjectUtils.userCanViewProject(user, projectId)) {
+		if (!canEdit && (space.branch() != null || !SecurityProjectUtils.userCanViewProject(user, projectId))) {
 			throw new IllegalArgumentException(
 					"Project " + projectId + " does not exist or user does not have access to view assets.");
 		}
-		IProject project = Utility.getProject(projectId);
-		if (project == null) {
+		if (Utility.getProject(projectId) == null) {
 			throw new IllegalArgumentException("Could not find or load project = " + projectId);
 		}
 
@@ -77,8 +75,7 @@ public class GetAppAssetsReactor extends AbstractReactor {
 		// confine view-only users to the public folder (throws if outside it)
 		filePath = FileSystemUtil.resolveReadableAssetPath(canEdit, filePath);
 
-		String assetFolder = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
-				project.getEngineId(), project.getEngineName());
+		String assetFolder = space.assetsFolder();
 
 		String output = FileSystemUtil.getAssetAsString(assetFolder, filePath);
 

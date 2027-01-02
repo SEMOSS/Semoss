@@ -36,6 +36,7 @@ import java.util.Map;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.util.git.ProjectSpace;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.cluster.util.ClusterUtil;
@@ -116,7 +117,7 @@ public class GzipFileReactor extends AbstractReactor {
 				}
 				// this is in the project space where space = project id
 			} else {
-				IProject project = Utility.getProject(space);
+				IProject project = Utility.getProject(ProjectSpace.projectId(space));
 				ClusterUtil.pushProjectFolder(project, gzipFile.getParent());
 			}
 		}

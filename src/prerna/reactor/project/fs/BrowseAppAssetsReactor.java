@@ -32,17 +32,15 @@ import java.util.Map;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
-import prerna.engine.api.IEngine;
-import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
+import prerna.util.git.ProjectSpace;
 
 /**
  * Lists the files and folders in a folder of a project's assets. A user who can
@@ -60,16 +58,16 @@ public class BrowseAppAssetsReactor extends AbstractReactor {
 		organizeKeys();
 		User user = this.insight.getUser();
 
-		String projectId = this.keyValue.get(this.keysToGet[0]);
+		ProjectSpace space = ProjectSpace.parse(this.keyValue.get(this.keysToGet[0]));
+		String projectId = space.projectId();
 		// editors/owners can browse everything; view-only users are confined to the
 		// public folder
 		boolean canEdit = SecurityProjectUtils.userCanEditProject(user, projectId);
-		if (!canEdit && !SecurityProjectUtils.userCanViewProject(user, projectId)) {
+		if (!canEdit && (space.branch() != null || !SecurityProjectUtils.userCanViewProject(user, projectId))) {
 			throw new IllegalArgumentException(
 					"Project " + projectId + " does not exist or user does not have access to view assets.");
 		}
-		IProject project = Utility.getProject(projectId);
-		if (project == null) {
+		if (Utility.getProject(projectId) == null) {
 			throw new IllegalArgumentException("Could not find or load project = " + projectId);
 		}
 
@@ -79,9 +77,7 @@ public class BrowseAppAssetsReactor extends AbstractReactor {
 		// should only expose the public folder node (view-only user at the assets root)
 		boolean publicFolderOnly = FileSystemUtil.restrictBrowseToPublicFolder(canEdit, relativeFilePath);
 
-		String assetFolder = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
-				project.getEngineId(), project.getEngineName());
-		List<Map<String, Object>> retObj = FileSystemUtil.browseFileSystem(user, assetFolder, relativeFilePath,
+		List<Map<String, Object>> retObj = FileSystemUtil.browseFileSystem(user, space.assetsFolder(), relativeFilePath,
 				publicFolderOnly);
 
 		return new NounMetadata(retObj, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);

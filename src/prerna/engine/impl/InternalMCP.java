@@ -46,10 +46,12 @@ import org.json.JSONObject;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IMCP;
 import prerna.om.Insight;
+import prerna.project.api.IProject;
 import prerna.reactor.agent.mcp.MCPErrorCode;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.execptions.SemossMCPException;
 import prerna.util.EngineUtility;
+import prerna.util.git.ProjectSpace;
 
 public class InternalMCP implements IMCP {
 
@@ -96,7 +98,15 @@ public class InternalMCP implements IMCP {
 	 */
 	private final String scopeId;
 
+	/** The project branch the folder belongs to, null for anything else. */
+	private final String branch;
+
 	private InternalMCP(IEngine engine, String assetsFolder, String engineId, String engineName, String engineType) {
+		this(engine, assetsFolder, engineId, engineName, engineType, null);
+	}
+
+	private InternalMCP(IEngine engine, String assetsFolder, String engineId, String engineName, String engineType,
+			String branch) {
 		if (assetsFolder == null || assetsFolder.isBlank()) {
 			throw new IllegalArgumentException("An assets folder is required to build an MCP");
 		}
@@ -105,7 +115,8 @@ public class InternalMCP implements IMCP {
 		this.engineId = engineId;
 		this.engineName = engineName;
 		this.engineType = engineType;
-		this.scopeId = (engine != null) ? engineId : folderScopeId(this.assetsFolder);
+		this.branch = branch;
+		this.scopeId = (engine != null && branch == null) ? engineId : folderScopeId(this.assetsFolder);
 	}
 
 	/**
@@ -147,6 +158,19 @@ public class InternalMCP implements IMCP {
 				engine.getEngineName());
 		return new InternalMCP(engine, assetsFolder, engine.getEngineId(), engine.getEngineName(),
 				engine.getCatalogType().name());
+	}
+
+	/**
+	 * Builds an MCP backed by a branch of a project that is not its default one.
+	 * The caller has checked that the user can edit the project.
+	 *
+	 * @param project the project
+	 * @param space   the project and branch
+	 * @return an MCP that runs the tools as they are on the branch
+	 */
+	public static InternalMCP genFromProjectBranch(IProject project, ProjectSpace space) {
+		return new InternalMCP(project, space.assetsFolder(), project.getEngineId(), project.getEngineName(),
+				project.getCatalogType().name(), space.branch());
 	}
 
 	/**
@@ -347,8 +371,8 @@ public class InternalMCP implements IMCP {
 		toolDefinition = getFunction(toolName, pixelMcpPath());
 		if (toolDefinition != null) {
 			// this is a pixel mcp tool
-			output = MCPUtility.runPixelTool(this.engine, insight, resolveFunctionName(toolDefinition, toolName),
-					getToolProperties(toolDefinition), params);
+			output = MCPUtility.runPixelTool(this.engine, this.branch, insight,
+					resolveFunctionName(toolDefinition, toolName), getToolProperties(toolDefinition), params);
 			return output;
 		}
 

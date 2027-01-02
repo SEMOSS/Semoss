@@ -30,6 +30,7 @@ package prerna.util.git.reactors;
 import java.util.ArrayList;
 import java.util.List;
 
+import prerna.util.git.ProjectSpace;
 import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.auth.utils.UserAssetUtils;
@@ -93,8 +94,10 @@ public class CommitAssetReactor extends AbstractReactor {
 			userProjectId = user.getAssetProjectId(user.getPrimaryLogin());
 			repository = AssetUtility.getUserAssetVersionFolder(UserAssetUtils.ASSET_APP_NAME, userProjectId);
 		} else {
-			project = Utility.getProject(projectSpace ? space : this.insight.getProjectId());
-			repository = AssetUtility.getProjectVersionFolder(project.getProjectName(), project.getProjectId());
+			project = Utility
+					.getProject(projectSpace ? ProjectSpace.projectId(space) : this.insight.getProjectId());
+			repository = ProjectSpace.parse(space).branch() != null ? ProjectSpace.parse(space).versionFolder()
+					: AssetUtility.getProjectVersionFolder(project.getProjectName(), project.getProjectId());
 		}
 		if (!path.startsWith(repository + "/")) {
 			throw new IllegalArgumentException(
@@ -109,6 +112,7 @@ public class CommitAssetReactor extends AbstractReactor {
 
 		// commit it
 		GitRepoUtils.commitAddedFiles(repository, comment, author, email);
+		ProjectSpace.parse(space).commitBack();
 		if (userSpace) {
 			if (userProjectId != null && !userProjectId.isEmpty()) {
 				ClusterUtil.pushUserAsset(userProjectId);

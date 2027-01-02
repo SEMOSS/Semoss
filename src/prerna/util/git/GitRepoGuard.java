@@ -38,7 +38,10 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.api.TransportConfigCallback;
 import org.eclipse.jgit.errors.ConfigInvalidException;
 import org.eclipse.jgit.errors.RepositoryNotFoundException;
 import org.eclipse.jgit.lib.Config;
@@ -68,6 +71,8 @@ import prerna.util.ValueUtils;
  * where a user types git: in that user's sandbox.
  */
 public final class GitRepoGuard {
+
+	private static final Logger classLogger = LogManager.getLogger(GitRepoGuard.class);
 
 	/**
 	 * The file system each repository is opened with. It starts no program a
@@ -175,6 +180,29 @@ public final class GitRepoGuard {
 			throw new IllegalArgumentException(
 					"The address of a git remote must be on the network, such as https://host/team/project.git");
 		}
+	}
+
+	/**
+	 * Makes the check that a fetch goes to the address it was given. The settings of
+	 * a repository can put another one in its place, such as the folder of another
+	 * project, or a server that would get the login. Given to the command as its
+	 * transport callback.
+	 *
+	 * @param address the address the command was given
+	 * @return the check, which throws an {@link IllegalArgumentException} for
+	 *         another address
+	 */
+	static TransportConfigCallback requireAddress(String address) {
+		return transport -> {
+			try {
+				if (transport.getURI().equals(new URIish(address))) {
+					return;
+				}
+			} catch (URISyntaxException e) {
+				classLogger.debug("Not an address git can use", e);
+			}
+			throw new IllegalArgumentException("The settings of the repository replace the address git was given");
+		};
 	}
 
 	/**
