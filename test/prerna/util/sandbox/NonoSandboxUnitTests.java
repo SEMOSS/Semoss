@@ -669,6 +669,99 @@ class NonoSandboxUnitTests {
 		assertEquals("x = 42\n", Files.readString(sandboxTempPy));
 	}
 
+	@Test
+	void refreshFromHostPrunesHostDeletedFilesSoSyncBackNeverResurrectsThem(@TempDir Path temp) throws Exception {
+		NonoWorkspace ws = new NonoWorkspace(temp.resolve("ws"), temp.resolve("io"));
+		NonoTransporter transporter = new NonoTransporter(ws);
+
+		Path hostDir = temp.resolve("room");
+		Files.createDirectories(hostDir.resolve("legacy/sub"));
+		Path hostA = hostDir.resolve("legacy/a.txt");
+		Path hostB = hostDir.resolve("legacy/sub/b.txt");
+		Path hostKeep = hostDir.resolve("keep.txt");
+		Files.writeString(hostA, "alpha");
+		Files.writeString(hostB, "beta");
+		Files.writeString(hostKeep, "stay");
+
+		assertTrue(transporter.transport(hostDir.toString(), false));
+		Path sandboxA = Path.of(transporter.resolveSandboxPath(hostA.toString()));
+		Path sandboxB = Path.of(transporter.resolveSandboxPath(hostB.toString()));
+		assertTrue(Files.exists(sandboxA));
+		assertTrue(Files.exists(sandboxB));
+
+		// Simulate DeleteFile / MoveFile removing files on host and moving one to archive/
+		Files.delete(hostA);
+		Files.createDirectories(hostDir.resolve("archive"));
+		Files.move(hostB, hostDir.resolve("archive/b_v2.txt"));
+		Files.delete(hostDir.resolve("legacy/sub"));
+		Files.delete(hostDir.resolve("legacy"));
+
+		// Pre-BashCommand refresh must mirror host deletions into the sandbox
+		transporter.refreshFromHost();
+		assertFalse(Files.exists(sandboxA), "Deleted host file should be pruned from sandbox");
+		assertFalse(Files.exists(sandboxB), "Moved host file should be pruned from sandbox");
+		assertTrue(Files.exists(Path.of(transporter.resolveSandboxPath(hostDir.resolve("archive/b_v2.txt").toString()))));
+
+		// Post-BashCommand syncBack must NOT resurrect the deleted/moved files on host
+		assertEquals(0, transporter.syncBack(hostDir.toString()));
+		assertFalse(Files.exists(hostA), "syncBack must not resurrect deleted file");
+		assertFalse(Files.exists(hostB), "syncBack must not resurrect moved file");
+		assertEquals("stay", Files.readString(hostKeep));
+		assertEquals("beta", Files.readString(hostDir.resolve("archive/b_v2.txt")));
+	}
+
+	@Test
+	void refreshKeepsAFileTheWorkerMadeThatIsNotCopiedBackYet(@TempDir Path temp) throws Exception {
+		NonoTransporter transporter = new NonoTransporter(
+				new NonoWorkspace(temp.resolve("ws"), temp.resolve("io")));
+		Path hostDir = temp.resolve("room");
+		Files.createDirectories(hostDir.resolve("out"));
+		Files.writeString(hostDir.resolve("out/old.txt"), "old");
+		assertTrue(transporter.transport(hostDir.toString(), false));
+
+		// a script is still writing while the host drops the folder and another command
+		// starts
+		Path result = Path.of(transporter.resolveSandboxPath(hostDir.resolve("out/result.csv").toString()));
+		Files.writeString(result, "a,b");
+		Files.delete(hostDir.resolve("out/old.txt"));
+		Files.delete(hostDir.resolve("out"));
+		transporter.refreshFromHost();
+
+		assertFalse(Files.exists(result.resolveSibling("old.txt")));
+		assertEquals("a,b", Files.readString(result));
+		assertEquals(1, transporter.syncBack(hostDir.toString()));
+		assertEquals("a,b", Files.readString(hostDir.resolve("out/result.csv")));
+
+		// once the host has had it, deleting it there removes the copy too
+		Files.delete(hostDir.resolve("out/result.csv"));
+		transporter.refreshFromHost();
+		assertFalse(Files.exists(result));
+	}
+
+	@Test
+	void refreshNeverDeletesThroughALinkTheWorkerMade(@TempDir Path temp) throws Exception {
+		NonoTransporter transporter = new NonoTransporter(
+				new NonoWorkspace(temp.resolve("ws"), temp.resolve("io")));
+		Path hostDir = temp.resolve("room");
+		Files.createDirectories(hostDir.resolve("data"));
+		Files.writeString(hostDir.resolve("data/a.txt"), "a");
+		assertTrue(transporter.transport(hostDir.toString(), false));
+
+		// the worker swaps its folder for a link to one outside that has a file of the
+		// same name
+		Path outside = Files.createDirectories(temp.resolve("outside"));
+		Files.writeString(outside.resolve("a.txt"), "not yours");
+		Path sandboxData = Path.of(transporter.resolveSandboxPath(hostDir.resolve("data").toString()));
+		Files.delete(sandboxData.resolve("a.txt"));
+		Files.delete(sandboxData);
+		Files.createSymbolicLink(sandboxData, outside);
+
+		Files.delete(hostDir.resolve("data/a.txt"));
+		Files.delete(hostDir.resolve("data"));
+		transporter.refreshFromHost();
+		assertEquals("not yours", Files.readString(outside.resolve("a.txt")));
+	}
+
 	/** Puts a value in single quotes, so that a shell reads it as one word. */
 	private static String shellQuote(String s) {
 		return "'" + s.replace("'", "'\"'\"'") + "'";

@@ -167,6 +167,9 @@ public final class AgentLoopState {
     /** Reflection rounds consumed so far. */
     private int reflectionsUsed = 0;
 
+    /** Output-truncation continuation rounds consumed so far. */
+    private int truncationContinuationsUsed = 0;
+
     /** Set to {@code true} to exit the main loop. */
     private boolean terminal = false;
 
@@ -206,6 +209,16 @@ public final class AgentLoopState {
     /** Increment once before sending the reflection prompt. */
     public void incrementReflections() {
         reflectionsUsed++;
+    }
+
+    /** Number of output-truncation continuation rounds fired so far. */
+    public int getTruncationContinuationsUsed() {
+        return truncationContinuationsUsed;
+    }
+
+    /** Increment once before sending an output-truncation continuation prompt. */
+    public void incrementTruncationContinuations() {
+        truncationContinuationsUsed++;
     }
 
     // Terminal flag

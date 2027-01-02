@@ -494,6 +494,9 @@ class UsageCeilingCall:
 _CURRENT_CEILING: ContextVar[Optional[UsageCeilingCall]] = ContextVar(
     "genai_client_usage_ceiling", default=None
 )
+_CURRENT_OUTPUT_STOP: ContextVar[Optional[list[bool]]] = ContextVar(
+    "genai_client_output_stop", default=None
+)
 
 
 @contextmanager
@@ -503,15 +506,24 @@ def usage_ceiling_scope(
     """Hold the ceiling for the length of one call. A None ceiling also hides
     any ceiling of an enclosing call."""
     call = UsageCeilingCall(ceiling) if ceiling is not None else None
+    stop_flag: list[bool] = [False]
     token = _CURRENT_CEILING.set(call)
+    stop_token = _CURRENT_OUTPUT_STOP.set(stop_flag)
     try:
         yield call
     finally:
+        _CURRENT_OUTPUT_STOP.reset(stop_token)
         _CURRENT_CEILING.reset(token)
 
 
 def current_usage_ceiling() -> Optional[UsageCeilingCall]:
     return _CURRENT_CEILING.get()
+
+
+def was_output_truncated() -> bool:
+    """Whether the active call reported stopping at its output token limit."""
+    flag = _CURRENT_OUTPUT_STOP.get()
+    return bool(flag and flag[0])
 
 
 def fit_to_usage_ceiling(
@@ -534,6 +546,10 @@ def fit_to_usage_ceiling(
 
 def note_output_stop(stopped_at_max: bool) -> None:
     """Record whether the provider stopped the response at its output maximum."""
+    if stopped_at_max:
+        flag = _CURRENT_OUTPUT_STOP.get()
+        if flag is not None:
+            flag[0] = True
     call = _CURRENT_CEILING.get()
     if call is not None:
         call.note_stop(stopped_at_max)

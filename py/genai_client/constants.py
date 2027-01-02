@@ -97,6 +97,10 @@ class AskModelEngineResponse2(BaseModel):
     usage_capped: Optional[bool] = Field(
         default=None, serialization_alias="usageCapped"
     )
+    # True when the provider stopped the response at its maximum output token limit.
+    output_truncated: Optional[bool] = Field(
+        default=None, serialization_alias="outputTruncated"
+    )
     schemaVersion: Optional[int] = None
     io: Optional[str] = None
     parts: Optional[List[Dict[str, Any]]] = None

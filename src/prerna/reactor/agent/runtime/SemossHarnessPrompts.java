@@ -143,4 +143,18 @@ public final class SemossHarnessPrompts {
 			of your answer? If yes, make those tool calls now and incorporate the new findings \
 			into your answer. If the analysis is already thorough and complete, respond with \
 			your final consolidated answer.""";
+
+	/**
+	 * Sent to the model when a reply without tool calls stopped because it reached
+	 * the model's maximum output token limit ({@code finish_reason="length"}).
+	 * Prevents premature {@code COMPLETED} termination and guides the model to
+	 * split oversized file writes into smaller tool calls.
+	 */
+	public static final String OUTPUT_TRUNCATION_CONTINUATION_PROMPT = """
+			Your previous response was cut off at the model's maximum output token limit before \
+			completing or emitting a tool call. Continue where you left off and finish the task. \
+			If you were about to write a large file (such as a full web app in a single WriteFile \
+			call), split it into smaller files (for example index.html, styles.css, app.js) or \
+			write a concise initial skeleton first and add sections incrementally with EditFile \
+			so each tool call fits comfortably within the output token limit.""";
 }
