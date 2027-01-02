@@ -392,6 +392,8 @@ class EndedAccessUnitTests extends AbstractAccessEditUnitTestsSetup {
 					ps.setString(3, TEAM_ID);
 					ps.setString(4, PERSON_ID);
 				});
+		// what the person could do is cached, so it has to be read again
+		AccessChangeVersion.markChanged();
 	}
 
 	/** Reads when each of the person's memberships ends and when it was added. */

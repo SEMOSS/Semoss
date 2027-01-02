@@ -149,131 +149,8 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	///
-	/// userCanViewProject
+	/// ended grants
 	///
-
-	@Test
-	void userCanViewProject_isTrueForTheOwner() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-
-		assertTrue(SecurityUserProjectUtils.userCanViewProject(user, "pid1"));
-	}
-
-	@Test
-	void userCanViewProject_isTrueForAnEditor() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
-		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(user, "pid1", user2Id, "EDIT");
-
-		assertTrue(SecurityUserProjectUtils.userCanViewProject(user2, "pid1"));
-	}
-
-	@Test
-	void userCanViewProject_isTrueForSomeoneWithReadOnlyAccess() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
-		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(user, "pid1", user2Id, "READ_ONLY");
-
-		assertTrue(SecurityUserProjectUtils.userCanViewProject(user2, "pid1"));
-	}
-
-	@Test
-	void userCanViewProject_isFalseForSomeoneWithNoAccess() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-
-		assertFalse(SecurityUserProjectUtils.userCanViewProject(user2, "pid1"));
-	}
-
-	@Test
-	void userCanViewProject_isTrueForAnyoneWhenTheProjectIsGlobal() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-		SecurityProjectUtils.setProjectGlobal(user, "pid1", true);
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-
-		assertTrue(SecurityUserProjectUtils.userCanViewProject(user2, "pid1"));
-	}
-
-	///
-	/// userCanEditProject
-	///
-
-	@Test
-	void userCanEditProject_isTrueForTheOwner() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-
-		assertTrue(SecurityUserProjectUtils.userCanEditProject(user, "pid1"));
-	}
-
-	@Test
-	void userCanEditProject_isTrueForAnEditor() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
-		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(user, "pid1", user2Id, "EDIT");
-
-		assertTrue(SecurityUserProjectUtils.userCanEditProject(user2, "pid1"));
-	}
-
-	@Test
-	void userCanEditProject_isFalseForSomeoneWithReadOnlyAccess() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
-		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(user, "pid1", user2Id, "READ_ONLY");
-
-		assertFalse(SecurityUserProjectUtils.userCanEditProject(user2, "pid1"));
-	}
-
-	@Test
-	void userCanEditProject_isFalseForSomeoneWithNoAccess() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-
-		assertFalse(SecurityUserProjectUtils.userCanEditProject(user2, "pid1"));
-	}
-
-	///
-	/// checkUserHasAccessToProject
-	///
-
-	@Test
-	void checkUserHasAccessToProject_isTrueForTheOwner() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-
-		String userId = user.getAccessToken(AuthProvider.NATIVE).getId();
-		assertTrue(SecurityUserProjectUtils.checkUserHasAccessToProject("pid1", userId, null));
-	}
-
-	@Test
-	void checkUserHasAccessToProject_isFalseForSomeoneWithNoAccess() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
-
-		assertFalse(SecurityUserProjectUtils.checkUserHasAccessToProject("pid1", user2Id, null));
-	}
 
 	@Test
 	void aGrantGivesNothingFromItsEndDateOnWhileItsRowIsStillThere() throws Exception {
@@ -287,18 +164,18 @@ class SecurityUserProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 		assertTrue(SecurityUserProjectUtils.userIsOwner(user2, "pid1"));
 		// a grant that ends in two days counts
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(user, "pid1", editorId, "EDIT");
-		assertTrue(SecurityUserProjectUtils.userCanEditProject(editor, "pid1"));
+		assertTrue(SecurityProjectUtils.userCanEditProject(editor, "pid1"));
 
 		UnitTestSecurityAuthUtils.endGrantYesterday("PROJECTPERMISSION", "PROJECTID", "pid1", user2Id);
 		UnitTestSecurityAuthUtils.endGrantYesterday("PROJECTPERMISSION", "PROJECTID", "pid1", editorId);
 
-		assertFalse(SecurityUserProjectUtils.userCanEditProject(editor, "pid1"));
+		assertFalse(SecurityProjectUtils.userCanEditProject(editor, "pid1"));
 		assertFalse(SecurityUserProjectUtils.userIsOwner(user2, "pid1"));
-		assertFalse(SecurityUserProjectUtils.userCanEditProject(user2, "pid1"));
-		assertFalse(SecurityUserProjectUtils.userCanViewProject(user2, "pid1"));
+		assertFalse(SecurityProjectUtils.userCanEditProject(user2, "pid1"));
+		assertFalse(SecurityProjectUtils.userCanViewProject(user2, "pid1"));
 		assertNull(SecurityUserProjectUtils.getUserProjectPermission(user2, "pid1"));
 		assertNull(SecurityUserProjectUtils.getUserProjectPermission(user2Id, null, "pid1"));
-		assertFalse(SecurityUserProjectUtils.checkUserHasAccessToProject("pid1", user2Id, null));
+		assertFalse(SecurityProjectUtils.checkUserHasAccessToProject("pid1", user2Id, null));
 	}
 
 	///

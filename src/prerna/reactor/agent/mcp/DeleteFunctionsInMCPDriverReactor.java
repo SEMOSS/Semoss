@@ -32,6 +32,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import prerna.auth.User;
+import prerna.auth.utils.SecurityCachedAccessUtils;
 import prerna.engine.api.IEngine;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
@@ -63,7 +64,7 @@ public class DeleteFunctionsInMCPDriverReactor extends AbstractReactor {
 			engine = Utility.getProject(engineId);
 		}
 		User user = requireUser();
-		checkEngineEditSecurity(engine, user);
+		SecurityCachedAccessUtils.checkEngineEditSecurity(engine, user);
 
 		Map<String, Boolean> success = new HashMap<>();
 

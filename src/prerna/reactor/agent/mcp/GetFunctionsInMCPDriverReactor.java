@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import prerna.auth.User;
+import prerna.auth.utils.SecurityCachedAccessUtils;
 import prerna.engine.api.IEngine;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
@@ -62,7 +63,7 @@ public class GetFunctionsInMCPDriverReactor extends AbstractReactor {
 			engine = Utility.getProject(engineId);
 		}
 		User user = requireUser();
-		checkEngineEditSecurity(engine, user);
+		SecurityCachedAccessUtils.checkEngineViewSecurity(engine, user);
 
 		String assetsDir = EngineUtility.getSpecificEngineAssetsFolder(engine.getCatalogType(), engine.getEngineId(),
 				engine.getEngineName());

@@ -65,8 +65,7 @@ import prerna.auth.access.UserAccess;
 import prerna.date.SemossDate;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
-import prerna.engine.impl.InsightAdministrator;
-import prerna.project.api.IProject;
+import prerna.om.ThreadStore;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.AndQueryFilter;
 import prerna.query.querystruct.filters.OrQueryFilter;
@@ -3403,40 +3402,18 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Deletes insights from the project's insights database, then removes their
-	 * insight rows, user permissions and user preferences from the security
-	 * database.
+	 * Deletes insights of any project, with everything the platform keeps about
+	 * them, such as their folders and who can use them. Nothing is deleted when one
+	 * of them does not exist in the project.
 	 *
 	 * @param projectId  the project
 	 * @param insightIds the insights to delete
-	 * @throws Exception when either database cannot delete them
+	 * @throws IllegalArgumentException when one does not exist in the project, or
+	 *                                  they cannot be deleted
 	 */
-	public void deleteProjectInsights(String projectId, List<String> insightIds) throws Exception {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		IProject project = Utility.getProject(projectId);
-		InsightAdministrator admin = new InsightAdministrator(project.getInsightDatabase());
-
-		// delete from insights database
-		admin.dropInsight(insightIds);
-
-		// delete from the security database
-		// The three deletes run in one transaction, with the ids bound as parameters
-		// so their text never becomes part of the SQL
-		QueryExecutionUtility.write(securityDb, connection -> {
-			for (String table : new String[] { "INSIGHT", "USERINSIGHTPERMISSION", "USERINSIGHTPREFERENCE" }) {
-				QueryExecutionUtility.executeBatch(connection,
-						"DELETE FROM " + table + " WHERE INSIGHTID = ? AND PROJECTID = ?", insightIds,
-						(statement, insightId) -> {
-							statement.setString(1, insightId);
-							statement.setString(2, projectId);
-						});
-			}
-			return null;
-		});
-		for (String insightId : insightIds) {
-			UserAuditTrailUtils.recordEvent(adminAudit(null, AuditEventType.INSIGHT_DELETE)
-					.target(AuditTargetType.INSIGHT, insightId, null).context(projectId, null, insightId, null));
-		}
+	public void deleteProjectInsights(String projectId, List<String> insightIds) {
+		// The admin is the signed in user of the request
+		SecurityUserInsightUtils.deleteInsights(ThreadStore.getUser(), projectId, insightIds);
 	}
 
 	/**

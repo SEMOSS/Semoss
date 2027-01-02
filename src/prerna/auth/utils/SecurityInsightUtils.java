@@ -723,18 +723,11 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 * @param user      the signed in user
 	 * @param projectId the project that holds the insight
 	 * @param insightId the insight
-	 * @return whether the user can view the insight
+	 * @return whether the user can view the insight; see
+	 *         {@link SecurityCachedAccessUtils}
 	 */
 	public static boolean userCanViewInsight(User user, String projectId, String insightId) {
-		// insight is global
-		return SecurityInsightUtils.insightIsGlobal(projectId, insightId)
-				// if user is owner
-				// they can do whatever they want
-				|| SecurityProjectUtils.userIsOwner(user, projectId)
-				// user can view
-				|| SecurityUserInsightUtils.userCanViewInsight(user, projectId, insightId)
-				// or group can view
-				|| SecurityGroupInsightsUtils.userGroupCanViewInsight(user, projectId, insightId);
+		return SecurityCachedAccessUtils.canView(user, PermissionTargetResource.insight(projectId, insightId));
 	}
 
 	/**
@@ -744,12 +737,12 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 * @param user      the user
 	 * @param projectId the project that holds the insight
 	 * @param insightId the insight
-	 * @return whether the user is an editor or an owner of the insight now,
-	 *         directly or through a team; an owner of its project is an owner of
-	 *         the insight. See {@link CurrentPermissionLevel}
+	 * @return whether the user is an editor or an owner of the insight, directly or
+	 *         through a team; an owner of its project is an owner of the insight.
+	 *         See {@link SecurityCachedAccessUtils}
 	 */
 	public static boolean userCanEditInsight(User user, String projectId, String insightId) {
-		return CurrentPermissionLevel.canEdit(user, PermissionTargetResource.insight(projectId, insightId));
+		return SecurityCachedAccessUtils.canEdit(user, PermissionTargetResource.insight(projectId, insightId));
 	}
 
 	/**
@@ -759,27 +752,12 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 * @param user      the user
 	 * @param projectId the project that holds the insight
 	 * @param insightId the insight
-	 * @return whether the user is an owner of the insight now, directly or through
-	 *         a team; an owner of its project is an owner of the insight. See
-	 *         {@link CurrentPermissionLevel}
+	 * @return whether the user is an owner of the insight, directly or through a
+	 *         team; an owner of its project is an owner of the insight. See
+	 *         {@link SecurityCachedAccessUtils}
 	 */
 	public static boolean userIsInsightOwner(User user, String projectId, String insightId) {
-		return CurrentPermissionLevel.isOwner(user, PermissionTargetResource.insight(projectId, insightId));
-	}
-
-	/**
-	 * The highest level the user's own grants give on an insight, across all their
-	 * logins, where an owner of its project counts as its owner. Team grants are
-	 * not counted, and a user with no grant counts as Read-Only.
-	 *
-	 * @param user      the user; their logins come from the session
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @return the level's id; Read-Only when the user has no grant or the lookup
-	 *         fails
-	 */
-	static int getMaxUserInsightPermission(User user, String projectId, String insightId) {
-		return SecurityUserInsightUtils.getMaxUserInsightPermission(user, projectId, insightId);
+		return SecurityCachedAccessUtils.isOwner(user, PermissionTargetResource.insight(projectId, insightId));
 	}
 
 	///////////////////////////////////////////////////////////////////////////////////
@@ -1460,19 +1438,23 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Deletes an insight's rows from the security database: the insight, who can
-	 * use it, preferences, metadata and frames. The user needs to be able to edit
-	 * the insight.
+	 * Deletes insights of a project, with everything the platform keeps about them,
+	 * such as their folders and who can use them. The user needs to be able to edit
+	 * each of them, and nothing is deleted when one is refused.
 	 *
-	 * @param user      the signed in user, who needs to be able to edit the insight
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @throws IllegalArgumentException when the user may not make the change
+	 * @param user       the signed in user, who needs to be able to edit the
+	 *                   insights
+	 * @param projectId  the project that holds the insights
+	 * @param insightIds the insights to delete
+	 * @throws IllegalArgumentException when the user may not edit one of them, one
+	 *                                  does not exist in the project, or they
+	 *                                  cannot be deleted
 	 */
-	public static void deleteInsight(User user, String projectId, String insightId) {
-		ResourceWriteAccess.requireInsight(user, projectId, insightId, AccessPermissionEnum.EDIT);
-		SecurityUserInsightUtils.deleteInsight(projectId, insightId);
-		// TODO: delete group
+	public static void deleteInsights(User user, String projectId, List<String> insightIds) {
+		for (String insightId : insightIds) {
+			ResourceWriteAccess.requireInsight(user, projectId, insightId, AccessPermissionEnum.EDIT);
+		}
+		SecurityUserInsightUtils.deleteInsights(user, projectId, insightIds);
 	}
 
 	/**
@@ -3046,7 +3028,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 *
 	 * @param projectId the project that holds the insight
 	 * @param insightId the insight
-	 * @return the insight name, or null when the project has no insight with the id
+	 * @return the insight name, or null when the insight has no name or the project
+	 *         has no insight with the id
 	 */
 	public static String getInsightAliasForId(String projectId, String insightId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -3054,11 +3037,7 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("INSIGHT__INSIGHTNAME"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("INSIGHT__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("INSIGHT__INSIGHTID", "==", insightId));
-		List<String> results = QueryExecutionUtility.flushToListString(securityDb, qs);
-		if (results.isEmpty()) {
-			return null;
-		}
-		return results.get(0);
+		return QueryExecutionUtility.flushToString(securityDb, qs);
 	}
 
 	/**

@@ -365,8 +365,14 @@ class GroupCatalogAccessUnitTests extends AbstractClearedSecurityDbUnitTestsSetu
 	}
 
 	private void assertNoDirectAccess(String kind, String id) {
-		assertFalse(kind.equals("engine") ? SecurityUserEngineUtils.userCanViewEngine(member, id)
-				: SecurityUserProjectUtils.userCanViewProject(member, id));
+		// No grant of their own, and not public
+		if (kind.equals("engine")) {
+			assertNull(SecurityUserEngineUtils.getUserEnginePermission(member, id));
+			assertFalse(SecurityEngineUtils.engineIsGlobal(id));
+		} else {
+			assertNull(SecurityUserProjectUtils.getUserProjectPermission(member, id));
+			assertFalse(SecurityProjectUtils.projectIsGlobal(id));
+		}
 	}
 
 	private List<Map<String, Object>> list(String kind, Map<String, Object> arguments) {

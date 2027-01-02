@@ -35,16 +35,15 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
+import prerna.auth.access.PermissionTargetResource;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.query.querystruct.SelectQueryStruct;
-import prerna.query.querystruct.filters.AndQueryFilter;
 import prerna.query.querystruct.filters.OrQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnOrderBySelector;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
-import prerna.sablecc2.om.PixelDataType;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 
@@ -137,152 +136,7 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 	 * @return true when one of the user's logins owns the project
 	 */
 	public static boolean userIsOwner(User user, String projectId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PERMISSION"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
-		qs.addExplicitFilter(getUserGrantsFilter(user, "PROJECTPERMISSION"));
-		// Any one of the user's logins holding OWNER makes the user an owner
-		boolean isOwner = false;
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			while (wrapper.hasNext()) {
-				Object val = wrapper.next().getValues()[0];
-				if (val == null) {
-					break;
-				}
-				int permission = ((Number) val).intValue();
-				if (AccessPermissionEnum.isOwner(permission)) {
-					isOwner = true;
-					break;
-				}
-			}
-		} catch (Exception e) {
-			classLogger.error("Unable to verify whether the user has owner-level access.", e);
-		}
-
-		return isOwner;
-	}
-
-	/**
-	 * Determine if a user can view a project
-	 * 
-	 * @param user
-	 * @param projectId
-	 * @return
-	 */
-	public static boolean userCanViewProject(User user, String projectId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTID"));
-		OrQueryFilter orFilter = new OrQueryFilter();
-		orFilter.addFilter(SimpleQueryFilter.makeColToValFilter("PROJECT__GLOBAL", "==", true, PixelDataType.BOOLEAN));
-		AndQueryFilter directAccess = new AndQueryFilter();
-		directAccess.addFilter(getUserGrantsFilter(user, "PROJECTPERMISSION"));
-		directAccess.addFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PERMISSION", "!=", null,
-				PixelDataType.CONST_INT));
-		orFilter.addFilter(directAccess);
-		qs.addExplicitFilter(orFilter);
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECT__PROJECTID", "==", projectId));
-		// The left join keeps a public project that has no grant rows
-		qs.addRelation("PROJECT", "PROJECTPERMISSION", "left.outer.join");
-		boolean canView = false;
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			// if you are here, you can view
-			canView = wrapper.hasNext();
-		} catch (Exception e) {
-			classLogger.error("Unable to verify whether the user can view project.", e);
-		}
-		return canView;
-	}
-
-	/**
-	 * Determine if the user can modify the database
-	 * 
-	 * @param projectId
-	 * @param userId
-	 * @return
-	 */
-	public static boolean userCanEditProject(User user, String projectId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PERMISSION"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
-		qs.addExplicitFilter(getUserGrantsFilter(user, "PROJECTPERMISSION"));
-		// Any one of the user's logins holding edit or owner is enough
-		boolean canEdit = false;
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			while (wrapper.hasNext()) {
-				Object val = wrapper.next().getValues()[0];
-				if (val == null) {
-					break;
-				}
-				int permission = ((Number) val).intValue();
-				if (AccessPermissionEnum.canEdit(permission)) {
-					canEdit = true;
-					break;
-				}
-			}
-		} catch (Exception e) {
-			classLogger.error("Unable to verify whether the user can edit project.", e);
-		}
-		return canEdit;
-	}
-
-	/**
-	 * Get Project max permission for a user
-	 * 
-	 * @param userId
-	 * @param projectId
-	 * @return
-	 */
-	static int getMaxUserProjectPermission(User user, String projectId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PERMISSION"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
-		qs.addExplicitFilter(getUserGrantsFilter(user, "PROJECTPERMISSION"));
-		// Ascending ids put the highest level first, and a user with no grant counts
-		// as Read-Only
-		qs.addOrderBy(new QueryColumnOrderBySelector("PROJECTPERMISSION__PERMISSION"));
-		int maxPermission = AccessPermissionEnum.READ_ONLY.getId();
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			if (wrapper.hasNext()) {
-				Object val = wrapper.next().getValues()[0];
-				if (val != null) {
-					maxPermission = ((Number) val).intValue();
-				}
-			}
-		} catch (Exception e) {
-			classLogger.error("Unable to retrieve the user's highest project permission.", e);
-		}
-		return maxPermission;
-	}
-
-	/**
-	 * Checks whether a login holds a grant on a project: one with its id and its
-	 * login type that has not ended.
-	 *
-	 * @param projectId the project
-	 * @param userId    the login's id
-	 * @param userType  the login's type, such as {@code NATIVE}; null matches the
-	 *                  id under any type
-	 * @return whether the login holds a grant
-	 * @throws Exception when the query fails
-	 */
-	public static boolean checkUserHasAccessToProject(String projectId, String userId, String userType)
-			throws Exception {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PROJECTID"));
-		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__USERID"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
-		qs.addExplicitFilter(getLoginGrantsFilter("PROJECTPERMISSION", userId, userType));
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			return wrapper.hasNext();
-		} catch (Exception e) {
-			classLogger.error("Unable to verify whether the user has access to the project.", e);
-			throw e;
-		}
+		return SecurityCachedAccessUtils.isOwnerOnTheirOwnGrant(user, PermissionTargetResource.project(projectId));
 	}
 
 	/**

@@ -28,6 +28,8 @@
 package prerna.auth.utils;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -39,21 +41,27 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 
 import prerna.auth.AccessPermissionEnum;
+import prerna.auth.AccessToken;
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.access.EngineGrantee;
+import prerna.auth.access.PermissionTargetResource;
 import prerna.auth.access.UserAccess;
+import prerna.engine.api.IEngine;
+import prerna.project.api.IProject;
 import prerna.util.SystemEngineRegistry;
 
 /**
- * Cached answers about who can use what. The engine proxy asks for them before
- * it lets a call to an engine or project method through: the signed in user's
- * permission, whether they are an admin, whether an engine is public, and the
- * permission an engine or project gives an app, an agent or another engine.
+ * Cached answers about who can use what: the signed in user's permission,
+ * whether they are an admin, whether an engine is public, and the permission an
+ * engine or project gives an app, an agent or another engine.
  *
  * <p>
- * This class keeps the answers and hands them out. {@link SecurityEngineUtils}
- * and {@link SecurityProjectUtils} work out a user's level, and
- * {@code EngineAccessGuard} decides whether a call is allowed.
+ * The view, edit and owner checks of {@link SecurityEngineUtils},
+ * {@link SecurityProjectUtils} and {@link SecurityInsightUtils} ask here, and
+ * so does the engine proxy before it lets a call to an engine or project method
+ * through. {@link CurrentPermissionLevel} works out a user's level, this class
+ * keeps it, and the caller decides whether what it is about to do is allowed.
  * </p>
  *
  * <p>
@@ -68,8 +76,8 @@ import prerna.util.SystemEngineRegistry;
  * </p>
  *
  * <ul>
- * <li>{@link #USER_ACCESS_CACHE}: what can this user do with this target, and
- * are they an admin?</li>
+ * <li>{@link #USER_ACCESS_CACHE}: what can this user do with this engine,
+ * project or insight, and are they an admin?</li>
  * <li>{@link #ID_EXISTS_CACHE}: does the security database have an engine or
  * project with this id?</li>
  * <li>{@link #PUBLIC_CACHE}: is this engine public?</li>
@@ -153,10 +161,15 @@ public final class SecurityCachedAccessUtils {
 	 */
 	private static final class CachedUserAccess {
 		/**
-		 * The user's access to each engine or project asked about, by
-		 * {@link SecurityEngine2EngineUtils#targetKey}: {@code E:<engine id>} or
-		 * {@code P:<project id>}. An empty {@link Optional} records that they have
-		 * none, so that is cached too.
+		 * The logins the access was read for. The user's grants and teams are those of
+		 * their logins, so the entry no longer counts once the user signs in with
+		 * another login, signs out of one, or gets a new token for one.
+		 */
+		private final List<AccessToken> logins;
+		/**
+		 * The user's access to each engine, project or insight asked about, by
+		 * {@link SecurityCachedAccessUtils#accessKey}. An empty {@link Optional}
+		 * records that they have none, so that is cached too.
 		 */
 		private final Map<String, Optional<UserAccess>> accessByTarget = new ConcurrentHashMap<>();
 		/**
@@ -167,6 +180,31 @@ public final class SecurityCachedAccessUtils {
 		private final Map<String, Boolean> platformMayReadByTarget = new ConcurrentHashMap<>();
 		/** Whether the user is an admin; null until it is first asked. */
 		private volatile Boolean admin;
+
+		/**
+		 * Starts with nothing read.
+		 *
+		 * @param logins the logins the access will be read for
+		 */
+		private CachedUserAccess(List<AccessToken> logins) {
+			this.logins = logins;
+		}
+
+		/**
+		 * Whether the access was read for these logins. They are compared as objects,
+		 * since a new token can carry other teams under the same id.
+		 */
+		private boolean isFor(List<AccessToken> currentLogins) {
+			if (this.logins.size() != currentLogins.size()) {
+				return false;
+			}
+			for (int i = 0; i < currentLogins.size(); i++) {
+				if (this.logins.get(i) != currentLogins.get(i)) {
+					return false;
+				}
+			}
+			return true;
+		}
 	}
 
 	/**
@@ -248,21 +286,185 @@ public final class SecurityCachedAccessUtils {
 	 * @return the access, or null when the user has no access
 	 */
 	public static UserAccess getUserAccess(User user, String targetId, boolean targetIsProject) {
-		if (user == null || targetId == null) {
+		if (targetId == null) {
 			return null;
 		}
-		// cachedAccessOf gives what was already read for this user, cleared first when
-		// access was changed since. A target not asked about yet is read from the
-		// security database: getCurrentUserEngineAccess and getCurrentUserProjectAccess
-		// take the highest of the user's own grant, their teams' grants and public
-		// access. No access is cached as an empty Optional, since computeIfAbsent
-		// stores nothing for null and would read the database again on every call
-		return cachedAccessOf(user).accessByTarget
-				.computeIfAbsent(SecurityEngine2EngineUtils.targetKey(targetId, targetIsProject),
-						key -> Optional.ofNullable(
-								targetIsProject ? SecurityProjectUtils.getCurrentUserProjectAccess(user, targetId)
-										: SecurityEngineUtils.getCurrentUserEngineAccess(user, targetId)))
-				.orElse(null);
+		return accessTo(user, targetOf(targetId, targetIsProject));
+	}
+
+	/**
+	 * Whether the user can view an engine, a project or an insight now: they have a
+	 * level on it, or it is public, which also counts with no signed in user.
+	 *
+	 * @param user   the signed in user, or null for none
+	 * @param target the engine, project or insight
+	 * @return whether the user can view it
+	 */
+	static boolean canView(User user, PermissionTargetResource target) {
+		return user == null ? isPublic(target) : accessTo(user, target) != null;
+	}
+
+	/**
+	 * Whether the user can edit an engine, a project or an insight now, as an
+	 * editor or an owner.
+	 *
+	 * @param user   the signed in user, or null for none
+	 * @param target the engine, project or insight
+	 * @return whether the user can edit it
+	 */
+	static boolean canEdit(User user, PermissionTargetResource target) {
+		UserAccess access = accessTo(user, target);
+		return access != null && AccessPermissionEnum.canEdit(access.level().getId());
+	}
+
+	/**
+	 * Whether the user is an owner of an engine, a project or an insight now. An
+	 * owner of an insight's project is an owner of the insight.
+	 *
+	 * @param user   the signed in user, or null for none
+	 * @param target the engine, project or insight
+	 * @return whether the user owns it
+	 */
+	static boolean isOwner(User user, PermissionTargetResource target) {
+		UserAccess access = accessTo(user, target);
+		return access != null && AccessPermissionEnum.isOwner(access.level().getId());
+	}
+
+	/**
+	 * Whether the user is an owner of an engine or a project on a grant of their
+	 * own. A grant that makes one of their teams an owner does not count.
+	 *
+	 * @param user   the signed in user, or null for none
+	 * @param target the engine or project
+	 * @return whether one of the user's own logins owns it
+	 */
+	static boolean isOwnerOnTheirOwnGrant(User user, PermissionTargetResource target) {
+		// The access names a team only when the team's level is higher than the user's
+		// own, which it never is for an owner
+		UserAccess access = accessTo(user, target);
+		return access != null && access.source() == UserAccess.Source.DIRECT
+				&& AccessPermissionEnum.isOwner(access.level().getId());
+	}
+
+	/**
+	 * The access the user holds on an engine, a project or an insight, kept for
+	 * {@link #CACHE_LIFETIME} or until access changes on this server.
+	 *
+	 * @param user   the signed in user, or null for none
+	 * @param target the engine, project or insight
+	 * @return the access, or null when the user has none
+	 */
+	private static UserAccess accessTo(User user, PermissionTargetResource target) {
+		if (user == null || target.getId() == null) {
+			return null;
+		}
+		try {
+			// cachedAccessOf gives what was already read for this user, cleared first when
+			// access was changed since. A target not asked about yet is read from the
+			// security database: the highest of the user's own grant and their teams'
+			// grants, or public access. No access is cached as an empty Optional, since
+			// computeIfAbsent stores nothing for null and would read the database again on
+			// every call
+			return cachedAccessOf(user).accessByTarget
+					.computeIfAbsent(accessKey(target),
+							key -> Optional.ofNullable(CurrentPermissionLevel.toUserAccess(
+									CurrentPermissionLevel.levelAndTeamOf(user, target), () -> isPublic(target))))
+					.orElse(null);
+		} catch (IllegalArgumentException e) {
+			// The grants could not be read, which levelAndTeamOf logs. They give no access
+			// this time, and nothing is kept, so the next check reads them again
+			return CurrentPermissionLevel.toUserAccess(null, () -> isPublic(target));
+		}
+	}
+
+	private static PermissionTargetResource targetOf(String targetId, boolean targetIsProject) {
+		return targetIsProject ? PermissionTargetResource.project(targetId) : PermissionTargetResource.engine(targetId);
+	}
+
+	/**
+	 * The key of a user's access to a target: {@code E:<engine id>},
+	 * {@code P:<project id>} or {@code I:<project id>/<insight id>}.
+	 */
+	private static String accessKey(PermissionTargetResource target) {
+		return switch (target.getResourceType()) {
+		case ENGINE -> SecurityEngine2EngineUtils.targetKey(target.getId(), false);
+		case PROJECT -> SecurityEngine2EngineUtils.targetKey(target.getId(), true);
+		case INSIGHT -> "I:" + target.getProjectId() + "/" + target.getId();
+		default -> throw new IllegalArgumentException("No one is given access to " + target.describe());
+		};
+	}
+
+	/** Reads whether an engine, a project or an insight is public. */
+	private static boolean isPublic(PermissionTargetResource target) {
+		return switch (target.getResourceType()) {
+		case ENGINE -> SecurityEngineUtils.engineIsGlobal(target.getId());
+		case PROJECT -> SecurityProjectUtils.projectIsGlobal(target.getId());
+		case INSIGHT -> SecurityInsightUtils.insightIsGlobal(target.getProjectId(), target.getId());
+		default -> false;
+		};
+	}
+
+	/**
+	 * Refuses a user who cannot view an engine or project: one with no grant on it,
+	 * of their own or a team's, when it is not public.
+	 *
+	 * @param engine the engine or project
+	 * @param user   the user whose access is checked
+	 * @throws NullPointerException     when the engine is null
+	 * @throws IllegalArgumentException when the user cannot view it
+	 */
+	public static void checkEngineViewSecurity(IEngine engine, User user) {
+		requireUserPermission(engine, user, AccessPermissionEnum.READ_ONLY, "access");
+	}
+
+	/**
+	 * Refuses a user who cannot edit an engine or project, as an editor or an
+	 * owner. Code that changes the files of an engine or project asks for this.
+	 *
+	 * @param engine the engine or project
+	 * @param user   the user whose access is checked
+	 * @throws NullPointerException     when the engine is null
+	 * @throws IllegalArgumentException when the user cannot edit it
+	 */
+	public static void checkEngineEditSecurity(IEngine engine, User user) {
+		requireUserPermission(engine, user, AccessPermissionEnum.EDIT, "edit access");
+	}
+
+	/**
+	 * Refuses a user who is not an owner of an engine or project.
+	 *
+	 * @param engine the engine or project
+	 * @param user   the user whose access is checked
+	 * @throws NullPointerException     when the engine is null
+	 * @throws IllegalArgumentException when the user is not an owner of it
+	 */
+	public static void checkEngineOwnerSecurity(IEngine engine, User user) {
+		requireUserPermission(engine, user, AccessPermissionEnum.OWNER, "owner access");
+	}
+
+	/**
+	 * Refuses a user whose level on an engine or project, as
+	 * {@link #getUserPermission} reads it, is lower than the one needed.
+	 *
+	 * @param engine   the engine or project
+	 * @param user     the user whose access is checked
+	 * @param required the level needed
+	 * @param missing  what the user does not have, for the error
+	 */
+	private static void requireUserPermission(IEngine engine, User user, AccessPermissionEnum required,
+			String missing) {
+		if (engine == null) {
+			throw new NullPointerException("Engine/Project is null");
+		}
+
+		boolean isProject = engine instanceof IProject;
+		String id = engine.getEngineId();
+		AccessPermissionEnum held = getUserPermission(user, id, isProject);
+		// a lower id is a higher level: an owner is 1, an editor 2 and a reader 3
+		if (held == null || held.getId() > required.getId()) {
+			throw new IllegalArgumentException(
+					(isProject ? "Project " : "Engine ") + id + " does not exist or user does not have " + missing);
+		}
 	}
 
 	/**
@@ -459,16 +661,27 @@ public final class SecurityCachedAccessUtils {
 	}
 
 	/**
-	 * What is cached for a user, made empty the first time it is asked for. Every
-	 * cache is cleared first when access was changed on this server since it was
-	 * filled.
+	 * What is cached for a user, made empty the first time it is asked for and when
+	 * their logins are no longer the ones it was read for. Every cache is cleared
+	 * first when access was changed on this server since it was filled.
 	 *
 	 * @param user the signed in user
 	 * @return what is cached for them
 	 */
 	private static CachedUserAccess cachedAccessOf(User user) {
 		clearCachesIfAccessChanged();
-		return USER_ACCESS_CACHE.get(user, key -> new CachedUserAccess());
+		// The logins are copied first, since the user can sign in or out meanwhile
+		List<AccessToken> logins = new ArrayList<>();
+		for (AuthProvider login : new ArrayList<>(user.getLogins())) {
+			logins.add(user.getAccessToken(login));
+		}
+		CachedUserAccess cached = USER_ACCESS_CACHE.get(user, key -> new CachedUserAccess(logins));
+		if (!cached.isFor(logins)) {
+			// Read for other logins of this user, so it is replaced by an empty entry
+			cached = new CachedUserAccess(logins);
+			USER_ACCESS_CACHE.put(user, cached);
+		}
+		return cached;
 	}
 
 	/**

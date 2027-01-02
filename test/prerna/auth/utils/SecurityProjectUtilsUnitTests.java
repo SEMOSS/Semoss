@@ -233,6 +233,16 @@ class SecurityProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 		assertTrue(canView);
 	}
 
+	@Test
+	void userCanViewProject_isTrueForSomeoneWithReadOnlyAccess() throws IllegalAccessException {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		SecurityProjectUtils.addProjectUser(user, "user2id", null, "testProjectId", "READ_ONLY", null);
+
+		assertTrue(SecurityProjectUtils.userCanViewProject(user2, "testProjectId"));
+	}
+
 	///
 	/// userCanEditProject
 	///
@@ -265,6 +275,16 @@ class SecurityProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 
 		boolean canEdit = SecurityProjectUtils.userCanEditProject(user2, "testProjectId");
 		assertTrue(canEdit);
+	}
+
+	@Test
+	void userCanEditProject_isFalseForSomeoneWithReadOnlyAccess() throws IllegalAccessException {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		SecurityProjectUtils.addProjectUser(user, "user2id", null, "testProjectId", "READ_ONLY", null);
+
+		assertFalse(SecurityProjectUtils.userCanEditProject(user2, "testProjectId"));
 	}
 
 	///
@@ -2418,6 +2438,29 @@ class SecurityProjectUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 		assertEquals(0L, count("SELECT COUNT(*) FROM USERINSIGHTPERMISSION WHERE PROJECTID=? AND INSIGHTID=?",
 				"reloaded", "goneId"));
 		assertEquals("false", Utility.loadProperties(smss.toString()).getProperty(Constants.RELOAD_INSIGHTS));
+	}
+
+	@Test
+	void addProject_aReloadDropsTheTeamGrantsOfAnInsightThatIsGone() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		ThreadStore.setUser(user);
+		UnitTestSecurityAuthUtils.createUser("second", false);
+		stageRegisteredProject(user);
+		UnitTestSecurityAuthUtils.createGroup(user, "readers", "CUSTOM");
+		// "teamOnly" is shared with a team and with no one directly
+		UnitTestSecurityAuthUtils.createInsight("reloaded", "teamOnlyId", "teamOnly", "grid");
+		for (String insightId : List.of("keptId", "goneId", "teamOnlyId")) {
+			SecurityGroupInsightsUtils.addInsightGroupPermission(user, "readers", "CUSTOM", "reloaded", insightId,
+					"READ_ONLY", null);
+		}
+		stageProject("reloaded", true, "kept");
+
+		SecurityProjectUtils.addProject("reloaded", true, user);
+
+		String teamGrants = "SELECT COUNT(*) FROM GROUPINSIGHTPERMISSION WHERE PROJECTID=? AND INSIGHTID=?";
+		assertEquals(1L, count(teamGrants, "reloaded", "keptId"));
+		assertEquals(0L, count(teamGrants, "reloaded", "goneId"));
+		assertEquals(0L, count(teamGrants, "reloaded", "teamOnlyId"));
 	}
 
 	@Test

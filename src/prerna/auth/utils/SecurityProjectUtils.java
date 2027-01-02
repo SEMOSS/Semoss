@@ -354,9 +354,12 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 					Set<String> insightPermissionIds = new HashSet<>();
 					if (reloadInsights) {
 						classLogger.info("Reloading app. Retrieving existing insights with permissions");
-						insightPermissionIds.addAll(QueryExecutionUtility.queryList(connection,
-								"SELECT INSIGHTID FROM USERINSIGHTPERMISSION WHERE PROJECTID=?",
-								statement -> statement.setString(1, projectId), rs -> rs.getString(1)));
+						// people's grants, then teams' grants
+						for (String table : new String[] { "USERINSIGHTPERMISSION", "GROUPINSIGHTPERMISSION" }) {
+							insightPermissionIds.addAll(QueryExecutionUtility.queryList(connection,
+									"SELECT INSIGHTID FROM " + table + " WHERE PROJECTID=?",
+									statement -> statement.setString(1, projectId), rs -> rs.getString(1)));
+						}
 					}
 
 					QueryExecutionUtility.executeUpdate(connection, "DELETE FROM INSIGHT WHERE PROJECTID=?",
@@ -377,18 +380,15 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 					// need to remove existing insights w/ permissions that do not exist anymore
 					if (!insightPermissionIds.isEmpty()) {
 						classLogger.info("Removing insights with permissions that no longer exist");
-						QueryExecutionUtility.executeBatch(connection,
-								"DELETE FROM USERINSIGHTPERMISSION WHERE PROJECTID=? AND INSIGHTID=?",
-								insightPermissionIds, (statement, deleteId) -> {
-									statement.setString(1, projectId);
-									statement.setString(2, deleteId);
-								});
-						QueryExecutionUtility.executeBatch(connection,
-								"DELETE FROM USERINSIGHTPREFERENCE WHERE PROJECTID=? AND INSIGHTID=?",
-								insightPermissionIds, (statement, deleteId) -> {
-									statement.setString(1, projectId);
-									statement.setString(2, deleteId);
-								});
+						for (String table : new String[] { "USERINSIGHTPERMISSION", "GROUPINSIGHTPERMISSION",
+								"USERINSIGHTPREFERENCE" }) {
+							QueryExecutionUtility.executeBatch(connection,
+									"DELETE FROM " + table + " WHERE PROJECTID=? AND INSIGHTID=?", insightPermissionIds,
+									(statement, deleteId) -> {
+										statement.setString(1, projectId);
+										statement.setString(2, deleteId);
+									});
+						}
 					}
 					return null;
 				});
@@ -1510,11 +1510,11 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 *
 	 * @param user      the user
 	 * @param projectId the project
-	 * @return whether the user is an owner of the project now, directly or through
-	 *         a team; see {@link CurrentPermissionLevel}
+	 * @return whether the user is an owner of the project, directly or through a
+	 *         team; see {@link SecurityCachedAccessUtils}
 	 */
 	public static boolean userIsOwner(User user, String projectId) {
-		return CurrentPermissionLevel.isOwner(user, PermissionTargetResource.project(projectId));
+		return SecurityCachedAccessUtils.isOwner(user, PermissionTargetResource.project(projectId));
 	}
 
 	/**
@@ -1523,11 +1523,11 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 *
 	 * @param user      the user
 	 * @param projectId the project
-	 * @return whether the user can view the project
+	 * @return whether the user can view the project; see
+	 *         {@link SecurityCachedAccessUtils}
 	 */
 	public static boolean userCanViewProject(User user, String projectId) {
-		return SecurityUserProjectUtils.userCanViewProject(user, projectId)
-				|| SecurityGroupProjectUtils.userGroupCanViewProject(user, projectId);
+		return SecurityCachedAccessUtils.canView(user, PermissionTargetResource.project(projectId));
 	}
 
 	/**
@@ -1543,8 +1543,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 * @return the level, or null when the user has no access to the project
 	 */
 	public static AccessPermissionEnum getCurrentUserProjectLevel(User user, String projectId) {
-		UserAccess access = getCurrentUserProjectAccess(user, projectId);
-		return access == null ? null : access.level();
+		return SecurityCachedAccessUtils.getUserPermission(user, projectId, true);
 	}
 
 	/**
@@ -1574,15 +1573,11 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 *
 	 * @param user      the user
 	 * @param projectId the project
-	 * @return the access, or null when the user has no access to the project
+	 * @return the access, or null when the user has no access to the project; see
+	 *         {@link SecurityCachedAccessUtils}
 	 */
 	public static UserAccess getCurrentUserProjectAccess(User user, String projectId) {
-		if (user == null) {
-			return null;
-		}
-		return CurrentPermissionLevel.toUserAccess(
-				CurrentPermissionLevel.levelAndTeamOfOrNullOnError(user, PermissionTargetResource.project(projectId)),
-				() -> projectIsGlobal(projectId));
+		return SecurityCachedAccessUtils.getUserAccess(user, projectId, true);
 	}
 
 	/**
@@ -1591,11 +1586,11 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 *
 	 * @param user      the user
 	 * @param projectId the project
-	 * @return whether the user is an editor or an owner of the project now,
-	 *         directly or through a team; see {@link CurrentPermissionLevel}
+	 * @return whether the user is an editor or an owner of the project, directly or
+	 *         through a team; see {@link SecurityCachedAccessUtils}
 	 */
 	public static boolean userCanEditProject(User user, String projectId) {
-		return CurrentPermissionLevel.canEdit(user, PermissionTargetResource.project(projectId));
+		return SecurityCachedAccessUtils.canEdit(user, PermissionTargetResource.project(projectId));
 	}
 
 	/**
@@ -1621,40 +1616,6 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("PROJECTACCESSREQUEST__APPROVER_DECISION", "==", "NEW_REQUEST"));
 		return QueryExecutionUtility.flushToInteger(securityDb, qs);
-	}
-
-	/**
-	 * The highest level the user's own grants give on a project, across all their
-	 * logins. Team grants are not counted, and a user with no grant counts as
-	 * Read-Only.
-	 *
-	 * @param user      the user; their logins come from the session
-	 * @param projectId the project
-	 * @return the level's id; Read-Only when the user has no grant or the lookup
-	 *         fails
-	 */
-	static int getMaxUserProjectPermission(User user, String projectId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PERMISSION"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
-		qs.addExplicitFilter(getUserGrantsFilter(user, "PROJECTPERMISSION"));
-		// Ascending ids put the highest level first, and a user with no grant counts
-		// as Read-Only
-		qs.addOrderBy(new QueryColumnOrderBySelector("PROJECTPERMISSION__PERMISSION"));
-		int maxPermission = AccessPermissionEnum.READ_ONLY.getId();
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			if (wrapper.hasNext()) {
-				Object val = wrapper.next().getValues()[0];
-				if (val != null) {
-					maxPermission = ((Number) val).intValue();
-				}
-			}
-		} catch (Exception e) {
-			classLogger.error("Failed to retrieve project permission from user access request", e);
-		}
-		return maxPermission;
 	}
 
 	/**

@@ -37,8 +37,9 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <p>
  * Two caches depend on it: {@link SecurityCachedAccessUtils}, which the engine
- * access check asks on every call, and {@code ModelUsageGuard}, which keeps the
- * usage limits that apply to a person on a model.
+ * access check and the view, edit and owner checks ask on every call, and
+ * {@code ModelUsageGuard}, which keeps the usage limits that apply to a person
+ * on a model.
  * </p>
  *
  * <p>

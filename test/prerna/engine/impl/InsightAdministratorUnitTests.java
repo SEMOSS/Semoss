@@ -460,17 +460,21 @@ public class InsightAdministratorUnitTests {
 
         when(nativeEngine.getPreparedStatement("DELETE FROM QUESTION_ID WHERE ID=?"))
                 .thenReturn(ps);
-
+        PreparedStatement metadata = mock(PreparedStatement.class);
+        when(metadata.getConnection()).thenReturn(conn);
+        when(nativeEngine.getPreparedStatement("DELETE FROM INSIGHTMETA WHERE INSIGHTID=?"))
+                .thenReturn(metadata);
 
         administrator.dropInsight(collection);
 
-        verify(ps, times(1)).setString(1, "testId");
-        verify(ps, times(1)).setString(1, "testId2");
-
-        verify(ps, times(2)).addBatch();
-        verify(ps, times(1)).executeBatch();
-        verify(conn, times(1)).commit();
-        verify(ps, times(1)).close();
+        for (PreparedStatement statement : List.of(ps, metadata)) {
+            verify(statement, times(1)).setString(1, "testId");
+            verify(statement, times(1)).setString(1, "testId2");
+            verify(statement, times(2)).addBatch();
+            verify(statement, times(1)).executeBatch();
+            verify(statement, times(1)).close();
+        }
+        verify(conn, times(2)).commit();
     }
 
     @Test

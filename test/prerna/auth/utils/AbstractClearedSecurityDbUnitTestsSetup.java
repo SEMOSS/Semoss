@@ -28,18 +28,33 @@
 package prerna.auth.utils;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.when;
 
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.function.Executable;
+import org.mockito.MockedConstruction;
+import org.mockito.MockedStatic;
 
+import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.impl.InsightAdministrator;
+import prerna.project.api.IProject;
+import prerna.project.api.IProject.PROJECT_TYPE;
+import prerna.util.AssetUtility;
 import prerna.util.ConnectionUtils;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
+import prerna.util.Utility;
 
 /**
  * A security database that is empty when each test starts. The tests of a class
@@ -97,7 +112,8 @@ public abstract class AbstractClearedSecurityDbUnitTestsSetup extends AbstractSe
 
 	/**
 	 * Changes the security database directly, for rows or tables the code under
-	 * test does not make itself.
+	 * test does not make itself. What was cached about who can use what is read
+	 * again after it, as after a save.
 	 *
 	 * @param sql    the statement, with a {@code ?} for each parameter
 	 * @param params the values of the parameters, in order
@@ -105,6 +121,68 @@ public abstract class AbstractClearedSecurityDbUnitTestsSetup extends AbstractSe
 	 */
 	protected final void execute(String sql, Object... params) throws Exception {
 		QueryExecutionUtility.executeUpdate(this.securityDb, sql, ps -> bind(ps, params));
+		AccessChangeVersion.markChanged();
+	}
+
+	/**
+	 * Adds one row for an insight to each of
+	 * {@link SecurityUserInsightUtils#INSIGHT_TABLES}, with only its ids.
+	 *
+	 * @param projectId the project that holds the insight
+	 * @param insightId the insight
+	 * @throws Exception when a row cannot be written
+	 */
+	protected final void addRowInEveryInsightTable(String projectId, String insightId) throws Exception {
+		for (String table : SecurityUserInsightUtils.INSIGHT_TABLES) {
+			execute("INSERT INTO " + table + " (PROJECTID, INSIGHTID) VALUES (?, ?)", projectId, insightId);
+		}
+	}
+
+	/**
+	 * Counts the rows a table has for an insight.
+	 *
+	 * @param table     one of {@link SecurityUserInsightUtils#INSIGHT_TABLES}
+	 * @param projectId the project that holds the insight
+	 * @param insightId the insight
+	 * @return the number of rows
+	 * @throws Exception when the query fails
+	 */
+	protected final long insightRows(String table, String projectId, String insightId) throws Exception {
+		return count("SELECT COUNT(*) FROM " + table + " WHERE PROJECTID=? AND INSIGHTID=?", projectId, insightId);
+	}
+
+	/**
+	 * Runs a step that deletes insights of a project, whose version folder is the
+	 * test's own, and checks that the folder is then pushed to cloud storage. The
+	 * project, its insights database and the cloud storage are mocks.
+	 *
+	 * @param projectId     the project
+	 * @param versionFolder the project's version folder
+	 * @param step          the step
+	 * @return the insights database the step used
+	 * @throws Exception when the step fails
+	 */
+	protected final InsightAdministrator withProjectFolder(String projectId, Path versionFolder, Executable step)
+			throws Exception {
+		IProject project = mock(IProject.class);
+		when(project.getProjectId()).thenReturn(projectId);
+		when(project.getProjectName()).thenReturn(projectId);
+		when(project.getProjectType()).thenReturn(PROJECT_TYPE.INSIGHTS);
+		try (MockedStatic<Utility> utility = mockStatic(Utility.class, CALLS_REAL_METHODS);
+				MockedStatic<AssetUtility> assets = mockStatic(AssetUtility.class);
+				MockedStatic<ClusterUtil> cloud = mockStatic(ClusterUtil.class);
+				MockedConstruction<InsightAdministrator> databases = mockConstruction(InsightAdministrator.class)) {
+			utility.when(() -> Utility.getProject(projectId)).thenReturn(project);
+			assets.when(() -> AssetUtility.getProjectVersionFolder(projectId, projectId))
+					.thenReturn(versionFolder.toString());
+			step.execute();
+			cloud.verify(() -> ClusterUtil.pushProjectFolder(project, versionFolder.toString()));
+			return databases.constructed().getFirst();
+		} catch (Exception | Error e) {
+			throw e;
+		} catch (Throwable e) {
+			throw new IllegalStateException(e);
+		}
 	}
 
 	/**

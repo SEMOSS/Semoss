@@ -40,7 +40,8 @@ import prerna.util.QueryExecutionUtility;
 /**
  * Reads and seeds the custom group tables (GROUPMANAGERS, CUSTOMGROUPASSIGNMENT
  * and SMSS_USER) with plain JDBC, so a test can set up rows without going
- * through the code it checks.
+ * through the code it checks. What was cached about who can use what is read
+ * again after each write, as after a save.
  */
 final class UnitTestGroupTables {
 
@@ -92,6 +93,7 @@ final class UnitTestGroupTables {
 			QueryExecutionUtility.executeBatch(securityDb, INSERT_MEMBER, ids,
 					(ps, id) -> bind(ps, memberOfGroupId, id, type, now));
 		}
+		AccessChangeVersion.markChanged();
 	}
 
 	/**
@@ -115,6 +117,7 @@ final class UnitTestGroupTables {
 
 	private static void update(IRDBMSEngine securityDb, String sql, Object... params) throws Exception {
 		QueryExecutionUtility.executeUpdate(securityDb, sql, ps -> bind(ps, params));
+		AccessChangeVersion.markChanged();
 	}
 
 	private static void bind(PreparedStatement statement, Object... params) throws SQLException {

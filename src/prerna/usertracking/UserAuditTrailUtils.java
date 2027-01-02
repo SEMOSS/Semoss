@@ -163,21 +163,19 @@ public final class UserAuditTrailUtils {
 			Map.entry("UploadProject", new AuditedAction(AuditEventType.PROJECT_UPLOAD, AuditTargetType.PROJECT)),
 			Map.entry("UploadProjectApp", new AuditedAction(AuditEventType.PROJECT_UPLOAD, AuditTargetType.PROJECT)),
 			Map.entry("DeleteProject", new AuditedAction(AuditEventType.PROJECT_DELETE, AuditTargetType.PROJECT)),
-			Map.entry("AdminDeleteProject",
-					new AuditedAction(AuditEventType.PROJECT_DELETE, AuditTargetType.PROJECT)),
+			Map.entry("AdminDeleteProject", new AuditedAction(AuditEventType.PROJECT_DELETE, AuditTargetType.PROJECT)),
 			Map.entry("ExportProject", new AuditedAction(AuditEventType.PROJECT_EXPORT, AuditTargetType.PROJECT)),
-			Map.entry("AdminExportProject",
-					new AuditedAction(AuditEventType.PROJECT_EXPORT, AuditTargetType.PROJECT)),
+			Map.entry("AdminExportProject", new AuditedAction(AuditEventType.PROJECT_EXPORT, AuditTargetType.PROJECT)),
 			Map.entry("ExportProjectApp", new AuditedAction(AuditEventType.PROJECT_EXPORT, AuditTargetType.PROJECT)),
 			Map.entry("AdminExportProjectApp",
 					new AuditedAction(AuditEventType.PROJECT_EXPORT, AuditTargetType.PROJECT)),
 			Map.entry("ExportApp", new AuditedAction(AuditEventType.PROJECT_EXPORT, AuditTargetType.PROJECT)),
+			Map.entry("DeleteInsight", new AuditedAction(AuditEventType.INSIGHT_DELETE, AuditTargetType.INSIGHT)),
 			Map.entry("UploadEngine", new AuditedAction(AuditEventType.ENGINE_CREATE, AuditTargetType.ENGINE)),
 			Map.entry("CloneEngine", new AuditedAction(AuditEventType.ENGINE_CREATE, AuditTargetType.ENGINE)),
 			Map.entry("AdminCloneEngine", new AuditedAction(AuditEventType.ENGINE_CREATE, AuditTargetType.ENGINE)),
 			Map.entry("CreateModelEngine", new AuditedAction(AuditEventType.MODEL_CREATE, AuditTargetType.MODEL)),
-			Map.entry("StartServedModel",
-					new AuditedAction(AuditEventType.MODEL_SERVING_START, AuditTargetType.MODEL)),
+			Map.entry("StartServedModel", new AuditedAction(AuditEventType.MODEL_SERVING_START, AuditTargetType.MODEL)),
 			Map.entry("StopServedModel", new AuditedAction(AuditEventType.MODEL_SERVING_STOP, AuditTargetType.MODEL)),
 			Map.entry("DefineServedModel",
 					new AuditedAction(AuditEventType.MODEL_SERVING_DEFINE, AuditTargetType.MODEL)),
@@ -188,18 +186,14 @@ public final class UserAuditTrailUtils {
 					new AuditedAction(AuditEventType.MODEL_SERVING_ENGINE_LINK, AuditTargetType.ENGINE)),
 			Map.entry("UnlinkServedModelEngine",
 					new AuditedAction(AuditEventType.MODEL_SERVING_ENGINE_LINK, AuditTargetType.ENGINE)),
-			Map.entry("StartRunaiModel",
-					new AuditedAction(AuditEventType.MODEL_SERVING_START, AuditTargetType.MODEL)),
-			Map.entry("StopRunaiModel",
-					new AuditedAction(AuditEventType.MODEL_SERVING_STOP, AuditTargetType.MODEL)),
-			Map.entry("ScaleRunaiModel",
-					new AuditedAction(AuditEventType.MODEL_SERVING_SCALE, AuditTargetType.MODEL)),
+			Map.entry("StartRunaiModel", new AuditedAction(AuditEventType.MODEL_SERVING_START, AuditTargetType.MODEL)),
+			Map.entry("StopRunaiModel", new AuditedAction(AuditEventType.MODEL_SERVING_STOP, AuditTargetType.MODEL)),
+			Map.entry("ScaleRunaiModel", new AuditedAction(AuditEventType.MODEL_SERVING_SCALE, AuditTargetType.MODEL)),
 			Map.entry("CreateRunaiInferenceTemplate",
 					new AuditedAction(AuditEventType.MODEL_SERVING_DEFINE, AuditTargetType.MODEL)),
 			Map.entry("DeleteRunaiInferenceTemplate",
 					new AuditedAction(AuditEventType.MODEL_SERVING_REMOVE, AuditTargetType.MODEL)),
-			Map.entry("CreateRunaiModelEngine",
-					new AuditedAction(AuditEventType.MODEL_CREATE, AuditTargetType.MODEL)),
+			Map.entry("CreateRunaiModelEngine", new AuditedAction(AuditEventType.MODEL_CREATE, AuditTargetType.MODEL)),
 			Map.entry("LinkRunaiModelEngine",
 					new AuditedAction(AuditEventType.MODEL_SERVING_ENGINE_LINK, AuditTargetType.ENGINE)),
 			Map.entry("UnlinkRunaiModelEngine",
@@ -224,8 +218,7 @@ public final class UserAuditTrailUtils {
 					new AuditedAction(AuditEventType.ENGINE_METADATA_UPDATE, AuditTargetType.ENGINE)),
 			Map.entry("SetEngineDisplayName",
 					new AuditedAction(AuditEventType.ENGINE_DISPLAY_NAME_UPDATE, AuditTargetType.ENGINE)),
-			Map.entry("SetModelId",
-					new AuditedAction(AuditEventType.ENGINE_METADATA_UPDATE, AuditTargetType.MODEL)),
+			Map.entry("SetModelId", new AuditedAction(AuditEventType.ENGINE_METADATA_UPDATE, AuditTargetType.MODEL)),
 			Map.entry("SetProjectMetadata",
 					new AuditedAction(AuditEventType.PROJECT_METADATA_UPDATE, AuditTargetType.PROJECT)),
 			Map.entry("LoadProjectMetadata",
@@ -525,6 +518,24 @@ public final class UserAuditTrailUtils {
 			Object details) {
 		recordEvent(new AuditEvent().eventType(eventType).status(AuditStatus.SUCCESS).actorUser(user)
 				.target(AuditTargetType.PROJECT, projectId, projectName).context(projectId, null, null, null)
+				.details(details));
+	}
+
+	/**
+	 * Records that a user created, changed or deleted an insight.
+	 *
+	 * @param user        the user who did it
+	 * @param eventType   what was done, such as
+	 *                    {@link AuditEventType#INSIGHT_DELETE}
+	 * @param projectId   the project that holds the insight
+	 * @param insightId   the insight's id
+	 * @param insightName the insight's name
+	 * @param details     more about the change, or null for none
+	 */
+	public static void recordInsightLifecycle(User user, AuditEventType eventType, String projectId, String insightId,
+			String insightName, Object details) {
+		recordEvent(new AuditEvent().eventType(eventType).status(AuditStatus.SUCCESS).actorUser(user)
+				.target(AuditTargetType.INSIGHT, insightId, insightName).context(projectId, null, insightId, null)
 				.details(details));
 	}
 
