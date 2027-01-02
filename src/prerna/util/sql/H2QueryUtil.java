@@ -28,9 +28,6 @@
 package prerna.util.sql;
 
 import java.io.File;
-import java.sql.Connection;
-import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -48,6 +45,9 @@ import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.query.interpreters.IQueryInterpreter;
 import prerna.query.interpreters.sql.H2SqlInterpreter;
+import prerna.query.interpreters.sql.SqlInterpreter;
+import prerna.query.querystruct.selectors.QueryFunctionHelper;
+import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.util.Constants;
 import prerna.util.Utility;
 
@@ -59,16 +59,16 @@ public class H2QueryUtil extends AnsiSqlQueryUtil {
 			+ DIR_SEPARATOR + Constants.DATABASE_FOLDER + DIR_SEPARATOR + "@" + Constants.ENGINE + "@" + DIR_SEPARATOR
 			+ "database;query_timeout=180000;cache_size=32768";
 
-	// H2 1.x url settings that H2 2.x rejects (older smss files still carry some of these)
+	// H2 1.x url settings that H2 2.x rejects, which older smss files still carry
 	private static final Set<String> UNSUPPORTED_V1_URL_SETTINGS = Set.of("EARLY_FILTER", "LOG", "UNDO_LOG", "MVCC",
-			"MULTI_THREADED", "ALIAS_COLUMN_NAME", "COMPRESS_LOB", "ACCESS_MODE_LOG", "PERSISTENT",
-			"BINARY_COLLATION", "UUID_COLLATION");
+			"MULTI_THREADED", "ALIAS_COLUMN_NAME", "COMPRESS_LOB", "ACCESS_MODE_LOG", "PERSISTENT", "BINARY_COLLATION",
+			"UUID_COLLATION");
 
-	// words H2 2.x reserves that the 1.x list in RDF_Map.prop is missing - merged in so
-	// installs that keep an older RDF_Map.prop still escape them
+	// words H2 2.x reserves that the 1.x list in RDF_Map.prop is missing, merged in
+	// so installs that keep an older RDF_Map.prop still escape them
 	private static final List<String> H2_V2_RESERVED_WORDS = List.of("ANY", "ASYMMETRIC", "AUTHORIZATION", "CAST",
-			"CURRENT_CATALOG", "CURRENT_PATH", "CURRENT_ROLE", "CURRENT_SCHEMA", "DAY", "DEFAULT", "ELSE", "END", "HOUR",
-			"KEY", "MINUTE", "MONTH", "SECOND", "SESSION_USER", "SET", "SOME", "SYMMETRIC", "SYSTEM_USER", "TO",
+			"CURRENT_CATALOG", "CURRENT_PATH", "CURRENT_ROLE", "CURRENT_SCHEMA", "DAY", "DEFAULT", "ELSE", "END",
+			"HOUR", "KEY", "MINUTE", "MONTH", "SECOND", "SESSION_USER", "SET", "SOME", "SYMMETRIC", "SYSTEM_USER", "TO",
 			"UESCAPE", "UNKNOWN", "USER", "USING", "VALUE", "WHEN", "YEAR");
 
 	private boolean forceFile;
@@ -85,7 +85,8 @@ public class H2QueryUtil extends AnsiSqlQueryUtil {
 			String setting = parts[i];
 			int eq = setting.indexOf('=');
 			String key = (eq < 0 ? setting : setting.substring(0, eq)).trim().toUpperCase();
-			// MV_STORE=FALSE is left alone on purpose - dropping it would open an empty new db
+			// MV_STORE=FALSE is left alone on purpose, since dropping it would open an
+			// empty new db
 			if (UNSUPPORTED_V1_URL_SETTINGS.contains(key)) {
 				removed.add(key);
 			} else if (!setting.trim().isEmpty()) {
@@ -205,29 +206,6 @@ public class H2QueryUtil extends AnsiSqlQueryUtil {
 	}
 
 	@Override
-	public void enhanceConnection(Connection con) {
-		Statement stmt = null;
-		try {
-			stmt = con.createStatement();
-			stmt.execute("DROP AGGREGATE IF EXISTS MEDIAN");
-			stmt.close();
-			stmt = con.createStatement();
-			stmt.execute("CREATE AGGREGATE IF NOT EXISTS SMSS_MEDIAN FOR \"prerna.ds.rdbms.h2.H2MedianAggregation\";");
-		} catch (SQLException e) {
-			classLogger.error("Error enhancing H2 connection while registering SMSS_MEDIAN aggregate: {}",
-					e.getMessage(), e);
-		} finally {
-			if (stmt != null) {
-				try {
-					stmt.close();
-				} catch (SQLException e) {
-					classLogger.error("Error closing statement after H2 connection enhancement: {}", e.getMessage(), e);
-				}
-			}
-		}
-	}
-
-	@Override
 	public String fillFileParameterizedConnectionUrl(String connectionUrl, String engineId, String engineName) {
 		if (engineId == null && engineName == null) {
 			return connectionUrl;
@@ -246,16 +224,24 @@ public class H2QueryUtil extends AnsiSqlQueryUtil {
 				.replace("@" + Constants.ENGINE + "@", SmssUtilities.getUniqueName(engineName, engineId));
 	}
 
+	/**
+	 * Builds a function call, with a median as a double. H2 gives a median 50,000
+	 * digits after the decimal point, and writes all of them to a table that is
+	 * made from the query and to a file it is exported to.
+	 */
 	@Override
-	public String getMedianFunctionSyntax() {
-		return "SMSS_MEDIAN";
+	protected String buildGenericFunction(QueryFunctionSelector selector, SqlInterpreter interpreter) {
+		String sql = super.buildGenericFunction(selector, interpreter);
+		return QueryFunctionHelper.MEDIAN.equalsIgnoreCase(selector.getFunction())
+				? "CAST(" + sql + " AS DOUBLE PRECISION)"
+				: sql;
 	}
 
 	/**
 	 * Get the H2 type that arithmetic selectors cast both operands to. H2 gives a
 	 * DECIMAL without a scale a scale of 0, which drops every fractional digit, so
-	 * this is DECFLOAT, with a precision of 38 to bound repeating quotients such
-	 * as 1 / 3
+	 * this is DECFLOAT, with a precision of 38 to bound repeating quotients such as
+	 * 1 / 3
 	 * 
 	 * @return the decimal floating point type used in the arithmetic casts
 	 */
@@ -376,8 +362,9 @@ public class H2QueryUtil extends AnsiSqlQueryUtil {
 	public String hashColumn(String tableName, String[] columns) {
 		StringBuilder builder = new StringBuilder();
 		builder.append("UPDATE " + tableName + " SET ");
-		builder.append(String.join(",", Stream.of(columns)
-				.map(c -> c + " = RAWTOHEX(HASH('SHA256', STRINGTOUTF8(" + c + "), 1000))").collect(Collectors.toList())));
+		builder.append(String.join(",",
+				Stream.of(columns).map(c -> c + " = RAWTOHEX(HASH('SHA256', STRINGTOUTF8(" + c + "), 1000))")
+						.collect(Collectors.toList())));
 		return builder.toString();
 	}
 }
