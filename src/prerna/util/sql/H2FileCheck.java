@@ -1,3 +1,30 @@
+/*******************************************************************************
+ * Copyright 2015 Defense Health Agency (DHA)
+ *
+ * If your use of this software does not include any GPLv2 components:
+ * 	Licensed under the Apache License, Version 2.0 (the "License");
+ * 	you may not use this file except in compliance with the License.
+ * 	You may obtain a copy of the License at
+ *
+ * 	  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * 	Unless required by applicable law or agreed to in writing, software
+ * 	distributed under the License is distributed on an "AS IS" BASIS,
+ * 	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * 	See the License for the specific language governing permissions and
+ * 	limitations under the License.
+ * ----------------------------------------------------------------------------
+ * If your use of this software includes any GPLv2 components:
+ * 	This program is free software; you can redistribute it and/or
+ * 	modify it under the terms of the GNU General Public License
+ * 	as published by the Free Software Foundation; either version 2
+ * 	of the License, or (at your option) any later version.
+ *
+ * 	This program is distributed in the hope that it will be useful,
+ * 	but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * 	GNU General Public License for more details.
+ *******************************************************************************/
 package prerna.util.sql;
 
 import java.io.File;
@@ -28,7 +55,6 @@ import org.h2.value.VersionedValue;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
-import prerna.ds.rdbms.h2.H2MedianAggregation;
 
 /**
  * Checks that an H2 database file only holds data, before it is opened.
@@ -83,9 +109,12 @@ public final class H2FileCheck {
 			+ "|CONSTANT|SYNONYM)|ALTER (?:TABLE|DOMAIN) [q.]+ ADD CONSTRAINT|GRANT|COMMENT ON) .*", Pattern.DOTALL);
 	/** A setting with a plain value, which cannot call a function */
 	private static final Pattern SETTING = Pattern.compile("SET ([A-Z_]+) [\\p{L}\\p{N}_.,+ -]*");
-	/** The function for a median that the platform adds to every H2 database */
+	/**
+	 * A median function that database files of the platform can hold. The server
+	 * has no class with this name, so the function runs no code
+	 */
 	private static final Pattern MEDIAN = Pattern.compile("CREATE FORCE AGGREGATE (?:\"[^\"]*\"\\.)?\"[^\"]*\" FOR '"
-			+ Pattern.quote(H2MedianAggregation.class.getName()) + "'");
+			+ Pattern.quote("prerna.ds.rdbms.h2.H2MedianAggregation") + "'");
 
 	/**
 	 * A call of a function of H2 that reads or writes a file or opens another

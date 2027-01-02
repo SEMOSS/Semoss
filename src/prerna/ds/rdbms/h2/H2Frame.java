@@ -155,14 +155,9 @@ public class H2Frame extends AbstractRdbmsFrame {
 
 		String saveScript = "SCRIPT TO '" + frameFileName + "' COMPRESSION GZIP TABLE " + frameName;
 		try (Statement stmt = this.conn.createStatement()) {
-			// removing our custom aggregates so the file could be used/loaded elsewhere
-			stmt.execute("DROP AGGREGATE IF EXISTS SMSS_MEDIAN");
 			stmt.execute(saveScript);
 		} catch (Exception e) {
 			throw new IOException("Error occurred attempting to cache SQL Frame", e);
-		} finally {
-			// the frame is still in use, and its queries can ask for a median
-			this.util.enhanceConnection(this.conn);
 		}
 
 		if (!new File(frameFileName).exists()) {
