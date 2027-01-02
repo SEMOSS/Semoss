@@ -50,11 +50,12 @@ public class ClearFilterModelStateCacheReactor extends AbstractFilterReactor {
 		Map<String, ITableDataFrame> filterCaches = insight.getCachedFilterModelFrame();
 		for (String key : filterCaches.keySet()) {
 			try {
-				filterCaches.remove(key).close();
+				filterCaches.get(key).close();
 			} catch (Exception e) {
 				classLogger.error("Failed to clear cached filter model frame for key {}.", key, e);
 			}
 		}
+		filterCaches.clear();
 
 		return new NounMetadata(true, PixelDataType.BOOLEAN);
 	}
