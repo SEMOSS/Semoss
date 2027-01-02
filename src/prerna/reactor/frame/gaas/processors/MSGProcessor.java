@@ -41,199 +41,142 @@ import org.apache.poi.hsmf.datatypes.PropertyValue;
 import org.apache.poi.hsmf.exceptions.ChunkNotFoundException;
 
 import prerna.engine.impl.vector.VectorDatabaseCSVWriter;
-import prerna.util.Constants;
+import prerna.util.Utility;
 
-public class MSGProcessor extends AbstractFileProcessor {
+/**
+ * Reads an email that was saved from Outlook (.msg).
+ */
+public class MSGProcessor extends AbstractEmailProcessor {
 
-    private static final Logger classLogger = LogManager.getLogger(MSGProcessor.class);
+	private static final Logger classLogger = LogManager.getLogger(MSGProcessor.class);
 
-    public MSGProcessor(String filePath, VectorDatabaseCSVWriter writer) {
-        super(filePath, writer);
-    }
+	/**
+	 * Reads one field of an email.
+	 *
+	 * @param <T> the type of the field
+	 */
+	private interface FieldReader<T> {
+		T read() throws ChunkNotFoundException;
+	}
 
-    @Override
-    public void process() throws IOException {
-        FileInputStream is = null;
-        MAPIMessage msg = null;
-        try {
-            is = new FileInputStream(this.filePath);
-            msg = new MAPIMessage(is);
-            processMessage(msg);
-        } catch (IOException e) {
-            classLogger.error(Constants.STACKTRACE, e);
-            throw e;
-        } finally {
-            if (msg != null) {
-                try {
-                    msg.close();
-                } catch (IOException e) {
-                    classLogger.error("Error closing MAPIMessage", e);
-                }
-            }
-            if (is != null) {
-                try {
-                    is.close();
-                } catch (IOException e) {
-                    classLogger.error("Error closing FileInputStream", e);
-                }
-            }
-        }
-    }
+	/**
+	 * Creates a processor for one email.
+	 *
+	 * @param filePath the absolute path of the email file
+	 * @param writer   the writer that receives the text, which this class does not
+	 *                 close
+	 */
+	public MSGProcessor(String filePath, VectorDatabaseCSVWriter writer) {
+		super(filePath, writer);
+	}
 
-    private void processMessage(MAPIMessage msg) {
-        String source = getSource(this.filePath);
-        StringBuilder content = new StringBuilder();
+	@Override
+	public void process() throws IOException {
+		try (FileInputStream is = new FileInputStream(this.filePath); MAPIMessage message = new MAPIMessage(is)) {
+			processMessage(message);
+		} catch (IOException e) {
+			classLogger.error("Failed to read email {}", Utility.cleanLogString(this.filePath), e);
+			throw e;
+		}
+	}
 
-        // Email Header
-        content.append("EMAIL HEADER\n");
-        appendHeader(content, "Subject", getStringChunk(msg, "subject"));
-        appendHeader(content, "From", getStringChunk(msg, "from"));
-        appendHeader(content, "To", getStringChunk(msg, "to"));
-        appendHeader(content, "CC", getStringChunk(msg, "cc"));
-        appendHeader(content, "BCC", getStringChunk(msg, "bcc"));
-        appendHeader(content, "Date", getMessageDate(msg));
-        appendHeader(content, "Importance", getImportance(msg));
-        content.append("\n");
+	/**
+	 * Writes the email as one row.
+	 *
+	 * @param message the email
+	 */
+	private void processMessage(MAPIMessage message) {
+		StringBuilder content = new StringBuilder();
 
-        // Email Body
-        content.append("EMAIL BODY\n");
-        String body = getBody(msg);
-        if (body == null || body.isEmpty()) {
-            content.append("No body content found\n");
-        } else {
-            content.append(body).append("\n");
-        }
-        content.append("\n");
+		content.append("EMAIL HEADER\n");
+		appendHeader(content, "Subject", readField(message::getSubject));
+		appendHeader(content, "From", readField(message::getDisplayFrom));
+		appendHeader(content, "To", readField(message::getDisplayTo));
+		appendHeader(content, "CC", readField(message::getDisplayCC));
+		appendHeader(content, "BCC", readField(message::getDisplayBCC));
+		Calendar date = readField(message::getMessageDate);
+		appendHeader(content, "Date", date == null ? null : date.getTime().toString());
+		appendHeader(content, "Importance", getImportance(message));
+		content.append("\n");
 
-        // Attachments
-        AttachmentChunks[] attachments = msg.getAttachmentFiles();
-        if (attachments != null && attachments.length > 0) {
-            content.append("EMAIL ATTACHMENTS\n");
-            for (int i = 0; i < attachments.length; i++) {
-                AttachmentChunks attachment = attachments[i];
-                String fileName = "Unknown filename";
-                if (attachment.getAttachLongFileName() != null) {
-                    fileName = attachment.getAttachLongFileName().getValue();
-                } else if (attachment.getAttachFileName() != null) {
-                    fileName = attachment.getAttachFileName().getValue();
-                }
-                content.append("Attachment ").append(i + 1).append(": ").append(fileName);
-                if (attachment.getAttachData() != null) {
-                    byte[] data = attachment.getAttachData().getValue();
-                    if (data != null) {
-                        content.append(" (Size: ").append(data.length).append(" bytes)");
-                    }
-                }
-                content.append("\n");
-            }
-            content.append("\n");
-        }
+		appendBody(content, getBody(message));
 
-        // Write as a single page
-        this.writer.writeRow(source, "1", content.toString());
-    }
+		AttachmentChunks[] attachments = message.getAttachmentFiles();
+		if (attachments != null && attachments.length > 0) {
+			content.append("EMAIL ATTACHMENTS\n");
+			for (int i = 0; i < attachments.length; i++) {
+				byte[] data = attachments[i].getAttachData() == null ? null : attachments[i].getAttachData().getValue();
+				appendAttachment(content, i + 1, getFileName(attachments[i]), data == null ? 0 : data.length);
+			}
+			content.append("\n");
+		}
 
-    private void appendHeader(StringBuilder sb, String name, String value) {
-        if (value != null && !value.isEmpty()) {
-            sb.append(name).append(": ").append(value).append("\n");
-        }
-    }
+		this.writer.writeRow(getSource(this.filePath), ONLY_PAGE, content.toString());
+	}
 
-    private String getStringChunk(MAPIMessage msg, String field) {
-        try {
-            switch (field) {
-                case "subject":
-                    return msg.getSubject();
-                case "from":
-                    return msg.getDisplayFrom();
-                case "to":
-                    return msg.getDisplayTo();
-                case "cc":
-                    return msg.getDisplayCC();
-                case "bcc":
-                    return msg.getDisplayBCC();
-                default:
-                    return null;
-            }
-        } catch (ChunkNotFoundException e) {
-            classLogger.debug("Chunk not found for field: " + field, e);
-            return null;
-        }
-    }
+	/**
+	 * Reads a field that an email does not need to have.
+	 *
+	 * @param <T>    the type of the field
+	 * @param reader reads the field
+	 * @return the value, or null when the email does not have the field
+	 */
+	private static <T> T readField(FieldReader<T> reader) {
+		try {
+			return reader.read();
+		} catch (ChunkNotFoundException e) {
+			classLogger.debug("The email does not have a field", e);
+			return null;
+		}
+	}
 
-    private String getMessageDate(MAPIMessage msg) {
-        try {
-            Calendar cal = msg.getMessageDate();
-            if (cal != null) {
-                return cal.getTime().toString();
-            }
-        } catch (ChunkNotFoundException e) {
-            classLogger.debug("Date chunk not found", e);
-        }
-        return null;
-    }
+	/**
+	 * Gets the name of an attachment.
+	 *
+	 * @param attachment the attachment
+	 * @return the full name, or else the short one of old Windows versions
+	 */
+	private static String getFileName(AttachmentChunks attachment) {
+		if (attachment.getAttachLongFileName() != null) {
+			return attachment.getAttachLongFileName().getValue();
+		}
+		if (attachment.getAttachFileName() != null) {
+			return attachment.getAttachFileName().getValue();
+		}
+		return "Unknown filename";
+	}
 
-    private String getImportance(MAPIMessage msg) {
-        try {
-            List<PropertyValue> values = msg.getMainChunks().getProperties().get(MAPIProperty.IMPORTANCE);
-            if (values != null && !values.isEmpty()) {
-                Object val = values.get(0).getValue();
-                if (val instanceof Number) {
-                    int importance = ((Number) val).intValue();
-                    switch (importance) {
-                        case 0:
-                            return "Low";
-                        case 1:
-                            return "Normal";
-                        case 2:
-                            return "High";
-                        default:
-                            return "Normal";
-                    }
-                }
-            }
-        } catch (Exception e) {
-            classLogger.debug("Importance property not found", e);
-        }
-        return "Normal";
-    }
+	/**
+	 * Gets the importance of an email.
+	 *
+	 * @param message the email
+	 * @return High, Normal or Low
+	 */
+	private static String getImportance(MAPIMessage message) {
+		List<PropertyValue> values = message.getMainChunks().getProperties().get(MAPIProperty.IMPORTANCE);
+		if (values != null && !values.isEmpty() && values.get(0).getValue() instanceof Number importance) {
+			return switch (importance.intValue()) {
+			case 0 -> "Low";
+			case 2 -> "High";
+			default -> "Normal";
+			};
+		}
+		return "Normal";
+	}
 
-    private String getBody(MAPIMessage msg) {
-        // Prefer plain text body, fall back to HTML with tag stripping
-        try {
-            String textBody = msg.getTextBody();
-            if (textBody != null && !textBody.trim().isEmpty()) {
-                return textBody.trim();
-            }
-        } catch (ChunkNotFoundException e) {
-            classLogger.debug("Text body chunk not found", e);
-        }
-
-        try {
-            String htmlBody = msg.getHtmlBody();
-            if (htmlBody != null && !htmlBody.trim().isEmpty()) {
-                return stripHtmlTags(htmlBody).trim();
-            }
-        } catch (ChunkNotFoundException e) {
-            classLogger.debug("HTML body chunk not found", e);
-        }
-
-        return null;
-    }
-
-    private String stripHtmlTags(String html) {
-        if (html == null) {
-            return "";
-        }
-        String text = html.replaceAll("<[^>]+>", "");
-        text = text.replace("&nbsp;", " ");
-        text = text.replace("&amp;", "&");
-        text = text.replace("&lt;", "<");
-        text = text.replace("&gt;", ">");
-        text = text.replace("&quot;", "\"");
-        text = text.replace("&#39;", "'");
-        text = text.replaceAll("\\s+", " ");
-        return text.trim();
-    }
+	/**
+	 * Gets the text of an email, from its plain text or else from its HTML.
+	 *
+	 * @param message the email
+	 * @return the text, or null when it has none
+	 */
+	private static String getBody(MAPIMessage message) {
+		String text = readField(message::getTextBody);
+		if (text != null && !text.isBlank()) {
+			return text;
+		}
+		String html = readField(message::getHtmlBody);
+		return html == null ? null : htmlToText(html);
+	}
 
 }

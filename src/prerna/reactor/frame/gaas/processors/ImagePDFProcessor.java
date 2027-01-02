@@ -39,7 +39,6 @@ import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDResources;
-// added for images
 import org.apache.pdfbox.pdmodel.graphics.PDXObject;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.text.PDFTextStripper;
@@ -47,35 +46,48 @@ import org.apache.pdfbox.text.PDFTextStripper;
 import prerna.engine.impl.vector.VectorDatabaseCSVWriter;
 import prerna.util.Utility;
 
+/**
+ * Writes the text of a PDF file to a CSV file, with one row for each page. Each
+ * large enough image is kept apart, and a placeholder id in the text marks it.
+ */
 public class ImagePDFProcessor extends AbstractFileImageProcessor {
 
 	private static final Logger classLogger = LogManager.getLogger(ImagePDFProcessor.class);
 
+	/**
+	 * Creates a processor for one PDF file.
+	 *
+	 * @param filePath the absolute path of the PDF file
+	 * @param writer   the writer that receives the text, which this class does not
+	 *                 close
+	 */
 	public ImagePDFProcessor(String filePath, VectorDatabaseCSVWriter writer) {
 		super(filePath, writer);
 	}
 
+	/**
+	 * Writes a row with the page number, the text and the image placeholders of
+	 * each page. An {@link IOException} is logged and not thrown, so the rows that
+	 * were written until then are kept.
+	 */
 	@Override
 	public void process() {
 		try (PDDocument document = Loader.loadPDF(new File(this.filePath))) {
 			PDFTextStripper stripper = new PDFTextStripper();
 			String source = getSource(this.filePath);
 
-			for (int pageIndex = 1; pageIndex <= document.getNumberOfPages(); pageIndex++) {
-				// stripper is 1 based
-				stripper.setStartPage(pageIndex);
-				stripper.setEndPage(pageIndex);
+			for (int pageNumber = 1; pageNumber <= document.getNumberOfPages(); pageNumber++) {
+				stripper.setStartPage(pageNumber);
+				stripper.setEndPage(pageNumber);
 				String text = stripper.getText(document);
 
-				// Extract images
-				// getPage is 0 based
-				PDPage page = document.getPage(pageIndex - 1);
+				// the text is read by page number, and the page by its index
+				PDPage page = document.getPage(pageNumber - 1);
 				List<String> imageIds = extractImages(page);
-				classLogger.debug("Found {} images in {} on page {}", imageIds.size(), source, pageIndex);
-				// Combine text and image placeholders
+				classLogger.debug("Found {} images in {} on page {}", imageIds.size(), source, pageNumber);
 				String combinedContent = combineTextAndImages(text, imageIds);
 
-				writer.writeRow(source, String.valueOf(pageIndex + 1), combinedContent);
+				writer.writeRow(source, String.valueOf(pageNumber), combinedContent);
 			}
 		} catch (IOException e) {
 			classLogger.error("Failed to read the text and images of PDF {}", Utility.cleanLogString(this.filePath), e);
@@ -83,14 +95,19 @@ public class ImagePDFProcessor extends AbstractFileImageProcessor {
 	}
 
 	/**
-	 * 
-	 * @param page
-	 * @return
-	 * @throws IOException
+	 * Keeps the images of a page that are large enough, each under its placeholder
+	 * id.
+	 *
+	 * @param page the page
+	 * @return the placeholder ids, in the order of the images
 	 */
-	private List<String> extractImages(PDPage page) throws IOException {
+	private List<String> extractImages(PDPage page) {
 		List<String> imageIds = new ArrayList<>();
 		PDResources resources = page.getResources();
+		if (resources == null) {
+			// a blank page can have no resources, and then it has no images
+			return imageIds;
+		}
 
 		for (COSName name : resources.getXObjectNames()) {
 			try {
@@ -114,10 +131,12 @@ public class ImagePDFProcessor extends AbstractFileImageProcessor {
 	}
 
 	/**
-	 * 
-	 * @param text
-	 * @param imageIds
-	 * @return
+	 * Puts one placeholder id after each paragraph of a page, and the ones that are
+	 * left at the end.
+	 *
+	 * @param text     the text of the page
+	 * @param imageIds the placeholder ids of its images
+	 * @return the text with the placeholder ids
 	 */
 	private String combineTextAndImages(String text, List<String> imageIds) {
 		StringBuilder combined = new StringBuilder();
@@ -139,9 +158,11 @@ public class ImagePDFProcessor extends AbstractFileImageProcessor {
 	}
 
 	/**
-	 * 
-	 * @param image
-	 * @return
+	 * Checks whether an image is large enough to be kept, which leaves out logos
+	 * and icons.
+	 *
+	 * @param image the image
+	 * @return true if it is
 	 */
 	private boolean isImageSizeAcceptable(PDImageXObject image) {
 		return image.getWidth() >= MIN_IMAGE_WIDTH && image.getHeight() >= MIN_IMAGE_HEIGHT;

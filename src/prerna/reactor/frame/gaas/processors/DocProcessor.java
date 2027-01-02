@@ -27,43 +27,49 @@
  *******************************************************************************/
 package prerna.reactor.frame.gaas.processors;
 
+import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.util.List;
 
-import org.apache.commons.io.FilenameUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.poi.hwpf.HWPFDocument;
 import org.apache.poi.hwpf.extractor.WordExtractor;
+import org.apache.poi.hwpf.usermodel.Range;
 import org.apache.poi.hwpf.usermodel.Table;
-import org.apache.poi.hwpf.usermodel.TableCell;
 import org.apache.poi.hwpf.usermodel.TableIterator;
 import org.apache.poi.hwpf.usermodel.TableRow;
-import org.apache.poi.openxml4j.exceptions.OpenXML4JException;
-import org.apache.poi.openxml4j.opc.PackagePart;
 import org.apache.poi.xwpf.usermodel.ICell;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.apache.poi.xwpf.usermodel.XWPFParagraph;
-import org.apache.poi.xwpf.usermodel.XWPFRun;
+import org.apache.poi.xwpf.usermodel.XWPFSDTCell;
 import org.apache.poi.xwpf.usermodel.XWPFTable;
 import org.apache.poi.xwpf.usermodel.XWPFTableCell;
 import org.apache.poi.xwpf.usermodel.XWPFTableRow;
-import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTBr;
-import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTEmpty;
-import org.openxmlformats.schemas.wordprocessingml.x2006.main.STBrType;
 
 import prerna.engine.impl.vector.VectorDatabaseCSVWriter;
-import prerna.util.Constants;
+import prerna.util.Utility;
 
+/**
+ * Reads the text of a Word document (.docx or .doc). Each paragraph with text
+ * is a row. The table rows come after the paragraphs, as {@code header=value}
+ * pairs, where the first row of each table has the headers.
+ */
 public class DocProcessor extends AbstractFileProcessor {
 
 	private static final Logger classLogger = LogManager.getLogger(DocProcessor.class);
 
+	/** A page break in the text of a .doc file. */
+	private static final char PAGE_BREAK = '\f';
+
 	/**
-	 * 
-	 * @param filePath
-	 * @param writer
+	 * Creates a processor for one document.
+	 *
+	 * @param filePath the absolute path of the Word document
+	 * @param writer   the writer that receives the text, which this class does not
+	 *                 close
 	 */
 	public DocProcessor(String filePath, VectorDatabaseCSVWriter writer) {
 		super(filePath, writer);
@@ -71,252 +77,141 @@ public class DocProcessor extends AbstractFileProcessor {
 
 	@Override
 	public void process() throws IOException {
-		FileInputStream is = null;
-		Object document = null; // Use Object to handle both types
-		try {
-			is = new FileInputStream(this.filePath);
-			String filetype = FilenameUtils.getExtension(this.filePath);
-
-			// Check the file extension to determine which document type to process
-			if (filetype.equals("doc")) {
-				document = new HWPFDocument(is);
-				processParagraphs((HWPFDocument) document);
-				processTables((HWPFDocument) document);
+		File file = new File(this.filePath);
+		try (FileInputStream is = new FileInputStream(file)) {
+			if (hasOldOfficeFormat(file)) {
+				try (HWPFDocument document = new HWPFDocument(is)) {
+					processParagraphs(document);
+					processTables(document);
+				}
 			} else {
-				document = new XWPFDocument(is);
-				processParagraphs((XWPFDocument) document);
-				processTables((XWPFDocument) document);
-				processEmbeds((XWPFDocument) document);
+				try (XWPFDocument document = new XWPFDocument(is)) {
+					WordPageNumbers pageNumbers = new WordPageNumbers(document);
+					processParagraphs(document, pageNumbers);
+					processTables(document, pageNumbers);
+				}
 			}
 		} catch (IOException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to read document {}", Utility.cleanLogString(this.filePath), e);
 			throw e;
-		} finally {
-			closeDocument(document);
-			closeInputStream(is);
-		}
-	}
-
-	private void closeDocument(Object document) {
-		if (document != null) {
-			if (document instanceof XWPFDocument) {
-				try {
-					((XWPFDocument) document).close();
-				} catch (IOException e) {
-					classLogger.error(Constants.STACKTRACE, e);
-				}
-			} else if (document instanceof HWPFDocument) {
-				try {
-					((HWPFDocument) document).close();
-				} catch (IOException e) {
-					classLogger.error(Constants.STACKTRACE, e);
-				}
-			}
-		}
-	}
-	
-
-	private void closeInputStream(FileInputStream is) {
-		if (is != null) {
-			try {
-				is.close();
-			} catch (IOException e) {
-				classLogger.error(Constants.STACKTRACE, e);
-			}
 		}
 	}
 
 	/**
-	 * 
-	 * @param document
+	 * Writes a row for each paragraph of a .docx file that has text.
+	 *
+	 * @param document    the open document
+	 * @param pageNumbers the pages of the document
 	 */
-	private void processParagraphs(XWPFDocument document) {
-		int count = 1;
-		int pageNo = 1;
+	private void processParagraphs(XWPFDocument document, WordPageNumbers pageNumbers) {
 		String source = getSource(this.filePath);
-
-		XWPFParagraph lastParaOnPage = null;
-		int pageCount = document.getProperties().getExtendedProperties().getUnderlyingProperties().getPages();
-		classLogger.debug("Total page count -->"+pageCount);
-	    
-	    List<XWPFParagraph> paragraphs = document.getParagraphs();
-	    
-		for (XWPFParagraph paragraph : paragraphs) {
+		for (XWPFParagraph paragraph : document.getParagraphs()) {
 			String text = paragraph.getText();
-			if (text != null) {
-				this.writer.writeRow(source, pageNo + "", text);
-				
+			if (!StringUtils.isBlank(text)) {
+				this.writer.writeRow(source, String.valueOf(pageNumbers.getPage(paragraph)), text);
 			}
-			lastParaOnPage = paragraph; // Assume this is the last, until a page break proves it
-			for (XWPFRun run : paragraph.getRuns()) {
-	                List<CTBr> brList = run.getCTR().getBrList();
-	                if (brList != null && !brList.isEmpty()) {
-	                    for (CTBr br : brList) {
-	                        if (br.getType() == STBrType.PAGE) {
-	                            pageNo++;
-	                        }
-	                    }
-	                } else {
-	                    List<CTEmpty> lastRenderedPageBreakList = run.getCTR().getLastRenderedPageBreakList();
-	                    if (lastRenderedPageBreakList != null) {
-	                        for (CTEmpty lastRenderedPageBreak : lastRenderedPageBreakList) {
-	                             pageNo++;
-	                        }
-	                    }
-	                }
-	            }
-			count++;
 		}
-     // Print last paragraph if no break at the end
-        if (lastParaOnPage != null) {
-        	classLogger.info("Last paragraph on Page " + pageNo);
-        }
 	}
-	/**
-	 * 
-	 * @param document
-	 */
-	private void processTables(XWPFDocument document) {
-		int count = 1;
-		int pageNo = 1;
-		String source = getSource(this.filePath);
-		
-		String [] headers = null;
-		String [] values = null;
-		boolean headerProcessed = false;
 
+	/**
+	 * Writes a row for each table row of a .docx file, below the header row.
+	 *
+	 * @param document    the open document
+	 * @param pageNumbers the pages of the document
+	 */
+	private void processTables(XWPFDocument document, WordPageNumbers pageNumbers) {
+		String source = getSource(this.filePath);
 		for (XWPFTable table : document.getTables()) {
-			List <XWPFTableRow> rows = table.getRows();
-			for(int rowIndex = 0;rowIndex < rows.size();rowIndex++)
-			{
-				XWPFTableRow row = table.getRow(rowIndex);
-				List <ICell> cells = row.getTableICells();
-				String [] processor = new String[cells.size()];
-				for(int cellIndex = 0;cellIndex < cells.size();cellIndex++)
-				{
-					ICell thisCell = cells.get(cellIndex);
-					if(thisCell instanceof XWPFTableCell)
-					{
-						processor[cellIndex] = ((XWPFTableCell)thisCell).getText();
-					}
-					//System.err.print("|" + processor[cellIndex]);
+			String[] headers = null;
+			for (XWPFTableRow row : table.getRows()) {
+				List<ICell> cells = row.getTableICells();
+				String[] values = new String[cells.size()];
+				for (int i = 0; i < values.length; i++) {
+					values[i] = getCellText(cells.get(i));
 				}
-				//System.out.println("--------------");
-				if(!headerProcessed)
-				{
-					headers = processor;
-					headerProcessed = true;
-				}
-				else
-				{
-					values = processor;
-					StringBuilder rowOut = getRow(headers, values);
-					this.writer.writeRow(source, pageNo + "", rowOut+"");
+
+				if (headers == null) {
+					headers = values;
+				} else {
+					this.writer.writeRow(source, String.valueOf(pageNumbers.getPage(row)),
+							getTableRowText(headers, values));
 				}
 			}
-			//System.err.println("=========");
-			headerProcessed = false;
-			count++;
-		}
-	}
-	
-	/**
-	 * 
-	 * @param headers
-	 * @param values
-	 * @return
-	 */
-	private StringBuilder getRow(String [] headers, String [] values) {
-		StringBuilder builder = new StringBuilder();
-		for(int valIndex = 0;valIndex < values.length; valIndex++) {
-			String header = null;
-			if(valIndex < headers.length) {
-				header = headers[valIndex];
-			} else {
-				header = headers[headers.length - 1];
-			}
-			
-			builder.append(header + "=" + values[valIndex]).append(" ");
-		}
-		return builder;
-	}
-	
-	/**
-	 * 
-	 * @param document
-	 */
-	private void processEmbeds(XWPFDocument document) {
-		try {
-			List <PackagePart> embeds = document.getAllEmbeddedParts();
-			for(int embedIndex = 0;embedIndex < embeds.size();embedIndex++)
-			{
-				PackagePart embed = embeds.get(embedIndex);
-				System.err.println(embed.getContentType());
-				System.err.println(embed.getContentTypeDetails().getParameterKeys());
-				System.err.println(embed);
-			}
-		} catch (OpenXML4JException e) {
-			classLogger.error(Constants.STACKTRACE, e);
 		}
 	}
 
+	/**
+	 * Gets the text of a table cell of a .docx file.
+	 *
+	 * @param cell the cell, which can be inside a content control, such as a
+	 *             drop-down list
+	 * @return the text
+	 */
+	private static String getCellText(ICell cell) {
+		if (cell instanceof XWPFTableCell tableCell) {
+			return tableCell.getText();
+		}
+		if (cell instanceof XWPFSDTCell controlCell) {
+			return controlCell.getContent().getText();
+		}
+		return "";
+	}
+
+	/**
+	 * Writes a row for each paragraph of a .doc file that has text. The text only
+	 * has the page breaks that the author added.
+	 *
+	 * @param document the open document
+	 * @throws IOException if the text cannot be read
+	 */
 	private void processParagraphs(HWPFDocument document) throws IOException {
-		int count = 1;
-		int pageNo = 1;
 		String source = getSource(this.filePath);
-
+		int pageNumber = 1;
 		try (WordExtractor extractor = new WordExtractor(document)) {
-			String[] paragraphs = extractor.getParagraphText();
-
-			for (String paragraph : paragraphs) {
-				if (paragraph != null && !paragraph.trim().isEmpty()) {
-					boolean isPageBreak = paragraph.contains("\f");
-					if (isPageBreak) {
-						pageNo++;
-					}
-
-					this.writer.writeRow(source, String.valueOf(pageNo), paragraph);
+			for (String paragraph : extractor.getParagraphText()) {
+				int textStart = 0;
+				while (textStart < paragraph.length() && paragraph.charAt(textStart) <= ' ') {
+					textStart++;
 				}
-
-				count++;
+				if (textStart < paragraph.length()) {
+					// only the breaks before its text move a paragraph to a later page
+					int textPage = pageNumber + StringUtils.countMatches(paragraph.substring(0, textStart), PAGE_BREAK);
+					this.writer.writeRow(source, String.valueOf(textPage), paragraph);
+				}
+				pageNumber += StringUtils.countMatches(paragraph, PAGE_BREAK);
 			}
-		} catch (IOException e) {
-			classLogger.error("Error extracting paragraphs from document", e);
-			throw e;
 		}
 	}
+
+	/**
+	 * Writes a row for each table row of a .doc file, below the header row. All
+	 * rows of a table have the page that the table starts on.
+	 *
+	 * @param document the open document
+	 */
 	private void processTables(HWPFDocument document) {
-		int count = 1;
-		int pageNo = 1;
 		String source = getSource(this.filePath);
-
-		// Use TableIterator to go through tables
-		TableIterator tableIterator = new TableIterator(document.getRange());
-
-		while (tableIterator.hasNext()) {
-			Table table = tableIterator.next();
+		TableIterator tables = new TableIterator(document.getRange());
+		while (tables.hasNext()) {
+			Table table = tables.next();
+			String textBefore = new Range(0, table.getStartOffset(), document).text();
+			int pageNumber = 1 + StringUtils.countMatches(textBefore, PAGE_BREAK);
 
 			String[] headers = null;
-			boolean headerProcessed = false;
-
 			for (int rowIndex = 0; rowIndex < table.numRows(); rowIndex++) {
 				TableRow row = table.getRow(rowIndex);
-				String[] processor = new String[row.numCells()];
-
-				for (int cellIndex = 0; cellIndex < row.numCells(); cellIndex++) {
-					TableCell cell = row.getCell(cellIndex);
-					processor[cellIndex] = cell.text(); // Use text() to get cell content
+				String[] values = new String[row.numCells()];
+				for (int cellIndex = 0; cellIndex < values.length; cellIndex++) {
+					// the text of a cell ends with a mark
+					values[cellIndex] = row.getCell(cellIndex).text().trim();
 				}
 
-				if (!headerProcessed) {
-					headers = processor; // First row as headers
-					headerProcessed = true;
+				if (headers == null) {
+					headers = values;
 				} else {
-					StringBuilder rowOut = getRow(headers, processor);
-					this.writer.writeRow(source, String.valueOf(pageNo), rowOut.toString());
+					this.writer.writeRow(source, String.valueOf(pageNumber), getTableRowText(headers, values));
 				}
 			}
-			count++;
 		}
 	}
 

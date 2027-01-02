@@ -35,6 +35,13 @@ import prerna.engine.impl.vector.VectorDatabaseCSVWriter;
  */
 public class MarkdownFileProcessor extends TextFileProcessor {
 
+	/**
+	 * Creates a processor for one Markdown file.
+	 *
+	 * @param filePath the absolute path of the file
+	 * @param writer   the writer that receives the text, which this class does not
+	 *                 close
+	 */
 	public MarkdownFileProcessor(String filePath, VectorDatabaseCSVWriter writer) {
 		super(filePath, writer);
 	}
