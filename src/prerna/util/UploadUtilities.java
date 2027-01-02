@@ -35,7 +35,6 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.sql.SQLException;
 import java.text.SimpleDateFormat;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
@@ -49,6 +48,7 @@ import java.util.Set;
 import java.util.TreeSet;
 
 import org.apache.commons.io.FileUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -60,7 +60,9 @@ import prerna.algorithm.api.SemossDataType;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityInsightUtils;
+import prerna.auth.utils.SecurityModelMetadataUtils;
 import prerna.auth.utils.SecurityProjectUtils;
+import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.AbstractDatabaseEngine;
@@ -74,6 +76,7 @@ import prerna.engine.impl.tinker.TinkerEngine;
 import prerna.engine.impl.tinker.TinkerEngine.TINKER_DRIVER;
 import prerna.io.connector.secrets.ISecrets;
 import prerna.io.connector.secrets.SecretsFactory;
+import prerna.masterdatabase.DeleteFromMasterDB;
 import prerna.om.MosfetFile;
 import prerna.poi.main.FormUtility;
 import prerna.poi.main.helper.CSVFileHelper;
@@ -88,6 +91,18 @@ import prerna.util.sql.H2QueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SQLiteQueryUtil;
 
+/**
+ * Shared steps of creating engines and projects: checks the name, makes the
+ * folders, the OWL and the smss file, registers the engine, and cleans up when
+ * a step fails. Also makes the insights that a database gets by default, and
+ * reads files that are uploaded into a database.
+ *
+ * <p>
+ * An smss file is written as a {@code .temp} file first, which the caller
+ * copies to the {@code .smss} file once the engine has opened. When the server
+ * has a secret store, the settings of the engine are written there, and the
+ * file holds little more than what identifies the engine.
+ */
 public final class UploadUtilities {
 
 	private static final Logger classLogger = LogManager.getLogger(UploadUtilities.class);
@@ -135,11 +150,11 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Used to store the temp smss in DIHelper such that we do not load via the file
-	 * watcher
-	 * 
-	 * @param temporaryNewDatabaseId
-	 * @param temporarySmssFile
+	 * Registers the smss file of an engine that is being made, so the file watcher
+	 * does not open the engine as well.
+	 *
+	 * @param temporaryNewDatabaseId the id of the new engine
+	 * @param temporarySmssFile      the path of its smss file
 	 */
 	public static void addEngineToDIHelperToIgnoreEngineWatchers(String temporaryNewDatabaseId,
 			String temporarySmssFile) {
@@ -147,40 +162,37 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Used to update DIHelper To be used when making new engine
-	 * 
-	 * @param newEngineName
-	 * @param engine
-	 * @param smssFile
+	 * Registers a new engine that is open, so it can be used right away.
+	 *
+	 * @param newEngineId   the id of the engine
+	 * @param newEngineName the name of the engine, which is not used
+	 * @param engine        the open engine
+	 * @param smssFile      the smss file of the engine
 	 */
 	public static void addEngineToDIHelper(String newEngineId, String newEngineName, IEngine engine, File smssFile) {
 		DIHelper.getInstance().setEngineProperty(newEngineId + "_" + Constants.STORE, smssFile.getAbsolutePath());
 		DIHelper.getInstance().setEngineProperty(newEngineId, engine);
-		String engineIds = (String) DIHelper.getInstance().getEngineProperty(Constants.ENGINES);
-		engineIds = engineIds + ";" + newEngineId;
-		DIHelper.getInstance().setEngineProperty(Constants.ENGINES, engineIds);
+		InternalUtility.addEngineId(newEngineId);
 	}
 
 	/**
-	 * Used to update DIHelper when making new engine and an error occurs, or
-	 * deleting engine, or syncing engine from cloud
-	 * 
-	 * @param engineIdToremove
+	 * Takes an engine out of the registry and keeps the path of its smss file, so
+	 * the engine can be opened again. Used while the engine is synced with the
+	 * cloud.
+	 *
+	 * @param engineIdToremove the id of the engine
 	 */
 	public static void removeEngineExcludingSMSSFromDIHelper(String engineIdToremove) {
 		DIHelper.getInstance().removeEngineProperty(engineIdToremove);
-		String engineIds = (String) DIHelper.getInstance().getEngineProperty(Constants.ENGINES);
-		engineIds = engineIds.replace(";" + engineIdToremove + ";", ";");
-		engineIds = engineIds.replace(";" + engineIdToremove, "");
-		engineIds = engineIds.replace(engineIdToremove + ";", "");
-		DIHelper.getInstance().setEngineProperty(Constants.ENGINES, engineIds);
+		InternalUtility.removeEngineId(engineIdToremove);
 	}
 
 	/**
-	 * Used to update DIHelper when making new engine and an error occurs or
-	 * deleting engine
-	 * 
-	 * @param engineIdToRemove
+	 * Takes an engine out of the registry, together with the path of its smss file
+	 * and the secret values recorded for it. Used when the engine is deleted or
+	 * could not be made.
+	 *
+	 * @param engineIdToRemove the id of the engine
 	 */
 	public static void removeEngineFromDIHelper(String engineIdToRemove) {
 		removeEngineExcludingSMSSFromDIHelper(engineIdToRemove);
@@ -189,84 +201,174 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Used to update DIHelper when making new project and an error occurs or
-	 * deleting an engine
-	 * 
-	 * @param projectIdToRemove
+	 * Takes a project out of the registry and keeps the path of its smss file, so
+	 * the project can be opened again. Used while the project is synced with the
+	 * cloud.
+	 *
+	 * @param projectIdToRemove the id of the project
 	 */
 	public static void removeProjectExcludingSMSSFromDIHelper(String projectIdToRemove) {
 		DIHelper.getInstance().removeProjectProperty(projectIdToRemove);
-		String projectIds = (String) DIHelper.getInstance().getProjectProperty(Constants.PROJECTS);
-		projectIds = projectIds.replace(";" + projectIdToRemove + ";", ";");
-		projectIds = projectIds.replace(";" + projectIdToRemove, "");
-		projectIds = projectIds.replace(projectIdToRemove + ";", "");
-		DIHelper.getInstance().setProjectProperty(Constants.PROJECTS, projectIds);
+		InternalUtility.removeProjectId(projectIdToRemove);
 	}
 
 	/**
-	 * Used to update DIHelper when making new project and an error occurs or
-	 * deleting an engine
-	 * 
-	 * @param projectIdToRemove
+	 * Takes a project out of the registry, together with the path of its smss file
+	 * and the secret values recorded for it. Used when the project is deleted or
+	 * could not be made.
+	 *
+	 * @param projectIdToRemove the id of the project
 	 */
 	public static void removeProjectFromDIHelper(String projectIdToRemove) {
 		SecretRedactor.forgetSecrets(projectIdToRemove);
 		DIHelper.getInstance().removeProjectProperty(projectIdToRemove + "_" + Constants.STORE);
-		DIHelper.getInstance().removeProjectProperty(projectIdToRemove);
-		String projectIds = (String) DIHelper.getInstance().getProjectProperty(Constants.PROJECTS);
-		projectIds = projectIds.replace(";" + projectIdToRemove + ";", ";");
-		projectIds = projectIds.replace(";" + projectIdToRemove, "");
-		projectIds = projectIds.replace(projectIdToRemove + ";", "");
-		DIHelper.getInstance().setProjectProperty(Constants.PROJECTS, projectIds);
+		removeProjectExcludingSMSSFromDIHelper(projectIdToRemove);
 	}
 
 	/**
-	 * Delete all the corresponding files that are generated from the upload the
-	 * failed
-	 * 
-	 * @param engine
-	 * @param storageId
-	 * @param tempSmss
-	 * @param smssFile
-	 * @param specificEngineFolder
+	 * Removes what was made for an engine whose creation failed: closes the engine,
+	 * deletes its copy in cloud storage, its rows in the security and local master
+	 * databases, its files and its secrets, and takes it out of the registry. A
+	 * step that fails is logged and not thrown, and the steps after it still run.
+	 * The secrets are found by the type of the engine, so without the engine they
+	 * stay in the secret store, which is logged too.
+	 *
+	 * @param user                 the user who was making the engine
+	 * @param engine               the engine, or null when it was not made yet
+	 * @param engineId             the id of the engine
+	 * @param tempSmss             the temporary smss file, or null
+	 * @param smssFile             the smss file, or null
+	 * @param specificEngineFolder the folder of the engine, or null
 	 */
-	public static void cleanUpCreateNewError(IEngine engine, String engineId, File tempSmss, File smssFile,
+	public static void cleanUpCreateNewError(User user, IEngine engine, String engineId, File tempSmss, File smssFile,
 			File specificEngineFolder) {
+		// close the engine so we can delete it
+		closeFailedEngine(engine, engineId);
+		// an engine that holds its files open is closed while it is pushed to cloud
+		// storage, and then opened again as another object
+		IEngine reopenedEngine = InternalUtility.getLoadedEngine(engineId);
+		if (reopenedEngine != engine) {
+			closeFailedEngine(reopenedEngine, engineId);
+		}
+
+		deleteFailedEngineRecords(user, engine, engineId);
+
+		for (File file : new File[] { tempSmss, smssFile, specificEngineFolder }) {
+			if (file != null && file.exists()) {
+				try {
+					FileUtils.forceDelete(file);
+				} catch (Exception e) {
+					classLogger.error("Failed to delete {} of engine {} whose creation failed", file, engineId, e);
+				}
+			}
+		}
+
 		try {
-			// close the engine so we can delete it
-			if (engine != null) {
-				engine.close();
-			}
-
-			// delete the .temp file
-			if (tempSmss != null && tempSmss.exists()) {
-				FileUtils.forceDelete(tempSmss);
-			}
-			// delete the .smss file
-			if (smssFile != null && smssFile.exists()) {
-				FileUtils.forceDelete(smssFile);
-			}
-			if (specificEngineFolder != null && specificEngineFolder.exists()) {
-				FileUtils.forceDelete(specificEngineFolder);
-			}
-
 			UploadUtilities.removeEngineFromDIHelper(engineId);
+		} catch (Exception e) {
+			classLogger.error("Failed to take engine {} whose creation failed out of the registry", engineId, e);
+		}
 
-			// remove from secret store
+		// remove from secret store
+		try {
 			ISecrets secretStore = SecretsFactory.getSecretConnector();
 			if (secretStore != null) {
-				secretStore.deleteEngineSecrets(engine.getCatalogType(), engine.getEngineId(), engine.getEngineName());
+				if (engine == null) {
+					classLogger.warn("The type of engine {} is not known, so its secrets stay in the secret store",
+							engineId);
+				} else {
+					String engineName = engine.getEngineName();
+					if (engineName == null && specificEngineFolder != null) {
+						// an engine reads its name when it opens; before that, the name is
+						// only in its folder, which is called name__id
+						engineName = Strings.CS.removeEnd(specificEngineFolder.getName(), "__" + engineId);
+					}
+					secretStore.deleteEngineSecrets(engine.getCatalogType(), engineId, engineName);
+				}
 			}
 		} catch (Exception e) {
-			classLogger.error("Error during engine creation cleanup for engine id {}: {}", engineId, e.getMessage(), e);
+			classLogger.error("Failed to delete the secrets of engine {} whose creation failed", engineId, e);
 		}
 	}
 
 	/**
-	 * Update local master
-	 * 
-	 * @param databaseId
-	 * @throws Exception
+	 * Closes an engine whose creation failed, so its files can be deleted. A
+	 * failure is logged and not thrown.
+	 *
+	 * @param engine   the engine, or null when there is none to close
+	 * @param engineId the id of the engine
+	 */
+	private static void closeFailedEngine(IEngine engine, String engineId) {
+		if (engine == null) {
+			return;
+		}
+		try {
+			engine.close();
+		} catch (Exception e) {
+			classLogger.error("Failed to close engine {} whose creation failed", engineId, e);
+		}
+	}
+
+	/**
+	 * Deletes an engine whose creation failed from cloud storage, the security
+	 * database, for a model its metadata, and for a database the local master
+	 * database. A failure is logged and not thrown.
+	 *
+	 * @param user     the user who was making the engine
+	 * @param engine   the engine, or null when it was not made yet
+	 * @param engineId the id of the engine
+	 */
+	private static void deleteFailedEngineRecords(User user, IEngine engine, String engineId) {
+		if (engine == null) {
+			// nothing is recorded about an engine before it is made
+			return;
+		}
+		boolean inSecurityDatabase = false;
+		try {
+			inSecurityDatabase = SecurityEngineUtils.containsEngineId(engineId);
+		} catch (Exception e) {
+			classLogger.error("Failed to look for engine {} whose creation failed in the security database", engineId,
+					e);
+		}
+		if (inSecurityDatabase) {
+			// an engine is only pushed once it is in the security database
+			try {
+				ClusterUtil.deleteEngine(engineId, engine.getCatalogType());
+			} catch (Exception e) {
+				classLogger.error("Failed to delete engine {} whose creation failed from cloud storage", engineId, e);
+			}
+			try {
+				SecurityEngineUtils.deleteEngine(user, engineId);
+			} catch (Exception e) {
+				classLogger.error("Failed to delete engine {} whose creation failed from the security database",
+						engineId, e);
+			}
+		}
+		if (engine.getCatalogType() == IEngine.CATALOG_TYPE.DATABASE) {
+			try {
+				new DeleteFromMasterDB().deleteEngineRDBMS(engineId);
+			} catch (Exception e) {
+				classLogger.error("Failed to delete database {} whose creation failed from the local master", engineId,
+						e);
+			}
+		} else if (engine.getCatalogType() == IEngine.CATALOG_TYPE.MODEL) {
+			// a model reads its metadata when it opens, so its metadata is saved before
+			// the model is in the security database
+			try {
+				SecurityModelMetadataUtils.deleteModelMetadata(engineId);
+			} catch (Exception e) {
+				classLogger.error("Failed to delete the metadata of model {} whose creation failed", engineId, e);
+			}
+		}
+	}
+
+	/**
+	 * Adds a new database to the local master, which holds the metadata of all
+	 * databases, and to the security database.
+	 *
+	 * @param databaseId the id of the database
+	 * @param user       the user who made the database
+	 * @throws Exception when the database cannot be added
 	 */
 	public static void updateMetadata(String databaseId, User user) throws Exception {
 		InternalUtility.synchronizeEngineMetadata(databaseId);
@@ -280,7 +382,7 @@ public final class UploadUtilities {
 	 * folder name, and no engine folder has the same name.
 	 *
 	 * @param engineType the engine's type, which picks its base folder
-	 * @param user       the user making the engine
+	 * @param user       the user making the engine, which is not used
 	 * @param engineName the engine's name
 	 * @param engineId   the engine's id
 	 * @throws IllegalArgumentException when the name or the id is not valid
@@ -310,12 +412,12 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Generate the engine folder and return the folder
-	 * 
-	 * @param engineType
-	 * @param engineId
-	 * @param engineName
-	 * @return
+	 * Makes the folder of an engine when it does not exist.
+	 *
+	 * @param engineType the type of the engine, which picks the base folder
+	 * @param engineId   the id of the engine
+	 * @param engineName the name of the engine
+	 * @return the folder
 	 */
 	public static File generateSpecificEngineFolder(IEngine.CATALOG_TYPE engineType, String engineId,
 			String engineName) {
@@ -326,12 +428,12 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Generate the engine assets folder and return the folder
-	 * 
-	 * @param engineType
-	 * @param engineId
-	 * @param engineName
-	 * @return
+	 * Makes the assets folder of an engine when it does not exist.
+	 *
+	 * @param engineType the type of the engine, which picks the base folder
+	 * @param engineId   the id of the engine
+	 * @param engineName the name of the engine
+	 * @return the folder
 	 */
 	public static File generateSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE engineType, String engineId,
 			String engineName) {
@@ -342,10 +444,14 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Generate an empty OWL file based on the database name
-	 * 
-	 * @param databaseName
-	 * @return
+	 * Makes an empty OWL file in the assets folder of an engine, named after the
+	 * engine. An OWL file that is already there is emptied.
+	 *
+	 * @param engineType the type of the engine, which picks the base folder
+	 * @param engineId   the id of the engine, which names the file when there is no
+	 *                   name
+	 * @param engineName the name of the engine, or null
+	 * @return the file
 	 */
 	public static File generateOwlFile(IEngine.CATALOG_TYPE engineType, String engineId, String engineName) {
 		String owlLocation = EngineUtility.getSpecificEngineAssetsFolder(engineType, engineId, engineName) + "/";
@@ -360,9 +466,12 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * 
-	 * @param owlLocation
-	 * @return
+	 * Writes an RDF/XML file without statements, and the folder it is in when that
+	 * does not exist. A file that is already there is replaced. A failure is logged
+	 * and not thrown.
+	 *
+	 * @param owlLocation the path of the file
+	 * @return the file
 	 */
 	public static File generateEmptyRDFXMLFile(String owlLocation) {
 		File owlFile = new File(owlLocation);
@@ -374,7 +483,7 @@ public final class UploadUtilities {
 				}
 				owlFile.createNewFile();
 			} catch (IOException e) {
-				classLogger.error("Failed to create empty OWL file at {}: {}", owlLocation, e.getMessage(), e);
+				classLogger.error("Failed to create empty OWL file at {}", Utility.cleanLogString(owlLocation), e);
 			}
 		}
 		try (FileWriter writer = new FileWriter(owlFile); BufferedWriter bufferedWriter = new BufferedWriter(writer);) {
@@ -389,18 +498,23 @@ public final class UploadUtilities {
 			bufferedWriter.write("</rdf:RDF>");
 			bufferedWriter.flush();
 		} catch (IOException e) {
-			classLogger.error("Failed to write RDF/XML content to OWL file at {}: {}", owlLocation, e.getMessage(), e);
+			classLogger.error("Failed to write RDF/XML content to OWL file at {}", Utility.cleanLogString(owlLocation),
+					e);
 		}
 
 		return owlFile;
 	}
 
 	/**
-	 * 
-	 * @param owlEngine
-	 * @param nodeProps
-	 * @param descriptions
-	 * @param logicalNames
+	 * Adds the descriptions and logical names of tables and their properties to the
+	 * OWL. A table or property that is not in the OWL is logged and left out.
+	 *
+	 * @param owlEngine    the OWL, with the tables and properties already in it
+	 * @param nodeProps    the properties of each table
+	 * @param descriptions the description of each table or column by its name, or
+	 *                     null for none
+	 * @param logicalNames the other names of each table or column by its name, or
+	 *                     null for none
 	 */
 	public static void insertOwlMetadataToGraphicalEngine(WriteOWLEngine owlEngine, Map<String, List<String>> nodeProps,
 			Map<String, String> descriptions, Map<String, List<String>> logicalNames) {
@@ -416,7 +530,8 @@ public final class UploadUtilities {
 			// this is just to grab the concept
 			String tablePhysicalUri = conceptHash.get(table);
 			if (tablePhysicalUri == null) {
-				System.err.println("Error with adding owl metadata on upload");
+				classLogger.warn("Table {} is not in the OWL, so its descriptions and logical names are left out",
+						Utility.cleanLogString(table));
 				continue;
 			}
 
@@ -436,7 +551,9 @@ public final class UploadUtilities {
 					String property = properties.get(i);
 					String propertyPhysicaluri = propHash.get(table + "%" + property);
 					if (propertyPhysicaluri == null) {
-						System.err.println("Error with adding owl metadata on upload");
+						classLogger.warn(
+								"Property {} of table {} is not in the OWL, so its descriptions and logical names are left out",
+								Utility.cleanLogString(property), Utility.cleanLogString(table));
 						continue;
 					}
 
@@ -455,12 +572,16 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * 
-	 * @param owlEngine
-	 * @param tableName
-	 * @param headers
-	 * @param descriptions
-	 * @param logicalNames
+	 * Adds the descriptions and logical names of the columns of one table to the
+	 * OWL. A column that is not in the OWL is logged and left out.
+	 *
+	 * @param owlEngine    the OWL, with the table and its columns already in it
+	 * @param tableName    the table
+	 * @param headers      the columns
+	 * @param descriptions the description of each table or column by its name, or
+	 *                     null for none
+	 * @param logicalNames the other names of each table or column by its name, or
+	 *                     null for none
 	 */
 	public static void insertFlatOwlMetadata(WriteOWLEngine owlEngine, String tableName, String[] headers,
 			Map<String, String> descriptions, Map<String, List<String>> logicalNames) {
@@ -475,7 +596,9 @@ public final class UploadUtilities {
 			String property = headers[i];
 			String propertyPhysicaluri = propHash.get(tableName + "%" + property);
 			if (propertyPhysicaluri == null) {
-				System.err.println("Error with adding owl metadata on upload");
+				classLogger.warn(
+						"Property {} of table {} is not in the OWL, so its descriptions and logical names are left out",
+						Utility.cleanLogString(property), Utility.cleanLogString(tableName));
 				continue;
 			}
 
@@ -496,19 +619,25 @@ public final class UploadUtilities {
 	 */
 
 	/**
-	 * Create a temporary smss file for a rdbms engine
-	 * 
-	 * @param databaseId
-	 * @param databaseName
-	 * @param owlFile
-	 * @param rdbmsType
-	 * @param file
-	 * @return
-	 * @throws IOException
-	 * @throws SQLException
+	 * Writes the temporary smss file of a relational database that is kept in a
+	 * file in the engine folder, which is H2 or SQLite. It is opened as the user sa
+	 * with an empty password.
+	 *
+	 * @param databaseId   the id of the database
+	 * @param databaseName the name of the database
+	 * @param owlFile      the OWL of the database
+	 * @param rdbmsType    the type of the database, H2 or SQLite
+	 * @param file         not used
+	 * @return the file
+	 * @throws IOException              when the file cannot be written
+	 * @throws IllegalArgumentException when the type is not H2 or SQLite
 	 */
 	public static File createTemporaryFileBasedRdbmsSmss(String databaseId, String databaseName, File owlFile,
 			RdbmsTypeEnum rdbmsType, String file) throws IOException {
+		if (rdbmsType != RdbmsTypeEnum.H2_DB && rdbmsType != RdbmsTypeEnum.SQLITE) {
+			throw new IllegalArgumentException(
+					"Unsupported rdbms type " + (rdbmsType == null ? null : rdbmsType.getLabel()));
+		}
 
 		Map<String, Object> properties = new HashMap<>();
 		properties.put(Constants.USERNAME, "sa");
@@ -516,22 +645,21 @@ public final class UploadUtilities {
 
 		String connectionUrl = rdbmsType == RdbmsTypeEnum.H2_DB ? H2QueryUtil.BASE_H2_FILE_CONNECTION
 				: SQLiteQueryUtil.BASE_SQLITE_FILE_CONNECTION;
-		if (connectionUrl == null) {
-			throw new IllegalArgumentException("Unsupported rdbms type " + rdbmsType.getLabel());
-		}
 		return createTemporaryExternalRdbmsSmss(databaseId, databaseName, owlFile, RDBMSNativeEngine.class.getName(),
 				rdbmsType, connectionUrl, properties, Map.of());
 	}
 
 	/**
-	 * Create a temporary smss file for a tinker database
-	 * 
-	 * @param databaseId
-	 * @param databaseName
-	 * @param owlFile
-	 * @param tinkerDriverType
-	 * @return
-	 * @throws IOException
+	 * Writes the temporary smss file of a graph database whose file is made in the
+	 * engine folder. When there is a secret store, the settings go in there and not
+	 * in the file.
+	 *
+	 * @param databaseId       the id of the database
+	 * @param databaseName     the name of the database, which also names its file
+	 * @param owlFile          the OWL of the database
+	 * @param tinkerDriverType the kind of graph file, which is also its extension
+	 * @return the file
+	 * @throws IOException when the file cannot be written
 	 */
 	public static File createTemporaryTinkerSmss(String databaseId, String databaseName, File owlFile,
 			TINKER_DRIVER tinkerDriverType) throws IOException {
@@ -540,10 +668,7 @@ public final class UploadUtilities {
 
 		String dbTempSmssLoc = getEngineTempSmssLoc(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName);
 
-		// i am okay with deleting the .temp if it exists
-		// we dont leave this around
-		// and they should be deleted after loading
-		// so ideally this would never happen...
+		// a .temp file left from an earlier try is replaced
 		File dbTempSmss = new File(dbTempSmssLoc);
 		if (dbTempSmss.exists()) {
 			dbTempSmss.delete();
@@ -560,7 +685,7 @@ public final class UploadUtilities {
 
 			// tinker-specific properties
 			// basefolder/db/engine/engine.driverTypeExtension
-			String tinkerFilePath = " @BaseFolder@" + DIR_SEPARATOR + "db" + DIR_SEPARATOR + "@ENGINE@" + DIR_SEPARATOR
+			String tinkerFilePath = "@BaseFolder@" + DIR_SEPARATOR + "db" + DIR_SEPARATOR + "@ENGINE@" + DIR_SEPARATOR
 					+ databaseName + "." + tinkerDriverType;
 			if (tinkerFilePath.contains("\\")) {
 				tinkerFilePath = tinkerFilePath.replace("\\", "/");
@@ -575,7 +700,7 @@ public final class UploadUtilities {
 				properties.put(Constants.TINKER_DRIVER, tinkerDriverType);
 				properties.put(Constants.TINKER_FILE, tinkerFilePath);
 
-				secretStore.writeEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
+				writeEngineSecrets(secretStore, IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
 			} else {
 				bufferedWriter.write(newLine);
 				writeSmssProperty(bufferedWriter, Constants.TINKER_DRIVER, tinkerDriverType);
@@ -583,24 +708,27 @@ public final class UploadUtilities {
 			}
 			writeSmssProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
 		} catch (IOException ex) {
-			classLogger.error("Failed to write Tinker database smss file for database {}: {}", databaseName,
-					ex.getMessage(), ex);
-			throw new IOException("Could not generate database smss file");
+			classLogger.error("Failed to write Tinker database smss file for database {}",
+					Utility.cleanLogString(databaseName), ex);
+			throw new IOException("Could not generate database smss file", ex);
 		}
 
 		return dbTempSmss;
 	}
 
 	/**
-	 * Create a temporary smss file for a rdf database
-	 * 
-	 * @param thisEngine
-	 * @param databaseId
-	 * @param databaseName
-	 * @param owlFile
-	 * @param baseUri
-	 * @return
-	 * @throws IOException
+	 * Writes the temporary smss file of an RDF database. When there is a secret
+	 * store, the settings go in there and not in the file, except for the default
+	 * settings of a BigDataEngine.
+	 *
+	 * @param thisEngine   the engine, whose class the file names
+	 * @param databaseId   the id of the database
+	 * @param databaseName the name of the database, which also names its data file
+	 * @param owlFile      the OWL of the database
+	 * @param baseUri      the URI that the URIs of its instances start with
+	 * @return the file
+	 * @throws IOException when the file cannot be written, or the default settings
+	 *                     of a BigDataEngine cannot be read
 	 */
 	public static File createTemporaryRdfSmss(IEngine thisEngine, String databaseId, String databaseName, File owlFile,
 			String baseUri) throws IOException {
@@ -609,10 +737,7 @@ public final class UploadUtilities {
 
 		String dbTempSmssLoc = getEngineTempSmssLoc(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName);
 
-		// i am okay with deleting the .temp if it exists
-		// we dont leave this around
-		// and they should be deleted after loading
-		// so ideally this would never happen...
+		// a .temp file left from an earlier try is replaced
 		File dbTempSmss = new File(dbTempSmssLoc);
 		if (dbTempSmss.exists()) {
 			dbTempSmss.delete();
@@ -661,7 +786,7 @@ public final class UploadUtilities {
 					properties.put(Constants.RDF_FILE_TYPE, "RDF/XML");
 				}
 
-				secretStore.writeEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
+				writeEngineSecrets(secretStore, IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
 			} else {
 				bufferedWriter.write(newLine);
 				writeSmssProperty(bufferedWriter, Constants.RDF_FILE_BASE_URI, baseUri);
@@ -693,26 +818,31 @@ public final class UploadUtilities {
 			}
 			writeSmssProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
 		} catch (IOException e) {
-			classLogger.error("Failed to write RDF database smss file for database {}: {}", databaseName,
-					e.getMessage(), e);
-			throw new IOException("Could not generate temporary smss file for database");
+			classLogger.error("Failed to write RDF database smss file for database {}",
+					Utility.cleanLogString(databaseName), e);
+			throw new IOException("Could not generate temporary smss file for database", e);
 		}
 
 		return dbTempSmss;
 	}
 
 	/**
-	 * Generate a tinker smss
-	 * 
-	 * @param databaseId
-	 * @param databaseName
-	 * @param owlFile
-	 * @param tinkerFilePath
-	 * @param typeMap
-	 * @param nameMap
-	 * @param tinkerDriverType
-	 * @return
-	 * @throws IOException
+	 * Writes the temporary smss file of a graph database for a graph file that
+	 * already exists. The folder of the graph file is written as the engine folder,
+	 * so the file has to be in there. When there is a secret store, the settings go
+	 * in there and not in the file.
+	 *
+	 * @param databaseId       the id of the database
+	 * @param databaseName     the name of the database
+	 * @param owlFile          the OWL of the database
+	 * @param tinkerFilePath   the path of the graph file, with its folder
+	 * @param typeMap          the property that holds the type of a vertex, by
+	 *                         type; not written when the label is used
+	 * @param nameMap          the property that holds the name of a vertex, by type
+	 * @param tinkerDriverType the kind of graph file
+	 * @param useLabel         whether the label of a vertex is its type
+	 * @return the file
+	 * @throws IOException when the file cannot be written
 	 */
 	public static File createTemporaryExternalTinkerSmss(String databaseId, String databaseName, File owlFile,
 			String tinkerFilePath, Map<String, String> typeMap, Map<String, String> nameMap,
@@ -722,10 +852,7 @@ public final class UploadUtilities {
 
 		String dbTempSmssLoc = getEngineTempSmssLoc(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName);
 
-		// i am okay with deleting the .temp if it exists
-		// we dont leave this around
-		// and they should be deleted after loading
-		// so ideally this would never happen...
+		// a .temp file left from an earlier try is replaced
 		File dbTempSmss = new File(dbTempSmssLoc);
 		if (dbTempSmss.exists()) {
 			dbTempSmss.delete();
@@ -766,7 +893,7 @@ public final class UploadUtilities {
 				}
 				properties.put(Constants.NAME_MAP, GSON.toJson(nameMap));
 
-				secretStore.writeEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
+				writeEngineSecrets(secretStore, IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
 			} else {
 				bufferedWriter.write(newLine);
 				writeSmssProperty(bufferedWriter, Constants.TINKER_FILE, tinkerFilePath);
@@ -784,29 +911,30 @@ public final class UploadUtilities {
 			}
 			writeSmssProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
 		} catch (IOException ex) {
-			classLogger.error("Failed to write external Tinker database smss file for database {}: {}", databaseName,
-					ex.getMessage(), ex);
-			throw new IOException("Could not generate database smss file");
+			classLogger.error("Failed to write external Tinker database smss file for database {}",
+					Utility.cleanLogString(databaseName), ex);
+			throw new IOException("Could not generate database smss file", ex);
 		}
 
 		return dbTempSmss;
 	}
 
 	/**
-	 * Create a temporary smss file for an external rdbms database
-	 * 
-	 * @param databaseId
-	 * @param databaseName
-	 * @param owlFile
-	 * @param dbClassName
-	 * @param dbType
-	 * @param connectionUrl
-	 * @param username
-	 * @param password
-	 * @param jdbcPropertiesMap
-	 * @return
-	 * @throws IOException
-	 * @throws SQLException
+	 * Writes the temporary smss file of a relational database that a connection
+	 * leads to. When there is a secret store, the connection details go in there
+	 * and not in the file.
+	 *
+	 * @param databaseId        the id of the database
+	 * @param databaseName      the name of the database
+	 * @param owlFile           the OWL of the database
+	 * @param dbClassName       the class of the engine
+	 * @param dbType            the type of the database
+	 * @param connectionUrl     the JDBC URL
+	 * @param connectionDetails the connection details by their name; reserved names
+	 *                          are taken out of this map
+	 * @param jdbcPropertiesMap more settings for the driver
+	 * @return the file
+	 * @throws IOException when the file cannot be written
 	 */
 	public static File createTemporaryExternalRdbmsSmss(String databaseId, String databaseName, File owlFile,
 			String dbClassName, RdbmsTypeEnum dbType, String connectionUrl, Map<String, Object> connectionDetails,
@@ -817,10 +945,7 @@ public final class UploadUtilities {
 
 		String dbTempSmssLoc = getEngineTempSmssLoc(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName);
 
-		// i am okay with deleting the .temp if it exists
-		// we dont leave this around
-		// and they should be deleted after loading
-		// so ideally this would never happen...
+		// a .temp file left from an earlier try is replaced
 		File dbTempSmss = new File(dbTempSmssLoc);
 		if (dbTempSmss.exists()) {
 			dbTempSmss.delete();
@@ -850,7 +975,7 @@ public final class UploadUtilities {
 				Map<String, Object> properties = new HashMap<>();
 				properties.put(Constants.ENGINE, databaseId);
 				properties.put(Constants.ENGINE_ALIAS, databaseName);
-				properties.put(Constants.ENGINE_TYPE, TinkerEngine.class.getName());
+				properties.put(Constants.ENGINE_TYPE, dbClassName);
 				properties.put(Constants.OWL, owlFile.getName());
 				properties.put(Constants.RDBMS_TYPE, dbType.getLabel());
 				properties.put(Constants.DRIVER, dbType.getDriver());
@@ -865,7 +990,7 @@ public final class UploadUtilities {
 					properties.put(key, jdbcPropertiesMap.get(key));
 				}
 
-				secretStore.writeEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
+				writeEngineSecrets(secretStore, IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
 			} else {
 				writeSmssProperty(bufferedWriter, Constants.DRIVER, dbType.getDriver());
 				// just write everything to the smss file
@@ -893,25 +1018,30 @@ public final class UploadUtilities {
 			}
 			writeSmssProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
 		} catch (IOException e) {
-			classLogger.error("Failed to write external RDBMS database smss file for database {}: {}", databaseName,
-					e.getMessage(), e);
-			throw new IOException("Could not generate temporary smss file for database");
+			classLogger.error("Failed to write external RDBMS database smss file for database {}",
+					Utility.cleanLogString(databaseName), e);
+			throw new IOException("Could not generate temporary smss file for database", e);
 		}
 
 		return dbTempSmss;
 	}
 
 	/**
+	 * Writes the temporary smss file of a database that R reads from a file in the
+	 * engine folder. When there is a secret store, the settings go in there and not
+	 * in the file.
 	 *
-	 * @param databaseId
-	 * @param databaseName
-	 * @param owlFile
-	 * @param fileName
-	 * @param newHeaders
-	 * @param dataTypesMap
-	 * @param additionalDataTypeMap
-	 * @return
-	 * @throws IOException
+	 * @param databaseId            the id of the database
+	 * @param databaseName          the name of the database
+	 * @param owlFile               the OWL of the database
+	 * @param fileName              the name of the data file
+	 * @param newHeaders            the header to use for each header of the file,
+	 *                              or null for the ones in the file
+	 * @param dataTypesMap          the type of each column, or null
+	 * @param additionalDataTypeMap more on the type of a column, such as the format
+	 *                              of a date, or null
+	 * @return the file
+	 * @throws IOException when the file cannot be written
 	 */
 	public static File createTemporaryRSmss(String databaseId, String databaseName, File owlFile, String fileName,
 			Map<String, String> newHeaders, Map<String, String> dataTypesMap, Map<String, String> additionalDataTypeMap)
@@ -921,10 +1051,7 @@ public final class UploadUtilities {
 
 		String dbTempSmssLoc = getEngineTempSmssLoc(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName);
 
-		// i am okay with deleting the .temp if it exists
-		// we dont leave this around
-		// and they should be deleted after loading
-		// so ideally this would never happen...
+		// a .temp file left from an earlier try is replaced
 		File dbTempSmss = new File(dbTempSmssLoc);
 		if (dbTempSmss.exists()) {
 			dbTempSmss.delete();
@@ -944,7 +1071,7 @@ public final class UploadUtilities {
 				Map<String, Object> properties = new HashMap<>();
 				properties.put(Constants.ENGINE, databaseId);
 				properties.put(Constants.ENGINE_ALIAS, databaseName);
-				properties.put(Constants.ENGINE_TYPE, TinkerEngine.class.getName());
+				properties.put(Constants.ENGINE_TYPE, engineClassName);
 				properties.put(Constants.OWL, owlFile.getName());
 
 				properties.put(AbstractDatabaseEngine.DATA_FILE, dataFile.replace('\\', '/'));
@@ -959,7 +1086,7 @@ public final class UploadUtilities {
 					properties.put(Constants.ADDITIONAL_DATA_TYPES, GSON.toJson(additionalDataTypeMap));
 				}
 
-				secretStore.writeEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
+				writeEngineSecrets(secretStore, IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
 			} else {
 				bufferedWriter.write(newLine);
 				writeSmssProperty(bufferedWriter, AbstractDatabaseEngine.DATA_FILE, dataFile.replace('\\', '/'));
@@ -977,23 +1104,25 @@ public final class UploadUtilities {
 			}
 			writeSmssProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
 		} catch (IOException e) {
-			classLogger.error("Failed to write R native engine smss file for database {}: {}", databaseName,
-					e.getMessage(), e);
-			throw new IOException("Could not generate temporary smss file for database");
+			classLogger.error("Failed to write R native engine smss file for database {}",
+					Utility.cleanLogString(databaseName), e);
+			throw new IOException("Could not generate temporary smss file for database", e);
 		}
 
 		return dbTempSmss;
 	}
 
 	/**
-	 * Create a temporary smss file for storage engine
-	 * 
-	 * @param engineId
-	 * @param engineName
-	 * @param className
-	 * @param properties
-	 * @return
-	 * @throws IOException
+	 * Writes the temporary smss file of a storage engine.
+	 *
+	 * @param engineId   the id of the engine
+	 * @param engineName the name of the engine
+	 * @param className  the class of the engine
+	 * @param properties the settings by their name, or null for none
+	 * @return the file
+	 * @throws IOException when the file cannot be written
+	 * @see #createTemporaryEngineSmss(IEngine.CATALOG_TYPE, String, String, String,
+	 *      Map)
 	 */
 	public static File createTemporaryStorageSmss(String engineId, String engineName, String className,
 			Map<String, Object> properties) throws IOException {
@@ -1001,14 +1130,16 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Create a temporary smss file for model engine
-	 * 
-	 * @param engineId
-	 * @param engineName
-	 * @param className
-	 * @param properties
-	 * @return
-	 * @throws IOException
+	 * Writes the temporary smss file of a model engine.
+	 *
+	 * @param engineId   the id of the engine
+	 * @param engineName the name of the engine
+	 * @param className  the class of the engine
+	 * @param properties the settings by their name, or null for none
+	 * @return the file
+	 * @throws IOException when the file cannot be written
+	 * @see #createTemporaryEngineSmss(IEngine.CATALOG_TYPE, String, String, String,
+	 *      Map)
 	 */
 	public static File createTemporaryModelSmss(String engineId, String engineName, String className,
 			Map<String, Object> properties) throws IOException {
@@ -1016,14 +1147,16 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Create a temporary smss file for a vector engine
-	 * 
-	 * @param engineId
-	 * @param engineName
-	 * @param className
-	 * @param properties
-	 * @return
-	 * @throws IOException
+	 * Writes the temporary smss file of a vector database engine.
+	 *
+	 * @param engineId   the id of the engine
+	 * @param engineName the name of the engine
+	 * @param className  the class of the engine
+	 * @param properties the settings by their name, or null for none
+	 * @return the file
+	 * @throws IOException when the file cannot be written
+	 * @see #createTemporaryEngineSmss(IEngine.CATALOG_TYPE, String, String, String,
+	 *      Map)
 	 */
 	public static File createTemporaryVectorDatabaseSmss(String engineId, String engineName, String className,
 			Map<String, Object> properties) throws IOException {
@@ -1031,14 +1164,16 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Create a temporary smss file for function engine
-	 * 
-	 * @param engineId
-	 * @param engineName
-	 * @param className
-	 * @param properties
-	 * @return
-	 * @throws IOException
+	 * Writes the temporary smss file of a function engine.
+	 *
+	 * @param engineId   the id of the engine
+	 * @param engineName the name of the engine
+	 * @param className  the class of the engine
+	 * @param properties the settings by their name, or null for none
+	 * @return the file
+	 * @throws IOException when the file cannot be written
+	 * @see #createTemporaryEngineSmss(IEngine.CATALOG_TYPE, String, String, String,
+	 *      Map)
 	 */
 	public static File createTemporaryFunctionSmss(String engineId, String engineName, String className,
 			Map<String, Object> properties) throws IOException {
@@ -1046,14 +1181,16 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Create a temporary smss file for guardrail engine
-	 * 
-	 * @param engineId
-	 * @param engineName
-	 * @param className
-	 * @param properties
-	 * @return
-	 * @throws IOException
+	 * Writes the temporary smss file of a guardrail engine.
+	 *
+	 * @param engineId   the id of the engine
+	 * @param engineName the name of the engine
+	 * @param className  the class of the engine
+	 * @param properties the settings by their name, or null for none
+	 * @return the file
+	 * @throws IOException when the file cannot be written
+	 * @see #createTemporaryEngineSmss(IEngine.CATALOG_TYPE, String, String, String,
+	 *      Map)
 	 */
 	public static File createTemporaryGuardrailSmss(String engineId, String engineName, String className,
 			Map<String, Object> properties) throws IOException {
@@ -1061,14 +1198,16 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Create a temporary smss file for venv engine
-	 * 
-	 * @param engineId
-	 * @param engineName
-	 * @param className
-	 * @param properties
-	 * @return
-	 * @throws IOException
+	 * Writes the temporary smss file of a virtual environment engine.
+	 *
+	 * @param engineId   the id of the engine
+	 * @param engineName the name of the engine
+	 * @param className  the class of the engine
+	 * @param properties the settings by their name, or null for none
+	 * @return the file
+	 * @throws IOException when the file cannot be written
+	 * @see #createTemporaryEngineSmss(IEngine.CATALOG_TYPE, String, String, String,
+	 *      Map)
 	 */
 	public static File createTemporaryVenvSmss(String engineId, String engineName, String className,
 			Map<String, Object> properties) throws IOException {
@@ -1076,14 +1215,19 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * 
-	 * @param engineType
-	 * @param engineId
-	 * @param engineName
-	 * @param className
-	 * @param properties
-	 * @return
-	 * @throws IOException
+	 * Writes the temporary smss file of an engine. When there is a secret store,
+	 * the settings go in there and not in the file. An engine has a pipeline file
+	 * and is not an MCP server unless the settings say otherwise, and these two
+	 * defaults are always in the file.
+	 *
+	 * @param engineType the type of the engine
+	 * @param engineId   the id of the engine
+	 * @param engineName the name of the engine
+	 * @param className  the class of the engine
+	 * @param properties the settings by their name, or null for none; reserved
+	 *                   names are taken out of this map
+	 * @return the file
+	 * @throws IOException when the file cannot be written
 	 */
 	public static File createTemporaryEngineSmss(IEngine.CATALOG_TYPE engineType, String engineId, String engineName,
 			String className, Map<String, Object> properties) throws IOException {
@@ -1091,14 +1235,7 @@ public final class UploadUtilities {
 
 		ISecrets secretStore = SecretsFactory.getSecretConnector();
 
-		// i am okay with deleting the .temp if it exists
-		// we dont leave this around
-		// and they should be deleted after loading
-		// so ideally this would never happen...
-		// i am okay with deleting the .temp if it exists
-		// we dont leave this around
-		// and they should be deleted after loading
-		// so ideally this would never happen...
+		// a .temp file left from an earlier try is replaced
 		File engineTempSmss = new File(engineTempSmssLoc);
 		if (engineTempSmss.exists()) {
 			engineTempSmss.delete();
@@ -1116,34 +1253,36 @@ public final class UploadUtilities {
 
 			if (properties != null) {
 				removeReservedDetails(properties);
+				for (String key : properties.keySet()) {
+					if (key != null && key.equalsIgnoreCase(IEngine.PIPELINE)) {
+						pipelineFromUI = true;
+					}
+					if (key != null && key.equalsIgnoreCase(Constants.MCP_ENABLED)) {
+						mcpFromUI = true;
+					}
+				}
 				if (secretStore != null) {
 					properties.put(Constants.ENGINE, engineId);
 					properties.put(Constants.ENGINE_ALIAS, engineName);
 					properties.put(Constants.ENGINE_TYPE, className);
-					secretStore.writeEngineSecrets(engineType, engineId, engineName, properties);
+					writeEngineSecrets(secretStore, engineType, engineId, engineName, properties);
 				} else {
 					for (String key : properties.keySet()) {
-						if (key != null && key.equalsIgnoreCase(IEngine.PIPELINE)) {
-							pipelineFromUI = true;
-						}
-						if (key != null && key.equalsIgnoreCase(Constants.MCP_ENABLED)) {
-							mcpFromUI = true;
-						}
 						writeSmssProperty(bufferedWriter, key.toUpperCase(), properties.get(key));
-					}
-
-					// if UI is not sending, we set as default
-					if (!pipelineFromUI) {
-						writeSmssProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
-					}
-					if (!mcpFromUI) {
-						writeSmssProperty(bufferedWriter, Constants.MCP_ENABLED, false);
 					}
 				}
 			}
+
+			// if UI is not sending, we set as default
+			if (!pipelineFromUI) {
+				writeSmssProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
+			}
+			if (!mcpFromUI) {
+				writeSmssProperty(bufferedWriter, Constants.MCP_ENABLED, false);
+			}
 		} catch (IOException e) {
-			classLogger.error("Failed to write engine smss file for engine {}: {}", engineName, e.getMessage(), e);
-			throw new IOException("Could not generate temporary smss file for model");
+			classLogger.error("Failed to write engine smss file for engine {}", Utility.cleanLogString(engineName), e);
+			throw new IOException("Could not generate temporary smss file for model", e);
 		}
 
 		return engineTempSmss;
@@ -1161,17 +1300,45 @@ public final class UploadUtilities {
 		details.keySet().removeIf(key -> key != null && RESERVED_DETAILS.contains(key.toUpperCase(Locale.ENGLISH)));
 	}
 
+	/**
+	 * Saves the settings of an engine in the secret store.
+	 *
+	 * @param secretStore the secret store
+	 * @param engineType  the type of the engine
+	 * @param engineId    the id of the engine
+	 * @param engineName  the name of the engine
+	 * @param properties  the settings by their name
+	 * @throws IOException when the secret store did not save them
+	 */
+	private static void writeEngineSecrets(ISecrets secretStore, IEngine.CATALOG_TYPE engineType, String engineId,
+			String engineName, Map<String, Object> properties) throws IOException {
+		if (!secretStore.writeEngineSecrets(engineType, engineId, engineName, properties)) {
+			throw new IOException("The secret store did not save the settings of engine " + engineId);
+		}
+	}
+
+	/**
+	 * Writes one setting as a line of an smss file.
+	 *
+	 * @param bufferedWriter the smss file
+	 * @param key            the name of the setting
+	 * @param value          the value, or null for an empty one
+	 * @throws IOException when the line cannot be written
+	 */
 	private static void writeSmssProperty(BufferedWriter bufferedWriter, String key, Object value) throws IOException {
 		bufferedWriter.write(PropertiesTextParser.format(key, value) + "\n");
 	}
 
 	/**
-	 * Get the engine temporary smss location
-	 * 
-	 * @param engineType
-	 * @param engineId
-	 * @param engineName
-	 * @return
+	 * Finds the path of the temporary smss file of an engine, which is beside the
+	 * engine folder.
+	 *
+	 * @param engineType the type of the engine, which picks the base folder
+	 * @param engineId   the id of the engine
+	 * @param engineName the name of the engine, or null
+	 * @return the path
+	 * @throws IllegalArgumentException when the id or the name is not a single safe
+	 *                                  path segment
 	 */
 	private static String getEngineTempSmssLoc(IEngine.CATALOG_TYPE engineType, String engineId, String engineName) {
 		// the id and name come from callers and remote APIs, so the file has to stay
@@ -1186,14 +1353,16 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * 
-	 * @param bufferedWriter
-	 * @param engineId
-	 * @param engineName
-	 * @param className
-	 * @param newLine
-	 * @param tab
-	 * @throws IOException
+	 * Writes what identifies an engine: its id, its name, the name to show and its
+	 * class.
+	 *
+	 * @param bufferedWriter the smss file
+	 * @param engineId       the id of the engine
+	 * @param engineName     the name of the engine
+	 * @param className      the class of the engine
+	 * @param newLine        the line break
+	 * @param tab            not used
+	 * @throws IOException when a line cannot be written
 	 */
 	private static void writeDefaultEngineSettings(BufferedWriter bufferedWriter, String engineId, String engineName,
 			String className, final String newLine, final String tab) throws IOException {
@@ -1205,16 +1374,18 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Writes the shared properties across majority of databases. This includes: 1)
-	 * database Name 2) database Type 3) OWL file location
-	 * 
-	 * @param bufferedWriter
-	 * @param databaseName
-	 * @param owlFile
-	 * @param className
-	 * @param newLine
-	 * @param tab
-	 * @throws IOException
+	 * Writes what identifies a database: what
+	 * {@link #writeDefaultEngineSettings(BufferedWriter, String, String, String, String, String)}
+	 * writes, and the name of its OWL file.
+	 *
+	 * @param bufferedWriter the smss file
+	 * @param databaseId     the id of the database
+	 * @param databaseName   the name of the database
+	 * @param owlFile        the OWL of the database
+	 * @param className      the class of the engine
+	 * @param newLine        the line break
+	 * @param tab            not used
+	 * @throws IOException when a line cannot be written
 	 */
 	private static void writeDefaultDatabaseSettings(BufferedWriter bufferedWriter, String databaseId,
 			String databaseName, File owlFile, String className, final String newLine, final String tab)
@@ -1229,33 +1400,44 @@ public final class UploadUtilities {
 	 */
 
 	/**
-	 * Get a unique name for this insight
-	 * 
-	 * @param databaseName
-	 * @param baseName
-	 * @return
+	 * Puts the name of a database or project in front of the name of an insight.
+	 *
+	 * @param databaseOrProjectName the name of the database or project
+	 * @param baseName              the name of the insight
+	 * @return both names with a dash between them
 	 */
 	public static String getInsightName(String databaseOrProjectName, String baseName) {
 		return databaseOrProjectName + " - " + baseName;
 	}
 
 	/**
-	 * Get a unique name for this insight
-	 * 
-	 * @param databaseName
-	 * @param baseName
-	 * @return
+	 * Puts the name of a database or project in front of the name of an insight, as
+	 * {@link #getInsightName(String, String)} does.
+	 *
+	 * @param databaseOrProjectName the name of the database or project
+	 * @param tableName             not used
+	 * @param baseName              the name of the insight
+	 * @return both names with a dash between them
 	 */
 	public static String getInsightName(String databaseOrProjectName, String tableName, String baseName) {
 		return databaseOrProjectName + " - " + baseName;
 	}
 
 	/**
-	 * Add explore an instance to the insights database
-	 * 
-	 * @param databaseId
-	 * @param insightEngine
-	 * @return String containing the new insight id
+	 * Adds an insight to a project that explores one instance of a database. It is
+	 * made from the file ExploreInstanceDefaultWidget.json in the base folder, and
+	 * committed to the version history of the project.
+	 *
+	 * @param projectId     the id of the project
+	 * @param projectName   the name of the project
+	 * @param databaseId    the id of the database
+	 * @param databaseName  the name of the database, which the insight is named
+	 *                      after
+	 * @param insightEngine the insights database of the project
+	 * @return the id, recipe, name and schema name of the insight, by the keys of
+	 *         this class
+	 * @throws IllegalArgumentException when the file is missing or the insight
+	 *                                  cannot be added
 	 */
 	public static Map<String, Object> addExploreInstanceInsight(String projectId, String projectName, String databaseId,
 			String databaseName, IRDBMSEngine insightEngine) {
@@ -1303,13 +1485,27 @@ public final class UploadUtilities {
 				retMap.put(SCHEMA_NAME_KEY, schemaName);
 				return retMap;
 			} catch (Exception e) {
-				classLogger.error("Failed to add explore instance insight for database {}: {}", databaseName,
-						e.getMessage(), e);
+				classLogger.error("Failed to add explore instance insight for database {}",
+						Utility.cleanLogString(databaseName), e);
+				throw new IllegalArgumentException(
+						"Unable to add the insight that explores an instance of " + databaseName, e);
 			}
 		}
-		return null;
+		throw new IllegalArgumentException("Unable to add the insight that explores an instance of " + databaseName
+				+ " because this server does not have ExploreInstanceDefaultWidget.json");
 	}
 
+	/**
+	 * Adds an insight to a project that shows how much its insights are used, and
+	 * commits it to the version history of the project.
+	 *
+	 * @param projectId     the id of the project
+	 * @param projectName   the name of the project
+	 * @param insightEngine the insights database of the project
+	 * @return the id, recipe, name and schema name of the insight, by the keys of
+	 *         this class
+	 * @throws IllegalArgumentException when the insight cannot be added
+	 */
 	public static Map<String, Object> addInsightUsageStats(String projectId, String projectName,
 			IRDBMSEngine insightEngine) {
 		InsightAdministrator admin = new InsightAdministrator(insightEngine);
@@ -1357,18 +1553,25 @@ public final class UploadUtilities {
 			retMap.put(SCHEMA_NAME_KEY, schemaName);
 			return retMap;
 		} catch (Exception e) {
-			classLogger.error("Failed to add insight usage stats insight for project {}: {}", projectName,
-					e.getMessage(), e);
+			classLogger.error("Failed to add insight usage stats insight for project {}",
+					Utility.cleanLogString(projectName), e);
+			throw new IllegalArgumentException("Unable to add the insight usage statistics to " + projectName, e);
 		}
-		return null;
 	}
 
 	/**
-	 * Add grid delta to the insights database
-	 * 
-	 * @param databaseId
-	 * @param insightEngine
-	 * @return String containing the new insight id
+	 * Adds an insight to a project that edits the rows of a database in a grid, and
+	 * commits it to the version history of the project.
+	 *
+	 * @param projectId     the id of the project
+	 * @param projectName   the name of the project
+	 * @param databaseId    the id of the database
+	 * @param databaseName  the name of the database, which the insight is named
+	 *                      after
+	 * @param insightEngine the insights database of the project
+	 * @return the id, recipe, name and schema name of the insight, by the keys of
+	 *         this class
+	 * @throws IllegalArgumentException when the insight cannot be added
 	 */
 	public static Map<String, Object> addGridDeltaInsight(String projectId, String projectName, String databaseId,
 			String databaseName, IRDBMSEngine insightEngine) {
@@ -1409,20 +1612,25 @@ public final class UploadUtilities {
 			retMap.put(SCHEMA_NAME_KEY, schemaName);
 			return retMap;
 		} catch (Exception e) {
-			classLogger.error("Failed to add grid delta insight for database {}: {}", databaseName, e.getMessage(), e);
+			classLogger.error("Failed to add grid delta insight for database {}", Utility.cleanLogString(databaseName),
+					e);
+			throw new IllegalArgumentException("Unable to add the insight that edits the rows of " + databaseName, e);
 		}
-		return null;
 	}
 
 	/**
-	 * Add insert form for csv
+	 * Adds an insight to a project with a form that inserts a row into the first
+	 * table of a database, and commits it to the version history of the project.
+	 * The form has every column, in alphabetical order.
 	 *
-	 * @param projectId
-	 * @param projectName
-	 * @param databaseId
-	 * @param databaseName
-	 * @param insightEngine
-	 * @return
+	 * @param projectId     the id of the project that gets the insight
+	 * @param projectName   the name of the project
+	 * @param databaseId    the id of the database
+	 * @param databaseName  the name of the database
+	 * @param insightEngine the insights database of the project
+	 * @return the id, recipe, name and schema name of the insight, by the keys of
+	 *         this class; null when it cannot be added, which is logged
+	 * @throws java.util.NoSuchElementException when the database has no table
 	 */
 	public static Map<String, Object> addInsertFormInsight(String projectId, String projectName, String databaseId,
 			String databaseName, IRDBMSEngine insightEngine) {
@@ -1454,11 +1662,11 @@ public final class UploadUtilities {
 					cacheMinutes, cacheCron, cachedOn, cacheEncrypt, schemaName);
 			insightEngine.commit();
 			// write recipe to file
-			MosfetSyncHelper.makeMosfitFile(databaseId, databaseName, insightId, insightName, INSERT_FORM_LAYOUT,
+			MosfetSyncHelper.makeMosfitFile(projectId, projectName, insightId, insightName, INSERT_FORM_LAYOUT,
 					pixelRecipeToSave, global, cacheable, cacheMinutes, cacheCron, cachedOn, cacheEncrypt, description,
 					tags, schemaName);
 			// add the insight to git
-			String gitFolder = AssetUtility.getProjectVersionFolder(databaseName, databaseId);
+			String gitFolder = AssetUtility.getProjectVersionFolder(projectName, projectId);
 			List<String> files = new ArrayList<>();
 			files.add(insightId + "/" + MosfetFile.RECIPE_FILE);
 			GitRepoUtils.addSpecificFiles(gitFolder, files);
@@ -1471,18 +1679,18 @@ public final class UploadUtilities {
 			retMap.put(SCHEMA_NAME_KEY, schemaName);
 			return retMap;
 		} catch (Exception e) {
-			classLogger.error("Failed to add insert form insight (auto-headers) for database {}: {}", databaseName,
-					e.getMessage(), e);
+			classLogger.error("Failed to add insert form insight (auto-headers) for database {}",
+					Utility.cleanLogString(databaseName), e);
 		}
 
 		return null;
 	}
 
 	/**
-	 * The name of the form insight
+	 * Gives the name of the insight with the insert form of a sheet.
 	 *
-	 * @param sheetName
-	 * @return
+	 * @param sheetName the sheet
+	 * @return the name, with the sheet in upper case
 	 */
 	public static String getInsightFormSheetName(String sheetName) {
 		// sheetNames are inserted as tables all caps
@@ -1490,10 +1698,12 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Map of concept to propMap with database type
-	 * 
-	 * @param owl
-	 * @return
+	 * Reads the tables of an OWL and the type of each of their columns. A column
+	 * without a type is read as text. When the OWL cannot be read, the failure is
+	 * logged and the tables read up to there are given.
+	 *
+	 * @param helper the OWL
+	 * @return the type of each column by its name, by table
 	 */
 	public static Map<String, Map<String, SemossDataType>> getExistingMetamodel(AbstractOWLEngine helper) {
 		List<String> conceptsList = helper.getPhysicalConcepts();
@@ -1527,18 +1737,21 @@ public final class UploadUtilities {
 				existingMetaModel.put(conceptName, propMap);
 			}
 		} catch (Exception e) {
-			classLogger.warn("OWL is not formatted properly...");
-			classLogger.error("Failed to read OWL metamodel structure: {}", e.getMessage(), e);
+			classLogger.error("Failed to read the tables and columns of the OWL", e);
 		}
 		return existingMetaModel;
 	}
 
 	/**
-	 * 
-	 * @param databaseId
-	 * @param existingMetamodel
-	 * @param headers
-	 * @return
+	 * Describes a form that inserts a row into a table: an input for each column,
+	 * by its type, and the pixel that inserts the values.
+	 *
+	 * @param databaseId        the id of the database
+	 * @param existingMetamodel the type of each column by its name, by table; only
+	 *                          the first table is used
+	 * @param headers           the columns of the form, in order; a column that the
+	 *                          table does not have is left out
+	 * @return the form, with the keys js, css, pixel, html and data
 	 */
 	public static Map<String, Object> createInsertForm(String databaseId,
 			Map<String, Map<String, SemossDataType>> existingMetamodel, String[] headers) {
@@ -1625,6 +1838,15 @@ public final class UploadUtilities {
 		return formMap;
 	}
 
+	/**
+	 * Describes the form that edits the rows of a table: which columns are read
+	 * only, and what a value has to look like for its type.
+	 *
+	 * @param appId   the database of the table
+	 * @param concept the table
+	 * @param propMap the type of each column by its name
+	 * @return the database, the table, and the settings of each column
+	 */
 	public static Map<String, Object> createUpdateMap(String appId, String concept,
 			Map<String, SemossDataType> propMap) {
 		Map<String, Object> updateMap = new HashMap<>();
@@ -1645,20 +1867,18 @@ public final class UploadUtilities {
 			}
 			configPropMap.put("read-only", readOnly);
 			if (type == SemossDataType.DOUBLE) {
-				ArrayList<String> validationList = new ArrayList<>();
+				List<String> validationList = new ArrayList<>();
 				String regex = "^\\d+(\\.\\d*)?$";
 				validationList.add(regex);
 				configPropMap.put("validation", validationList);
 			} else if (type == SemossDataType.INT) {
-				ArrayList<String> validationList = new ArrayList<>();
+				List<String> validationList = new ArrayList<>();
 				String regex = "^\\d*$";
 				validationList.add(regex);
 				configPropMap.put("validation", validationList);
-			} else if (type == SemossDataType.STRING) {
-//				configPropMap.put("selection-type", "database");
 			} else if (type == SemossDataType.DATE) {
 				// yyyy-mm-dd
-				ArrayList<String> validationList = new ArrayList<>();
+				List<String> validationList = new ArrayList<>();
 				String regex = "^\\d{4}-\\d{2}-\\d{2}$";
 				validationList.add(regex);
 				configPropMap.put("validation", validationList);
@@ -1670,13 +1890,16 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Parse the file
-	 * 
-	 * @param filePath
-	 * @param delimiter
-	 * @param dataTypesMap
-	 * @param newHeaders
-	 * @return
+	 * Opens a CSV file for reading.
+	 *
+	 * @param filePath     the path of the file
+	 * @param delimiter    the text between two values, of which the first character
+	 *                     is used
+	 * @param dataTypesMap the columns to read, by the type of each, or null or
+	 *                     empty for every column
+	 * @param newHeaders   the header to use for each header of the file, or null or
+	 *                     empty for the ones in the file
+	 * @return the open file, which the caller has to clear
 	 */
 	public static CSVFileHelper getHelper(final String filePath, final String delimiter,
 			Map<String, String> dataTypesMap, Map<String, String> newHeaders) {
@@ -1699,15 +1922,18 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Figure out the types and how to use them Will return an object[] Index 0 of
-	 * the return is an array of the headers Index 1 of the return is an array of
-	 * the types Index 2 of the return is an array of the additional type
-	 * information The 3 arrays all match based on index
-	 * 
-	 * @param helper
-	 * @param dataTypesMap
-	 * @param additionalDataTypeMap
-	 * @return
+	 * Finds the type of each column of a CSV file. Without types from the caller
+	 * they are predicted from the values of the file.
+	 *
+	 * @param helper                the open file
+	 * @param dataTypesMap          the type of each column by its header, or null
+	 *                              or empty to predict the types
+	 * @param additionalDataTypeMap more on the type of a column, such as the format
+	 *                              of a date, by its header, or null or empty for
+	 *                              none; replaced when the types are predicted
+	 * @return three arrays with one entry per column: the headers as String[], the
+	 *         types as SemossDataType[], and the additional types as String[], with
+	 *         null for a column that has none
 	 */
 	public static Object[] getHeadersAndTypes(CSVFileHelper helper, Map<String, String> dataTypesMap,
 			Map<String, String> additionalDataTypeMap) {
@@ -1740,13 +1966,15 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Save metamodel structure to json in database folder
-	 * 
-	 * @param databaseId
-	 * @param databaseName
-	 * @param csvFileName
-	 * @param metamodel
-	 * @return
+	 * Saves how a CSV file was read into a database as a JSON file in the assets
+	 * folder of the database, named after both and the current time.
+	 *
+	 * @param databaseId   the id of the database
+	 * @param databaseName the name of the database
+	 * @param csvFilePath  the path of the CSV file
+	 * @param metamodel    the metamodel to save
+	 * @return true when the file was saved, false when it could not be written,
+	 *         which is logged
 	 */
 	public static boolean createPropFile(String databaseId, String databaseName, String csvFilePath,
 			Map<String, Object> metamodel) {
@@ -1767,17 +1995,21 @@ public final class UploadUtilities {
 			// write json to file
 			FileUtils.writeStringToFile(f, json, StandardCharsets.UTF_8);
 		} catch (IOException e1) {
-			classLogger.error("Failed to write metamodel prop file at {}: {}", metaModelFilePath, e1.getMessage(), e1);
+			classLogger.error("Failed to write metamodel prop file at {}", Utility.cleanLogString(metaModelFilePath),
+					e1);
 			return false;
 		}
 		return true;
 	}
 
 	/**
-	 * Return map for uploading a new engine
-	 * 
-	 * @param databaseId
-	 * @return
+	 * Gives what the catalog shows for an engine, for the reactors that make one to
+	 * return.
+	 *
+	 * @param user     the user, who has to have access to the engine
+	 * @param engineId the id of the engine
+	 * @return the details of the engine by their name
+	 * @throws IndexOutOfBoundsException when the user has no access to the engine
 	 */
 	public static Map<String, Object> getEngineReturnData(User user, String engineId) {
 		List<Map<String, Object>> baseInfo = SecurityEngineUtils.getUserEngineList(user, engineId, null);
@@ -1786,10 +2018,13 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Return map for uploading a new project
-	 * 
-	 * @param projectId
-	 * @return
+	 * Gives what the catalog shows for a project, for the reactors that make one to
+	 * return.
+	 *
+	 * @param user      the user, who has to have access to the project
+	 * @param projectId the id of the project
+	 * @return the details of the project by their name
+	 * @throws IndexOutOfBoundsException when the user has no access to the project
 	 */
 	public static Map<String, Object> getProjectReturnData(User user, String projectId) {
 		List<Map<String, Object>> baseInfo = SecurityProjectUtils.getUserProjectList(user, projectId);

@@ -59,7 +59,6 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.InternalUtility;
 import prerna.util.UploadUtilities;
 
 public abstract class AbstractCreateExternalGraphReactor extends AbstractReactor {
@@ -105,18 +104,20 @@ public abstract class AbstractCreateExternalGraphReactor extends AbstractReactor
 		try {
 			// this does the database specific load
 			generateNewDatabase(user);
-			// generate the actual engine
-			this.database = generateEngine();
 
-			// add to DIHelper
+			// and rename .temp to .smss
+			this.smssFile = new File(this.tempSmss.getAbsolutePath().replace(".temp", ".smss"));
+			FileUtils.copyFile(this.tempSmss, this.smssFile);
+			this.tempSmss.delete();
+			this.database.setSmssFilePath(this.smssFile.getAbsolutePath());
 			UploadUtilities.addEngineToDIHelper(this.newDatabaseId, this.newDatabaseName, this.database, this.smssFile);
-			// synchronize the engine metadata
-			InternalUtility.synchronizeEngineMetadata(this.newDatabaseId);
 
-			// updateMetadata in generateNewDatabase adds the security row; this gives
-			// the user the owner rows on it
+			classLogger.info("5. Process database metadata to allow for traversing across databases");
+			// Also adds the database to the security database as private
+			UploadUtilities.updateMetadata(this.newDatabaseId, user);
+			classLogger.info("5. Complete");
+
 			SecurityEngineUtils.addEngineOwner(user, this.newDatabaseId);
-
 			ClusterUtil.pushEngine(this.newDatabaseId);
 		} catch (Exception e) {
 			classLogger.error("Failed to create external graph database {} ({})", this.newDatabaseName,
@@ -134,8 +135,8 @@ public abstract class AbstractCreateExternalGraphReactor extends AbstractReactor
 		} finally {
 			if (error) {
 				// need to delete everything...
-				UploadUtilities.cleanUpCreateNewError(this.database, this.newDatabaseId, this.tempSmss, this.smssFile,
-						this.databaseFolder);
+				UploadUtilities.cleanUpCreateNewError(user, this.database, this.newDatabaseId, this.tempSmss,
+						this.smssFile, this.databaseFolder);
 			}
 		}
 
@@ -246,15 +247,11 @@ public abstract class AbstractCreateExternalGraphReactor extends AbstractReactor
 		 */
 
 		classLogger.info("3. Create properties file for database...");
-		this.tempSmss = null;
-		try {
-			this.tempSmss = generateTempSmss(owlFile);
-			UploadUtilities.addEngineToDIHelperToIgnoreEngineWatchers(this.newDatabaseId,
-					this.tempSmss.getAbsolutePath());
-		} catch (IOException e) {
-			classLogger.error("Failed to create the smss file for new database {}", this.newDatabaseId, e);
-			throw new IllegalArgumentException(e.getMessage());
-		}
+		this.tempSmss = generateTempSmss(owlFile);
+		UploadUtilities.addEngineToDIHelperToIgnoreEngineWatchers(this.newDatabaseId, this.tempSmss.getAbsolutePath());
+		// the OWL is written through the open database
+		this.database = generateEngine();
+		this.database.open(this.tempSmss.getAbsolutePath());
 		classLogger.info("3. Complete");
 
 		// create owl file
@@ -282,32 +279,10 @@ public abstract class AbstractCreateExternalGraphReactor extends AbstractReactor
 				owlEngine.addRelation(rels.get(0), rels.get(1), label);
 			}
 
-			try {
-				owlEngine.commit();
-				owlEngine.export();
-			} catch (IOException e) {
-				classLogger.error("Failed to write the OWL of new database {}", this.newDatabaseId, e);
-			}
+			owlEngine.commit();
+			owlEngine.export();
 		}
 		classLogger.info("4. Complete");
-
-		classLogger.info("5. Process database metadata to allow for traversing across databases	");
-		try {
-			UploadUtilities.updateMetadata(this.newDatabaseId, user);
-		} catch (Exception e) {
-			classLogger.error("Failed to process the metadata of new database {}", this.newDatabaseId, e);
-		}
-		classLogger.info("5. Complete");
-
-		// rename .temp to .smss
-		this.smssFile = new File(this.tempSmss.getAbsolutePath().replace(".temp", ".smss"));
-		try {
-			FileUtils.copyFile(this.tempSmss, this.smssFile);
-		} catch (IOException e) {
-			classLogger.error("Failed to copy the temp smss to {} for new database {}", this.smssFile.getName(),
-					this.newDatabaseId, e);
-		}
-		this.tempSmss.delete();
 	}
 
 	/**
@@ -334,6 +309,11 @@ public abstract class AbstractCreateExternalGraphReactor extends AbstractReactor
 
 	protected abstract File generateTempSmss(File owlFile) throws IOException;
 
-	protected abstract IDatabaseEngine generateEngine() throws Exception;
+	/**
+	 * Makes the database, with its id and name set. It is opened by the caller.
+	 *
+	 * @return the database, which is not open yet
+	 */
+	protected abstract IDatabaseEngine generateEngine();
 
 }

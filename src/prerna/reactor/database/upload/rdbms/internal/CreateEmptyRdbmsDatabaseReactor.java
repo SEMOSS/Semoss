@@ -176,6 +176,9 @@ public class CreateEmptyRdbmsDatabaseReactor extends AbstractReactor {
 			// Also adds the database to the security database as private
 			UploadUtilities.updateMetadata(this.databaseId, user);
 			this.logger.info("Complete");
+
+			SecurityEngineUtils.addEngineOwner(user, this.databaseId);
+			ClusterUtil.pushEngine(this.databaseId);
 		} catch (Exception e) {
 			classLogger.error("Failed to create empty {} database '{}': {}", rdbmsType.getLabel(), this.databaseName,
 					e.getMessage(), e);
@@ -191,16 +194,10 @@ public class CreateEmptyRdbmsDatabaseReactor extends AbstractReactor {
 			}
 		} finally {
 			if (this.error) {
-				UploadUtilities.cleanUpCreateNewError(this.database, this.databaseId, this.tempSmss, this.smssFile,
-						this.databaseFolder);
+				UploadUtilities.cleanUpCreateNewError(user, this.database, this.databaseId, this.tempSmss,
+						this.smssFile, this.databaseFolder);
 			}
 		}
-
-		// Reached only when the create succeeded, since a failure rethrows above
-		// after the cleanup
-		SecurityEngineUtils.addEngineOwner(user, this.databaseId);
-
-		ClusterUtil.pushEngine(this.databaseId);
 
 		Map<String, Object> retMap = UploadUtilities.getEngineReturnData(this.insight.getUser(), this.databaseId);
 		return new NounMetadata(retMap, PixelDataType.UPLOAD_RETURN_MAP, PixelOperationType.MARKET_PLACE_ADDITION);

@@ -66,7 +66,8 @@ public class CreateVenvEngineReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CreateVenvEngineReactor.class);
 
-	private static final String CATALOG_NAME_KEYS = ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.VENV.getKey();
+	private static final String CATALOG_NAME_KEYS = ReactorKeysEnum.CATALOG_NAME.getKey() + ","
+			+ ReactorKeysEnum.VENV.getKey();
 
 	public CreateVenvEngineReactor() {
 		this.keysToGet = new String[] { CATALOG_NAME_KEYS, ReactorKeysEnum.VENV_DETAILS.getKey(),
@@ -180,10 +181,9 @@ public class CreateVenvEngineReactor extends AbstractReactor {
 
 		} catch (Exception e) {
 			classLogger.error("Failed to create venv engine {} ({})", venvName, venvId, e);
-			// Closes the engine and deletes its smss files, its engine folder, its
-			// DIHelper entries and its stored secrets; the run then goes on to the
-			// return below
-			UploadUtilities.cleanUpCreateNewError(venv, venvId, tempSmss, smssFile, specificEngineFolder);
+			UploadUtilities.cleanUpCreateNewError(user, venv, venvId, tempSmss, smssFile, specificEngineFolder);
+			throw new IllegalArgumentException("Failed to create virtual environment engine. Error: " + e.getMessage(),
+					e);
 		}
 
 		Map<String, Object> retMap = UploadUtilities.getEngineReturnData(this.insight.getUser(), venvId);

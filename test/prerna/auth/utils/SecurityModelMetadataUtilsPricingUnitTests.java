@@ -29,6 +29,8 @@ package prerna.auth.utils;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -51,12 +53,12 @@ import org.mockito.MockedStatic;
 
 import prerna.auth.User;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.impl.pipeline.PlatformOperation;
 import prerna.util.Constants;
 import prerna.util.StaticModelMetadataCatalog;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
-import prerna.engine.impl.pipeline.PlatformOperation;
 
 /**
  * Checks the rules on a model's prices: only its owners change them, admins too,
@@ -211,6 +213,17 @@ class SecurityModelMetadataUtilsPricingUnitTests {
 		}
 
 		assertEquals(8L, outputRate());
+	}
+
+	@Test
+	void thePricesOfAModelAreDeletedWithItsMetadataAndOtherModelsKeepTheirs() {
+		SecurityModelMetadataUtils.upsertModelMetadata("other-model-id",
+				Map.of(Constants.MODEL, "test-model", Constants.PRICING, CONTRACT_PRICES));
+
+		SecurityModelMetadataUtils.deleteModelMetadata(MODEL);
+
+		assertNull(SecurityModelMetadataUtils.getModelMetadata(MODEL));
+		assertNotNull(SecurityModelMetadataUtils.getModelMetadata("other-model-id"));
 	}
 
 	/**

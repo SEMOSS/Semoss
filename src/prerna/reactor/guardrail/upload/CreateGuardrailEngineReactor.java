@@ -171,9 +171,8 @@ public class CreateGuardrailEngineReactor extends AbstractReactor {
 		} catch (Exception e) {
 			classLogger.error("Failed to create guardrail engine '{}' with id '{}' and type '{}': {}", guardrailName,
 					guardrailId, guardrailTypeStr, e.getMessage(), e);
-			// Closes the engine and deletes its smss files, its engine folder, its
-			// DIHelper entries and its stored secrets
-			UploadUtilities.cleanUpCreateNewError(guardrail, guardrailId, tempSmss, smssFile, specificEngineFolder);
+			UploadUtilities.cleanUpCreateNewError(user, guardrail, guardrailId, tempSmss, smssFile,
+					specificEngineFolder);
 			throw new IllegalArgumentException("Failed to create guardrail engine. Error: " + e.getMessage());
 		}
 

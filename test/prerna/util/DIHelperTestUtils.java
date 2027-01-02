@@ -27,8 +27,13 @@
  *******************************************************************************/
 package prerna.util;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.util.List;
 import java.util.Properties;
+
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 
 import prerna.engine.api.IEngine;
 
@@ -44,8 +49,8 @@ public final class DIHelperTestUtils {
 	}
 
 	/**
-	 * Throws away the DIHelper singleton and starts a new one that holds the
-	 * given RDF_Map settings and nothing else.
+	 * Throws away the DIHelper singleton and starts a new one that holds the given
+	 * RDF_Map settings and nothing else.
 	 *
 	 * @param coreProp the RDF_Map settings for the new singleton
 	 * @throws ReflectiveOperationException if the singleton field cannot be reset
@@ -58,8 +63,8 @@ public final class DIHelperTestUtils {
 	}
 
 	/**
-	 * Puts an engine in DIHelper as loaded, so {@code Utility.getEngine} returns
-	 * it without reading an smss.
+	 * Puts an engine in DIHelper as loaded, so {@code Utility.getEngine} returns it
+	 * without reading an smss.
 	 *
 	 * @param engineId the engine id
 	 * @param engine   the engine to return
@@ -93,5 +98,41 @@ public final class DIHelperTestUtils {
 	 */
 	public static void removeProjectSmssPath(String projectId) {
 		DIHelper.getInstance().removeProjectProperty(projectId + "_" + Constants.STORE);
+	}
+
+	/**
+	 * A DIHelper set up the way the singleton is, but not the singleton, so a test
+	 * changes nothing another test reads.
+	 *
+	 * @return the DIHelper, without any settings
+	 * @throws ReflectiveOperationException if it cannot be made
+	 */
+	static DIHelper newHelper() throws ReflectiveOperationException {
+		Constructor<DIHelper> constructor = DIHelper.class.getDeclaredConstructor();
+		constructor.setAccessible(true);
+		DIHelper helper = constructor.newInstance();
+		helper.setCoreProp(new Properties());
+		for (String name : List.of("engineProp", "projectProp")) {
+			Field field = DIHelper.class.getDeclaredField(name);
+			field.setAccessible(true);
+			field.set(helper, new Properties());
+		}
+		return helper;
+	}
+
+	/**
+	 * Gives the current thread a DIHelper of its own until the result is closed, so
+	 * a test changes nothing another test reads.
+	 *
+	 * @param coreProp the RDF_Map settings it holds
+	 * @return what the test closes to get the singleton back
+	 * @throws ReflectiveOperationException if it cannot be made
+	 */
+	public static AutoCloseable useOwnHelper(Properties coreProp) throws ReflectiveOperationException {
+		DIHelper helper = newHelper();
+		helper.setCoreProp(coreProp);
+		MockedStatic<DIHelper> singleton = Mockito.mockStatic(DIHelper.class, Mockito.CALLS_REAL_METHODS);
+		singleton.when(DIHelper::getInstance).thenReturn(helper);
+		return singleton;
 	}
 }

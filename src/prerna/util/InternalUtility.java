@@ -81,8 +81,8 @@ import prerna.engine.api.IModelEngine;
 import prerna.engine.api.IVectorDatabaseEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
-import prerna.engine.impl.pipeline.RunningEngineCall;
 import prerna.engine.impl.pipeline.EngineProxyFactory;
+import prerna.engine.impl.pipeline.RunningEngineCall;
 import prerna.masterdatabase.AddToMasterDB;
 import prerna.masterdatabase.DeleteFromMasterDB;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
@@ -259,6 +259,19 @@ public final class InternalUtility {
 	}
 
 	/**
+	 * Takes an engine's id out of the ids this server has cataloged, so an engine
+	 * with that id can be added again.
+	 *
+	 * @param engineId the engine
+	 */
+	public static void removeEngineId(String engineId) {
+		String ids = getEngineIds();
+		if (isListed(ids, engineId)) {
+			setEngineIds(withoutId(ids, engineId));
+		}
+	}
+
+	/**
 	 * The engine object this server loaded for an id.
 	 *
 	 * @param engineId the engine
@@ -370,6 +383,19 @@ public final class InternalUtility {
 	}
 
 	/**
+	 * Takes a project's id out of the ids this server has cataloged, so a project
+	 * with that id can be added again.
+	 *
+	 * @param projectId the project
+	 */
+	public static void removeProjectId(String projectId) {
+		String ids = getProjectIds();
+		if (isListed(ids, projectId)) {
+			setProjectIds(withoutId(ids, projectId));
+		}
+	}
+
+	/**
 	 * Registers the project object this server loaded for an id.
 	 *
 	 * @param projectId the project
@@ -459,6 +485,17 @@ public final class InternalUtility {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * Leaves one id out of a list kept as text, every time it is in there.
+	 *
+	 * @param ids the ids, separated by semicolons
+	 * @param id  the id to leave out
+	 * @return the other ids in the same order, which is empty when there are none
+	 */
+	private static String withoutId(String ids, String id) {
+		return Arrays.stream(ids.split(";")).filter(listed -> !listed.equals(id)).collect(Collectors.joining(";"));
 	}
 
 	/**
