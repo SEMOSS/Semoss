@@ -276,7 +276,8 @@ public class RJavaRemoteRserveTranslator extends RJavaRserveTranslator {
 		if (remoteR) {
 			try {
 				if (r != null) {
-					r.createFile(outputLoc);
+					// the file starts empty, and the script opens it itself
+					r.createFile(outputLoc).close();
 				}
 			} catch (IOException e) {
 				classLogger.error("Failed to create remote output file '{}' for R script execution.", outputLoc, e);

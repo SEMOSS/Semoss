@@ -27,12 +27,8 @@
  *******************************************************************************/
 package prerna.reactor.imports;
 
-import java.io.Closeable;
-import java.io.File;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Vector;
@@ -46,10 +42,8 @@ import prerna.ds.OwlTemporalEngineMeta;
 import prerna.ds.TinkerFrame;
 import prerna.ds.nativeframe.NativeFrame;
 import prerna.engine.api.IDatabaseEngine;
-import prerna.engine.api.IHeadersDataRow;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
-import prerna.om.Insight;
 import prerna.om.InsightFile;
 import prerna.query.querystruct.AbstractQueryStruct;
 import prerna.query.querystruct.CsvQueryStruct;
@@ -72,7 +66,13 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.ITask;
+import prerna.util.FileSystemUtil;
+import prerna.util.Utility;
 
+/**
+ * Joins the rows of a query or a task with a frame. A frame that changes its
+ * type in the merge takes the place of the old one under the same name.
+ */
 public class MergeReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(MergeReactor.class);
@@ -93,69 +93,48 @@ public class MergeReactor extends AbstractReactor {
 				qs.setFrame(frame);
 			}
 		}
-		// set the logger into the frame
 		Logger logger = getLogger(frame.getClass().getName());
 		frame.setLogger(logger);
 
-		// first convert the join to use the physical frame name in the selector
-		List<Join> joins = getJoins();
-		joins = convertJoins(joins, frame.getMetaData());
+		// the joins have the alias of a frame column, and the metadata its unique name
+		List<Join> joins = convertJoins(getJoins(), frame.getMetaData());
 
-		// we could either be merging from a QS that we want to convert into a task
-		// or it is a task already and we want to merge
-		// in either case, we will not return anything but just update the frame
+		ITask task = qs == null ? getTask() : null;
+		if (qs == null && task == null) {
+			throw new IllegalArgumentException("Could not find any data input to merge into the frame");
+		}
 
-		// btw this can also be valid for HardQueryStruct any frame possibly..
 		ITableDataFrame mergeFrame = null;
-
-		ITableDataFrame curFrame = this.insight.getCurrentFrame();
-
-		if (frame instanceof NativeFrame) {
-			try {
-				mergeFrame = mergeNative(curFrame, frame, qs, joins);
-			} catch (Exception e) {
-				classLogger.error("Failed to merge data into the native frame", e);
-				throw new SemossPixelException(e.getMessage(), e);
-			}
-		}
-		// did the merge go through on native ? if not
-		if (mergeFrame == null) {
-			if (qs != null) {
-				try {
-					mergeFrame = mergeFromQs(frame, qs, joins);
-				} catch (Exception e) {
-					classLogger.error("Failed to merge data from the query struct into the frame", e);
-					throw new SemossPixelException(e.getMessage(), e);
-				}
+		try {
+			if (qs == null) {
+				mergeFrame = mergeFromTask(frame, task, joins);
 			} else {
-				ITask task = getTask();
-				if (task != null) {
-					try {
-						mergeFrame = mergeFromTask(frame, task, joins);
-					} catch (Exception e) {
-						classLogger.error("Failed to merge data from the task into the frame", e);
-						throw new SemossPixelException(e.getMessage(), e);
-					} finally {
-						closeAfterMerge(task);
-					}
-				} else {
-					throw new IllegalArgumentException("Could not find any data input to merge into the frame");
+				if (frame instanceof NativeFrame nativeFrame) {
+					mergeFrame = mergeQueries(nativeFrame, qs, joins);
+				}
+				if (mergeFrame == null) {
+					mergeFrame = mergeFromQs(frame, qs, joins);
 				}
 			}
+		} catch (SemossPixelException e) {
+			// this has its own message for the user, such as the one for the size limit
+			throw e;
+		} catch (Exception e) {
+			classLogger.error("Failed to merge data into frame {}", Utility.cleanLogString(frame.getName()), e);
+			throw new SemossPixelException(e.getMessage(), e);
 		}
-		// clear cached info after merge
 		mergeFrame.clearCachedMetrics();
 		mergeFrame.clearQueryCache();
 
 		NounMetadata noun = new NounMetadata(mergeFrame, PixelDataType.FRAME, PixelOperationType.FRAME_DATA_CHANGE,
 				PixelOperationType.FRAME_HEADERS_CHANGE);
-		// in case we generated a new frame
-		// update existing references
+		// a merge into a native frame gives a new frame, which takes the name of the
+		// old one
 		if (mergeFrame != frame) {
 			if (frame.getName() != null) {
 				this.insight.getVarStore().put(frame.getName(), noun);
 			}
-			if (frame == this.insight.getVarStore().get(Insight.CUR_FRAME_KEY).getValue()) {
+			if (frame == this.insight.getCurrentFrame()) {
 				this.insight.setCurrentFrame(mergeFrame);
 			}
 		}
@@ -163,178 +142,88 @@ public class MergeReactor extends AbstractReactor {
 		return noun;
 	}
 
-	private ITableDataFrame mergeNative(ITableDataFrame curFrame, ITableDataFrame frame, SelectQueryStruct qs,
-			List<Join> joins) throws Exception {
-		/*
-		 * /// OLD METHOD IImporter importer = ImportFactory.getImporter(frame, qs); //
-		 * we reassign the frame because it might have changed // this only happens for
-		 * native frame frame = importer.mergeData(joins); return frame;
-		 */
-		// get the database information of the current frame
-		// get the databsase information of the second frame
-		// need a way to find if they both are referring to the same physical database..
-		// but for now, we just match the app let us say
-		// need to get the qs from the native frame
-		// get the engine from the qs and engine id
-		// get the schema of the engine - this is important because you could have 2
-		// apps in which case we need to make sure they are going off the same conn url
-		// / schema
-		// may be we just check the connection URL
+	/**
+	 * Joins the query of a native frame with another query on the same relational
+	 * database. The database then does the join, and no rows are loaded.
+	 *
+	 * @param frame the native frame
+	 * @param qs    the query structure, on a database or on another native frame
+	 * @param joins the joins
+	 * @return a native frame with the joined query, or null when the rows have to
+	 *         be loaded for the join
+	 */
+	private static NativeFrame mergeQueries(NativeFrame frame, SelectQueryStruct qs, List<Join> joins) {
+		SelectQueryStruct newQs = null;
+		if (qs.getFrame() instanceof NativeFrame newFrame) {
+			newQs = QSAliasToPhysicalConverter.getPhysicalQs(newFrame.getQueryStruct(), newFrame.getMetaData());
+		} else if (qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE) {
+			newQs = qs;
+		} else {
+			return null;
+		}
+		SelectQueryStruct frameQs = QSAliasToPhysicalConverter.getPhysicalQs(frame.getQueryStruct(),
+				frame.getMetaData());
 
-		ITableDataFrame mergeFrame = null;
-
-		if (curFrame instanceof NativeFrame && frame instanceof NativeFrame) {
-			// get the querystruct
-			SelectQueryStruct curQS = ((NativeFrame) curFrame).getQueryStruct();
-			curQS = QSAliasToPhysicalConverter.getPhysicalQs(curQS, curFrame.getMetaData());
-
-			qs = ((NativeFrame) qs.getFrame()).getQueryStruct();
-			qs = QSAliasToPhysicalConverter.getPhysicalQs(qs, qs.getFrame().getMetaData());
-
-			IDatabaseEngine curEngine = curQS.getEngine();
-			IDatabaseEngine thisEngine = qs.getEngine();
-			if (thisEngine == null) {
-				thisEngine = qs.retrieveQueryStructEngine();
+		IDatabaseEngine frameDatabase = frameQs.retrieveQueryStructEngine();
+		IDatabaseEngine newDatabase = newQs.retrieveQueryStructEngine();
+		boolean relational = frameDatabase instanceof IRDBMSEngine && newDatabase instanceof IRDBMSEngine;
+		if (!relational || !frameDatabase.getEngineId().equals(newDatabase.getEngineId())) {
+			if (newQs == qs) {
+				return null;
 			}
-
-			if (curEngine == null) {
-				curEngine = curQS.retrieveQueryStructEngine();
-			}
-
-			// check to see they are RDBMS
-			if (curEngine instanceof IRDBMSEngine && thisEngine instanceof IRDBMSEngine) {
-				if (curEngine.getEngineId().equals(thisEngine.getEngineId())) {
-					// ok great these are same database
-					// create the SQL Queries
-					// need to check if these are query structs also
-					mergeFrame = SQLQueryUtils.joinQueryStructs(curQS, qs, joins);
-					mergeFrame.setOriginalName(curFrame.getOriginalName());
-					mergeFrame.setName(curFrame.getName());
-				} else {
-					throw new SemossPixelException(
-							"Joining tables across databases is not possible, please consider converting to a materialized frame");
-				}
-			} else {
-				throw new SemossPixelException(
-						"Joining to a native frame from a materialized frame not possible, please consider swapping the join order");
-			}
+			throw new SemossPixelException(relational
+					? "Joining tables across databases is not possible, please consider converting to a materialized frame"
+					: "Joining native frames is only possible on a relational database, please consider converting to a materialized frame");
 		}
 
+		NativeFrame mergeFrame = SQLQueryUtils.joinQueryStructs(frameQs, newQs,
+				AbstractImporter.getJoinsByAlias(joins, frame.getMetaData()));
+		if (mergeFrame == null) {
+			throw new SemossPixelException("Unable to join the query of the native frame with the new query");
+		}
+		mergeFrame.setOriginalName(frame.getOriginalName());
+		mergeFrame.setName(frame.getName());
 		return mergeFrame;
 	}
 
 	/**
-	 * Merge via a QS that we will execute into an iterator
-	 * 
-	 * @param frame
-	 * @param qs
-	 * @param joins
-	 * @return
-	 * @throws Exception
+	 * Runs a query structure and joins its rows with the frame.
+	 *
+	 * @param frame the frame
+	 * @param qs    the query structure
+	 * @param joins the joins
+	 * @return the frame with the joined rows, which is a new one for a native frame
+	 * @throws Exception if the query fails or the rows cannot be joined
 	 */
 	private ITableDataFrame mergeFromQs(ITableDataFrame frame, SelectQueryStruct qs, List<Join> joins)
 			throws Exception {
-		// track GA data
-
-		// if we have an inner join, add the current values as a filter on the query
-		// important for performance on large dbs when the user has already
-		// filtered to small subset
-		boolean noDataError = false;
-		try {
-			if (!(qs instanceof HardSelectQueryStruct)) {
-				for (Join j : joins) {
-					// the join format is
-					// LHS = COLUMN NAME OF THE FRAME I AM MERGING INTO
-					// RHS = COLUMN NAME OF THE NEW DATA WE ARE JOINING TO
-					// LHS IS WHAT IS MAINTAINED AFTER THE JOIN
-					// RHS IS THE NAME IN THE QUERY
-					String leftColumnJoin = j.getLColumn();
-					String rColumnJoin = j.getRColumn();
-					String type = j.getJoinType();
-					String comparator = j.getComparator();
-
-					if (IQueryFilter.comparatorIsEquals(comparator)
-							&& (type.equals("inner.join") || type.equals("left.outer.join"))) {
-						// we need to make sure we apply the filter correctly!
-						// remember, RHS is the alias we provide the selector
-						// but might not match the physical
-						if (!qs.hasColumn(rColumnJoin)) {
-							IQuerySelector selector = null;
-							if (rColumnJoin.contains("__")) {
-								selector = qs.findSelectorFromAlias(rColumnJoin.split("__")[1]);
-							} else {
-								selector = qs.findSelectorFromAlias(rColumnJoin);
-							}
-							// get the correct q
-							if (selector == null) {
-								throw new IllegalArgumentException(
-										"There is an error with the join. Please make sure the columns are matched appropriately based on the frame you want to maintain");
-							}
-							rColumnJoin = selector.getQueryStructName();
-						}
-						// we will add a filter frame existing values in frame
-						// but wait... need to make sure an existing filter isn't there
-						if (qs.hasFiltered(rColumnJoin)) {
-							continue;
-						}
-
-						// if current frame is empty
-						// well, you will end up with no data
-						// unless you are on a graph, which will just append nodes
-						// as there is no real concept of joins currently
-						if (frame.isEmpty()) {
-							noDataError = true;
-							throw new IllegalArgumentException(
-									"Attempting to join new data with an empty frame. End result is still an empty frame.");
-						}
-
-						SelectQueryStruct filterQs = new SelectQueryStruct();
-						QueryColumnSelector column = new QueryColumnSelector(leftColumnJoin);
-						filterQs.addSelector(column);
-						try {
-							Iterator<IHeadersDataRow> it = frame.query(filterQs);
-							List<Object> values = new ArrayList<Object>();
-							while (it.hasNext()) {
-								values.add(it.next().getValues()[0]);
-							}
-
-							// create a selector
-							// just set the table to be the alias
-							// the frame will auto convert to physical
-
-							PixelDataType dataType = PixelDataType.CONST_STRING;
-							SemossDataType sDataType = frame.getMetaData().getHeaderTypeAsEnum(leftColumnJoin);
-							if (sDataType == SemossDataType.INT) {
-								dataType = PixelDataType.CONST_INT;
-							} else if (sDataType == SemossDataType.DOUBLE) {
-								dataType = PixelDataType.CONST_DECIMAL;
-							}
-
-							qs.addImplicitFilter(
-									SimpleQueryFilter.makeColToValFilter(rColumnJoin, "==", values, dataType));
-						} catch (Exception e) {
-							classLogger.error(
-									"Failed to query existing frame values to build the join filter on column {}",
-									leftColumnJoin, e);
-							throw new IllegalArgumentException(
-									"Trying to merge on a column that does not exist within the frame!");
-						}
-					}
+		boolean frameIsEmpty = false;
+		if (!(qs instanceof HardSelectQueryStruct)) {
+			for (Join j : joins) {
+				// these joins only keep the new rows that match the frame, so the values of the
+				// frame go into the query as a filter. On a large database this loads far fewer
+				// rows.
+				String type = j.getJoinType();
+				if (!IQueryFilter.comparatorIsEquals(j.getComparator())
+						|| !(type.equals("inner.join") || type.equals("left.outer.join"))) {
+					continue;
 				}
-			}
-		} catch (IllegalArgumentException e) {
-			if (!noDataError) {
-				throw e;
+				String newColumn = getQueryStructName(qs, j.getRColumn());
+				// a filter that the query has on the column already stays as it is
+				if (qs.hasFiltered(newColumn)) {
+					continue;
+				}
+				if (frame.isEmpty()) {
+					frameIsEmpty = true;
+					break;
+				}
+				qs.addImplicitFilter(getFrameValuesFilter(frame, j.getLColumn(), newColumn));
 			}
 		}
 
-		// i already know
-		// that the current frame has no data
-		// this will return nothing when we attempt to do the join
-		// so add limit of 1
-		// adding exception for tinker since we never actually do
-		// join types and everything is an outer
-		if (noDataError && !(frame instanceof TinkerFrame)) {
+		// nothing matches an empty frame, so one row is enough to get the columns. A
+		// graph frame adds the new rows to its nodes for every type of join.
+		if (frameIsEmpty && !(frame instanceof TinkerFrame)) {
 			qs.setLimit(1);
 			classLogger.info("Adjusting merge query with limit 1 because frame is empty");
 		}
@@ -351,76 +240,110 @@ public class MergeReactor extends AbstractReactor {
 			}
 
 			IImporter importer = ImportFactory.getImporter(frame, qs, it);
-			// we reassign the frame because it might have changed
-			// this only happens for native frame
-			frame = importer.mergeData(joins);
+			importer.setInsight(this.insight);
+			ITableDataFrame mergeFrame = importer.mergeData(joins);
 
 			if (qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.CSV_FILE) {
-				storeCsvFileMeta((CsvQueryStruct) qs, this.curRow.getAllJoins());
+				storeCsvFileMeta((CsvQueryStruct) qs);
 			} else if (qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.EXCEL_FILE) {
-				storeExcelFileMeta((ExcelQueryStruct) qs, this.curRow.getAllJoins());
+				storeExcelFileMeta((ExcelQueryStruct) qs);
 			}
 
-			return frame;
+			return mergeFrame;
 		} finally {
-			closeAfterMerge(it);
+			AbstractImporter.closeSource(it, frame);
 		}
 	}
 
 	/**
-	 * Closes the task or iterator a merge read from. The merge has changed the
-	 * frame by then, so a failure to close is logged rather than failing the merge.
+	 * Gets the name that a query structure has for a column of a join.
 	 *
-	 * @param source the task or iterator, or null
+	 * @param qs     the query structure
+	 * @param column the column, by its name in the query structure or by its alias
+	 * @return the name, as table__column
 	 */
-	private static void closeAfterMerge(Closeable source) {
-		if (source == null) {
-			return;
+	private static String getQueryStructName(SelectQueryStruct qs, String column) {
+		if (qs.hasColumn(column)) {
+			return column;
 		}
-		try {
-			source.close();
-		} catch (IOException e) {
-			classLogger.error("Failed to close the data source after merging into the frame", e);
+		IQuerySelector selector = qs.findSelectorFromAlias(column.contains("__") ? column.split("__")[1] : column);
+		if (selector == null) {
+			throw new IllegalArgumentException(
+					"There is an error with the join. Please make sure the columns are matched appropriately based on the frame you want to maintain");
 		}
+		return selector.getQueryStructName();
 	}
 
 	/**
-	 * Merge via a Task
-	 * 
-	 * @param frame
-	 * @param task
-	 * @param joins
-	 * @throws Exception
+	 * Makes a filter that keeps the new rows whose value is in a column of the
+	 * frame.
+	 *
+	 * @param frame       the frame
+	 * @param frameColumn the unique name of the column in the frame
+	 * @param newColumn   the name of the column in the query structure
+	 * @return the filter
+	 */
+	private static SimpleQueryFilter getFrameValuesFilter(ITableDataFrame frame, String frameColumn, String newColumn) {
+		SelectQueryStruct filterQs = new SelectQueryStruct();
+		filterQs.addSelector(new QueryColumnSelector(frameColumn));
+		List<Object> values = new ArrayList<>();
+		try (IRawSelectWrapper it = frame.query(filterQs)) {
+			while (it.hasNext()) {
+				values.add(it.next().getValues()[0]);
+			}
+		} catch (Exception e) {
+			classLogger.error("Failed to query existing frame values to build the join filter on column {}",
+					Utility.cleanLogString(frameColumn), e);
+			throw new IllegalArgumentException("Trying to merge on a column that does not exist within the frame!", e);
+		}
+
+		PixelDataType dataType = PixelDataType.CONST_STRING;
+		SemossDataType columnType = frame.getMetaData().getHeaderTypeAsEnum(frameColumn);
+		if (columnType == SemossDataType.INT) {
+			dataType = PixelDataType.CONST_INT;
+		} else if (columnType == SemossDataType.DOUBLE) {
+			dataType = PixelDataType.CONST_DECIMAL;
+		}
+		return SimpleQueryFilter.makeColToValFilter(newColumn, "==", values, dataType);
+	}
+
+	/**
+	 * Joins the rows of a task with the frame, and closes the task.
+	 *
+	 * @param frame the frame
+	 * @param task  the task
+	 * @param joins the joins
+	 * @return the frame with the joined rows, which is a new one for a native frame
+	 * @throws Exception if the rows cannot be joined
 	 */
 	private ITableDataFrame mergeFromTask(ITableDataFrame frame, ITask task, List<Join> joins) throws Exception {
-		LambdaQueryStruct qs = new LambdaQueryStruct();
+		try {
+			// the importer gets the names and types of the columns from a query structure
+			LambdaQueryStruct qs = new LambdaQueryStruct();
+			Map<String, String> dataTypes = new HashMap<>();
+			for (Map<String, Object> headerInfo : task.getHeaderInfo()) {
+				String alias = (String) headerInfo.get("alias");
+				qs.addSelector(new QueryColumnSelector(alias));
+				dataTypes.put(alias, (String) headerInfo.get("type"));
+			}
+			qs.setColumnTypes(dataTypes);
 
-		// go through the metadata on the task
-		// and add it to the qs
-		Map<String, String> dataTypes = new HashMap<String, String>();
-		List<Map<String, Object>> taskHeaders = task.getHeaderInfo();
-		for (Map<String, Object> headerInfo : taskHeaders) {
-			String alias = (String) headerInfo.get("alias");
-			String type = (String) headerInfo.get("type");
-			qs.addSelector(new QueryColumnSelector(alias));
-			dataTypes.put(alias, type);
+			IImporter importer = ImportFactory.getImporter(frame, qs, task);
+			importer.setInsight(this.insight);
+			return importer.mergeData(joins);
+		} finally {
+			AbstractImporter.closeSource(task, frame);
 		}
-		qs.setColumnTypes(dataTypes);
-
-		IImporter importer = ImportFactory.getImporter(frame, qs, task);
-		// we reassign the frame because it might have changed
-		// this only happens for native frame
-		frame = importer.mergeData(joins);
-
-		return frame;
 	}
 
 	/**
-	 * Convert the frame join name from the alias to the physical table__column name
-	 * 
-	 * @param joins
-	 * @param meta
-	 * @return
+	 * Names the frame column of each join by its unique name, such as
+	 * table__column.
+	 *
+	 * @param joins the joins, which have the alias of the column
+	 * @param meta  the metadata of the frame
+	 * @return the joins with the unique name. A column that the metadata has no
+	 *         alias for keeps its name.
 	 */
 	private List<Join> convertJoins(List<Join> joins, OwlTemporalEngineMeta meta) {
 		List<Join> convertedJoins = new Vector<Join>();
@@ -428,62 +351,59 @@ public class MergeReactor extends AbstractReactor {
 			String origLCol = j.getLColumn();
 			String newLCol = meta.getUniqueNameFromAlias(origLCol);
 			if (newLCol == null) {
-				// nothing to do
-				// add the original back
 				convertedJoins.add(j);
 				continue;
 			}
-			// or an alias was used
-			// so make a new Join and add it to the list
-			Join newJ = new Join(newLCol, j.getJoinType(), j.getRColumn(), j.getComparator(), j.getJoinRelName());
-			convertedJoins.add(newJ);
+			convertedJoins
+					.add(new Join(newLCol, j.getJoinType(), j.getRColumn(), j.getComparator(), j.getJoinRelName()));
 		}
 
 		return convertedJoins;
 	}
 
-	///////////////////////////////////////////////////////////////////////
-	///////////////////////////////////////////////////////////////////////
-	///////////////////////////////////////////////////////////////////////
-	///////////////////////////////////////////////////////////////////////
-
-	/*
-	 * Store the file if used
+	/**
+	 * Keeps an uploaded CSV file with the insight, so the insight can be saved with
+	 * it. A file that another source made is deleted, because the data is read from
+	 * that source again.
+	 *
+	 * @param qs the query structure of the file
 	 */
-
-	private void storeCsvFileMeta(CsvQueryStruct qs, List<Join> joins) {
+	private void storeCsvFileMeta(CsvQueryStruct qs) {
 		if (qs.getSource() == CsvQueryStruct.ORIG_SOURCE.FILE_UPLOAD) {
-			InsightFile insightFile = new InsightFile();
-			insightFile.setFilePath(qs.getFilePath());
-			insightFile.setFrameUpload(true);
-			this.insight.addLoadInsightFile(insightFile);
+			storeInsightFile(qs.getFilePath());
 		} else {
-			// it is from an API call of some sort
-			// delete it
-			// when we save, we want to repull every time
-			File csvFile = new File(qs.getFilePath());
-			csvFile.delete();
+			FileSystemUtil.deleteFileIfExists(qs.getFilePath());
 		}
 	}
 
-	private void storeExcelFileMeta(ExcelQueryStruct qs, List<Join> joins) {
+	/**
+	 * Keeps an Excel file with the insight, so the insight can be saved with it.
+	 *
+	 * @param qs the query structure of the file
+	 */
+	private void storeExcelFileMeta(ExcelQueryStruct qs) {
+		storeInsightFile(qs.getFilePath());
+	}
+
+	/**
+	 * Adds a file to the ones that were loaded into the frames of the insight.
+	 *
+	 * @param filePath the path of the file
+	 */
+	private void storeInsightFile(String filePath) {
 		InsightFile insightFile = new InsightFile();
-		insightFile.setFilePath(qs.getFilePath());
+		insightFile.setFilePath(filePath);
 		insightFile.setFrameUpload(true);
 		this.insight.addLoadInsightFile(insightFile);
 	}
 
-	///////////////////////////////////////////////////////////////////////
-	///////////////////////////////////////////////////////////////////////
-	///////////////////////////////////////////////////////////////////////
-	///////////////////////////////////////////////////////////////////////
-
-	/*
-	 * Getters for the reactor
+	/**
+	 * Gets the frame to merge into, which is the current one when the pixel names
+	 * none.
+	 *
+	 * @return the frame
 	 */
-
 	protected ITableDataFrame getFrame() {
-		// try specific key
 		GenRowStruct frameGrs = this.store.getGenRowStruct(this.keysToGet[0]);
 		if (frameGrs != null && !frameGrs.isEmpty()) {
 			return (ITableDataFrame) frameGrs.get(0);
@@ -500,9 +420,12 @@ public class MergeReactor extends AbstractReactor {
 		return defaultFrame;
 	}
 
+	/**
+	 * Gets the query structure of the new rows.
+	 *
+	 * @return the query structure, or null when there is none
+	 */
 	protected SelectQueryStruct getQueryStruct() {
-		SelectQueryStruct queryStruct = null;
-
 		GenRowStruct grs = this.store.getGenRowStruct(this.keysToGet[1]);
 		if (grs != null) {
 			NounMetadata object = grs.getNoun(0);
@@ -515,19 +438,21 @@ public class MergeReactor extends AbstractReactor {
 			return (SelectQueryStruct) object.getValue();
 		}
 
-		return queryStruct;
+		return null;
 	}
 
+	/**
+	 * Gets the joins.
+	 *
+	 * @return the joins
+	 */
 	protected List<Join> getJoins() {
 		List<Join> joins = new Vector<Join>();
-		// try specific key
-		{
-			GenRowStruct grs = this.store.getGenRowStruct(this.keysToGet[2]);
-			if (grs != null && !grs.isEmpty()) {
-				joins = grs.getAllJoins();
-				if (joins != null && !joins.isEmpty()) {
-					return joins;
-				}
+		GenRowStruct grs = this.store.getGenRowStruct(this.keysToGet[2]);
+		if (grs != null && !grs.isEmpty()) {
+			joins = grs.getAllJoins();
+			if (joins != null && !joins.isEmpty()) {
+				return joins;
 			}
 		}
 
@@ -544,15 +469,19 @@ public class MergeReactor extends AbstractReactor {
 		throw new IllegalArgumentException("Could not find the columns for the join");
 	}
 
+	/**
+	 * Gets the task with the new rows.
+	 *
+	 * @return the task, or null when there is none
+	 */
 	private ITask getTask() {
 		GenRowStruct allNouns = getNounStore().getGenRowStruct(PixelDataType.TASK.getKey());
-		ITask task = null;
 		if (allNouns != null) {
 			NounMetadata object = allNouns.getNoun(0);
 			return (ITask) object.getValue();
 		}
 
-		return task;
+		return null;
 	}
 
 	@Override

@@ -44,7 +44,6 @@ import com.google.gson.Gson;
 import prerna.algorithm.api.SemossDataType;
 import prerna.auth.User;
 import prerna.date.SemossDate;
-import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IDatabaseEngine.ACTION_TYPE;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
@@ -67,6 +66,7 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.ConnectionUtils;
 import prerna.util.UploadInputUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
@@ -165,14 +165,15 @@ public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReact
 		this.helper.parse(filePath);
 		logger.info("Done loading excel file");
 
-		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
-		// here is where we actually insert the data
-		processExcelSheets((IRDBMSEngine) this.database, owlEngine, this.helper, dataTypesMap, additionalDataTypeMap,
-				newHeaders, metaDescriptions, metaLogicalNames, tableNames, uniqueColumnNames, clean, replace);
-		this.helper.clear();
-		owlEngine.commit();
-		owlEngine.export();
-		owlEngine.close();
+		try (WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL()) {
+			// here is where we actually insert the data
+			processExcelSheets((IRDBMSEngine) this.database, owlEngine, this.helper, dataTypesMap,
+					additionalDataTypeMap, newHeaders, metaDescriptions, metaLogicalNames, tableNames,
+					uniqueColumnNames, clean, replace);
+			this.helper.clear();
+			owlEngine.commit();
+			owlEngine.export();
+		}
 		logger.info("{}. Complete", stepCounter);
 		stepCounter++;
 	}
@@ -198,11 +199,6 @@ public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReact
 		final boolean clean = UploadInputUtility.getClean(this.store);
 		final boolean replace = UploadInputUtility.getReplace(this.store);
 
-		// logger.info("Get existing database schema...");
-		// Map<String, Map<String, String>> existingRDBMSStructure =
-		// RDBMSEngineCreationHelper.getExistingRDBMSStructure(engine);
-		// logger.info("Done getting existing database schema");
-
 		int stepCounter = 1;
 		logger.info("{}. Start loading data..", stepCounter);
 		logger.info("Load excel file...");
@@ -215,12 +211,12 @@ public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReact
 		 * tables We need to go to the sheet level and determine it
 		 */
 
-		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
-		processExcelSheets((IRDBMSEngine) this.database, owlEngine, this.helper, dataTypesMap, additionalDataTypeMap,
-				newHeaders, metaDescriptions, metaLogicalNames, null, null, clean, replace);
-		owlEngine.commit();
-		owlEngine.export();
-		owlEngine.close();
+		try (WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL()) {
+			processExcelSheets((IRDBMSEngine) this.database, owlEngine, this.helper, dataTypesMap,
+					additionalDataTypeMap, newHeaders, metaDescriptions, metaLogicalNames, null, null, clean, replace);
+			owlEngine.commit();
+			owlEngine.export();
+		}
 		logger.info("{}. Complete", stepCounter);
 		stepCounter++;
 	}
@@ -465,7 +461,7 @@ public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReact
 		UploadUtilities.insertFlatOwlMetadata(owlEngine, tableName, headers, descriptions, logicalNames);
 	}
 
-	private void bulkInsertSheet(IDatabaseEngine database, ExcelSheetFileIterator helper, final String SHEET_NAME,
+	private void bulkInsertSheet(IRDBMSEngine database, ExcelSheetFileIterator helper, final String SHEET_NAME,
 			final String TABLE_NAME, String[] headers, SemossDataType[] types, String[] additionalTypes, boolean clean,
 			Logger logger) throws IOException {
 
@@ -619,7 +615,10 @@ public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReact
 			ps.executeBatch(); // insert any remaining records
 			logger.info("Finished");
 			logger.info("Completed {} number of rows", count);
-			ps.close();
+			// a connection from a pool is given back below, so its rows are committed here
+			if (database.isConnectionPooling() && !ps.getConnection().getAutoCommit()) {
+				ps.getConnection().commit();
+			}
 		} catch (SQLException e) {
 			logger.error("Error occurred while bulk inserting Excel data into table '{}': {}", TABLE_NAME,
 					e.getMessage(), e);
@@ -631,8 +630,9 @@ public class RdbmsUploadExcelDataReactor extends AbstractDatabaseUploadFileReact
 						+ Arrays.toString(nextRow);
 			}
 			throw new IOException(errorMessage);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(database, ps);
 		}
-
 	}
 
 	/**

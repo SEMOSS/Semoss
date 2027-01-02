@@ -36,7 +36,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSName;
-import org.apache.pdfbox.io.RandomAccessReadBufferedFile;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDResources;
@@ -46,7 +45,7 @@ import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.text.PDFTextStripper;
 
 import prerna.engine.impl.vector.VectorDatabaseCSVWriter;
-import prerna.util.Constants;
+import prerna.util.Utility;
 
 public class ImagePDFProcessor extends AbstractFileImageProcessor {
 
@@ -58,7 +57,7 @@ public class ImagePDFProcessor extends AbstractFileImageProcessor {
 
 	@Override
 	public void process() {
-		try (PDDocument document = Loader.loadPDF(new RandomAccessReadBufferedFile(new File(this.filePath)))) {
+		try (PDDocument document = Loader.loadPDF(new File(this.filePath))) {
 			PDFTextStripper stripper = new PDFTextStripper();
 			String source = getSource(this.filePath);
 
@@ -70,7 +69,7 @@ public class ImagePDFProcessor extends AbstractFileImageProcessor {
 
 				// Extract images
 				// getPage is 0 based
-				PDPage page = document.getPage(pageIndex-1);
+				PDPage page = document.getPage(pageIndex - 1);
 				List<String> imageIds = extractImages(page);
 				classLogger.debug("Found {} images in {} on page {}", imageIds.size(), source, pageIndex);
 				// Combine text and image placeholders
@@ -79,7 +78,7 @@ public class ImagePDFProcessor extends AbstractFileImageProcessor {
 				writer.writeRow(source, String.valueOf(pageIndex + 1), combinedContent);
 			}
 		} catch (IOException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to read the text and images of PDF {}", Utility.cleanLogString(this.filePath), e);
 		}
 	}
 
@@ -101,15 +100,14 @@ public class ImagePDFProcessor extends AbstractFileImageProcessor {
 					if (isImageSizeAcceptable(image)) {
 						String imageId = generateUniqueImageId();
 						String base64Image = convertToBase64(image.getImage());
-						this.imageMap.put(imageId,  base64Image);
+						this.imageMap.put(imageId, base64Image);
 						imageIds.add(imageId);
 					}
 				}
-			} catch (IOException e) {
-				classLogger.error("Error processing image: " + name, e);
-
 			} catch (Exception e) {
-				classLogger.error("Unexpected error processing image: " + name, e);
+				// the page keeps its text and its other images
+				classLogger.error("Failed to read image {} of PDF {}", Utility.cleanLogString(name.getName()),
+						Utility.cleanLogString(this.filePath), e);
 			}
 		}
 		return imageIds;
@@ -148,5 +146,5 @@ public class ImagePDFProcessor extends AbstractFileImageProcessor {
 	private boolean isImageSizeAcceptable(PDImageXObject image) {
 		return image.getWidth() >= MIN_IMAGE_WIDTH && image.getHeight() >= MIN_IMAGE_HEIGHT;
 	}
-	
+
 }

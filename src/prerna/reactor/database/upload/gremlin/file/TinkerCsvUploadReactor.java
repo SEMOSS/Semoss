@@ -120,30 +120,31 @@ public class TinkerCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		// TODO additional types?
 		String[] additionalTypes = (String[]) headerTypesArr[2];
 
-		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
-		if (metamodelProps.get(Constants.DATA_TYPES) == null) {
-			// put in types to metamodel
-			Map<String, String> dataTypes = new HashMap<>();
-			for (int i = 0; i < headers.length; i++) {
-				String header = headers[i];
-				String type = types[i].toString();
-				dataTypes.put(header, type);
+		try (WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL()) {
+			if (metamodelProps.get(Constants.DATA_TYPES) == null) {
+				// put in types to metamodel
+				Map<String, String> dataTypes = new HashMap<>();
+				for (int i = 0; i < headers.length; i++) {
+					String header = headers[i];
+					String type = types[i].toString();
+					dataTypes.put(header, type);
+				}
+				metamodelProps.put(Constants.DATA_TYPES, dataTypes);
 			}
-			metamodelProps.put(Constants.DATA_TYPES, dataTypes);
-		}
-		processRelationships(this.database, owlEngine, this.helper, Arrays.asList(headers), types, metamodelProps);
-		this.database.commit();
-		logger.info("{}. Complete", stepCounter);
-		stepCounter++;
+			processRelationships(this.database, owlEngine, this.helper, Arrays.asList(headers), types, metamodelProps);
+			this.database.commit();
+			logger.info("{}. Complete", stepCounter);
+			stepCounter++;
 
-		logger.info("{}. Commit database metadata...", stepCounter);
-		// add the owl metadata
-		UploadUtilities.insertOwlMetadataToGraphicalEngine(owlEngine,
-				(Map<String, List<String>>) metamodelProps.get(Constants.NODE_PROP),
-				UploadInputUtility.getCsvDescriptions(this.store), UploadInputUtility.getCsvLogicalNames(this.store));
-		owlEngine.commit();
-		owlEngine.export();
-		owlEngine.close();
+			logger.info("{}. Commit database metadata...", stepCounter);
+			// add the owl metadata
+			UploadUtilities.insertOwlMetadataToGraphicalEngine(owlEngine,
+					(Map<String, List<String>>) metamodelProps.get(Constants.NODE_PROP),
+					UploadInputUtility.getCsvDescriptions(this.store),
+					UploadInputUtility.getCsvLogicalNames(this.store));
+			owlEngine.commit();
+			owlEngine.export();
+		}
 		logger.info("{}. Complete...", stepCounter);
 		stepCounter++;
 
@@ -153,12 +154,6 @@ public class TinkerCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 			smss.set(Constants.TYPE_MAP, GSON.toJson(tinkerEngine.getTypeMap()));
 			smss.set(Constants.NAME_MAP, GSON.toJson(tinkerEngine.getNameMap()));
 		});
-
-//		logger.info(stepCounter + ". Start generating default database insights");
-//		// note, on database creation, we auto create an insights database + add explore an instance
-//		// TODO: should add some new ones...
-//		logger.info("{}. Complete", stepCounter);
-//		stepCounter++;
 
 		logger.info("{}. Save csv metamodel prop file	", stepCounter);
 		UploadUtilities.createPropFile(this.databaseId, newDatabaseName, filePath, metamodelProps);
@@ -193,31 +188,32 @@ public class TinkerCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		stepCounter++;
 
 		logger.info("{}. Start loading data..", stepCounter);
-		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
+		try (WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL()) {
 
-		if (metamodelProps.get(Constants.DATA_TYPES) == null) {
-			// put in types to metamodel
-			Map<String, String> dataTypes = new HashMap<>();
-			for (int i = 0; i < headers.length; i++) {
-				String header = headers[i];
-				String type = types[i].toString();
-				dataTypes.put(header, type);
+			if (metamodelProps.get(Constants.DATA_TYPES) == null) {
+				// put in types to metamodel
+				Map<String, String> dataTypes = new HashMap<>();
+				for (int i = 0; i < headers.length; i++) {
+					String header = headers[i];
+					String type = types[i].toString();
+					dataTypes.put(header, type);
+				}
+				metamodelProps.put(Constants.DATA_TYPES, dataTypes);
 			}
-			metamodelProps.put(Constants.DATA_TYPES, dataTypes);
-		}
-		processRelationships(this.database, owlEngine, this.helper, Arrays.asList(headers), types, metamodelProps);
-		this.database.commit();
-		logger.info("{}. Complete", stepCounter);
-		stepCounter++;
+			processRelationships(this.database, owlEngine, this.helper, Arrays.asList(headers), types, metamodelProps);
+			this.database.commit();
+			logger.info("{}. Complete", stepCounter);
+			stepCounter++;
 
-		logger.warn("{}. Committing database metadata....", stepCounter);
-		// add the owl metadata
-		UploadUtilities.insertOwlMetadataToGraphicalEngine(owlEngine,
-				(Map<String, List<String>>) metamodelProps.get(Constants.NODE_PROP),
-				UploadInputUtility.getCsvDescriptions(this.store), UploadInputUtility.getCsvLogicalNames(this.store));
-		owlEngine.commit();
-		owlEngine.export();
-		owlEngine.close();
+			logger.warn("{}. Committing database metadata....", stepCounter);
+			// add the owl metadata
+			UploadUtilities.insertOwlMetadataToGraphicalEngine(owlEngine,
+					(Map<String, List<String>>) metamodelProps.get(Constants.NODE_PROP),
+					UploadInputUtility.getCsvDescriptions(this.store),
+					UploadInputUtility.getCsvLogicalNames(this.store));
+			owlEngine.commit();
+			owlEngine.export();
+		}
 		logger.info("{}. Complete", stepCounter);
 		stepCounter++;
 
@@ -276,7 +272,6 @@ public class TinkerCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		}
 		while ((values = csvHelper.getNextRow()) != null && count < (endRow)) {
 			count++;
-			// logger.info("Process line: " + count);
 
 			// process all relationships in row
 			for (int relIndex = 0; relIndex < relationList.size(); relIndex++) {
@@ -289,32 +284,16 @@ public class TinkerCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 				String obj = strSplit[2].trim();
 				String object = "";
 
-				// see if subject node URI exists in prop file
-				// if (rdfMap.containsKey(sub)) {
-				// String userSub = rdfMap.get(sub).toString();
-				// subject = userSub.substring(userSub.lastIndexOf("/") + 1);
-				// }
-				// // if no user specified URI, use generic URI
-				// else {
 				if (sub.contains("+")) {
 					subject = processAutoConcat(sub);
 				} else {
 					subject = sub;
 				}
-				// }
-				// see if object node URI exists in prop file
-				// if (rdfMap.containsKey(obj)) {
-				// String userObj = rdfMap.get(obj).toString();
-				// object = userObj.substring(userObj.lastIndexOf("/") + 1);
-				// }
-				// // if no user specified URI, use generic URI
-				// else {
 				if (obj.contains("+")) {
 					object = processAutoConcat(obj);
 				} else {
 					object = obj;
 				}
-				// }
 
 				String subjectValue = createInstanceValue(sub, values, headers);
 				String objectValue = createInstanceValue(obj, values, headers);
@@ -336,21 +315,11 @@ public class TinkerCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 							// property
 							String prop = relPropSplit[i];
 							String property = "";
-							// // see if property node URI exists in prop file
-							// if (rdfMap.containsKey(prop)) {
-							// String userProp = rdfMap.get(prop).toString();
-//								property = userProp.substring(userProp.lastIndexOf("/") + 1);
-//
-//								// property = rdfMap.get(prop);
-//							}
-							// // if no user specified URI, use generic URI
-							// else {
 							if (prop.contains("+")) {
 								property = processAutoConcat(prop);
 							} else {
 								property = prop;
 							}
-							// }
 							propHash.put(property, CSVFileHelper.createObject(prop, values, types, headers));
 						}
 					}
@@ -366,42 +335,21 @@ public class TinkerCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 				// get the subject (the first index) and objects for triple
 				String sub = strSplit[0].trim();
 				String subject = "";
-				// see if subject node URI exists in prop file
-				// if (rdfMap.containsKey(sub)) {
-				// String userSub = rdfMap.get(sub).toString();
-				// subject = userSub.substring(userSub.lastIndexOf("/") + 1);
-				//
-				// // subject = rdfMap.get(sub);
-				// }
-				// // if no user specified URI, use generic URI
-				// else {
 				if (sub.contains("+")) {
 					subject = processAutoConcat(sub);
 				} else {
 					subject = sub;
 				}
-				// }
 				String subjectValue = createInstanceValue(sub, values, headers);
 				// loop through all properties on the node
 				for (int i = 1; i < strSplit.length; i++) {
 					String prop = strSplit[i].trim();
 					String property = "";
-					// see if property node URI exists in prop file
-					// if (rdfMap.containsKey(prop)) {
-					// String userProp = rdfMap.get(prop).toString();
-					// property = userProp.substring(userProp.lastIndexOf("/") +
-					// 1);
-					//
-					// // property = rdfMap.get(prop);
-					// }
-					// // if no user specified URI, use generic URI
-					// else {
 					if (prop.contains("+")) {
 						property = processAutoConcat(prop);
 					} else {
 						property = prop;
 					}
-					// }
 					Object propObj = CSVFileHelper.createObject(prop, values, types, headers);
 					if (propObj == null || propObj.toString().isEmpty()) {
 						continue;

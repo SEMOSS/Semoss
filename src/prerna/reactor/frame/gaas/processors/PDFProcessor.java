@@ -33,12 +33,11 @@ import java.io.IOException;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.pdfbox.Loader;
-import org.apache.pdfbox.io.RandomAccessReadBufferedFile;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
 
 import prerna.engine.impl.vector.VectorDatabaseCSVWriter;
-import prerna.util.Constants;
+import prerna.util.Utility;
 
 public class PDFProcessor extends AbstractFileProcessor {
 
@@ -50,7 +49,7 @@ public class PDFProcessor extends AbstractFileProcessor {
 
 	@Override
 	public void process() throws IOException {
-		try (PDDocument document = Loader.loadPDF(new RandomAccessReadBufferedFile(new File(this.filePath)))) {
+		try (PDDocument document = Loader.loadPDF(new File(this.filePath))) {
 			String source = getSource(this.filePath);
 			PDFTextStripper pdfStripper = new PDFTextStripper();
 			for (int pageIndex = 1; pageIndex <= document.getNumberOfPages(); pageIndex++) {
@@ -58,10 +57,10 @@ public class PDFProcessor extends AbstractFileProcessor {
 				pdfStripper.setStartPage(pageIndex);
 				pdfStripper.setEndPage(pageIndex);
 				String parsedText = pdfStripper.getText(document);
-				this.writer.writeRow(source, pageIndex+"", parsedText);
+				this.writer.writeRow(source, pageIndex + "", parsedText);
 			}
 		} catch (IOException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to read the text of PDF {}", Utility.cleanLogString(this.filePath), e);
 			throw e;
 		}
 	}

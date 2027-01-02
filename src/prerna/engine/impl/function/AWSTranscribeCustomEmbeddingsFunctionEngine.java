@@ -107,7 +107,7 @@ public class AWSTranscribeCustomEmbeddingsFunctionEngine extends AWSTranscribeFu
 		List<String> startAndEndTime = new ArrayList<>();
 		List<String> extractedText = new ArrayList<>();
 		Path tempFile = null;
-		try {
+		try (writer) {
 			audioFileName = fileToProcess.getName();
 
 			Insight insight = (Insight) parameters.get(Constants.INSIGHT);
@@ -169,7 +169,6 @@ public class AWSTranscribeCustomEmbeddingsFunctionEngine extends AWSTranscribeFu
 							classLogger.warn("Unable to delete temp file {}", tempFile, ioe);
 						}
 					}
-					writer.close();
 					try {
 						storageEng.deleteFromStorage(
 								this.bucketName + DIR_SEPARATOR + this.objectPath + DIR_SEPARATOR + this.jobName);

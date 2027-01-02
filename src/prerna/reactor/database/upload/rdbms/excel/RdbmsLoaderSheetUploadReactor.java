@@ -130,36 +130,30 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 		 * Load Data
 		 */
 		logger.info("{}. Parsing file metadata...", stepCounter);
-		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
-		importFileRDBMS((RDBMSNativeEngine) this.database, owlEngine, filePath);
-		logger.info("{}. Complete", stepCounter);
-		stepCounter++;
+		try (WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL()) {
+			importFileRDBMS((RDBMSNativeEngine) this.database, owlEngine, filePath);
+			logger.info("{}. Complete", stepCounter);
+			stepCounter++;
 
-		/*
-		 * Back to normal database flow
-		 */
-		logger.info("{}. Commit database metadata...", stepCounter);
-		owlEngine.commit();
-		owlEngine.export();
-		owlEngine.close();
-		// if(scriptFile != null) {
-		// scriptFile.println("-- ********* completed load process ********* ");
-		// scriptFile.close();
-		// }
-		// and rename .temp to .smss
+			/*
+			 * Back to normal database flow
+			 */
+			logger.info("{}. Commit database metadata...", stepCounter);
+			owlEngine.commit();
+			owlEngine.export();
+		}
 		logger.info("{}. Complete...", stepCounter);
 		stepCounter++;
 	}
 
 	@Override
 	public void addToExistingDatabase(final String filePath) throws Exception {
-		// TODO Auto-generated method stub
+		throw new UnsupportedOperationException("A loader sheet can only create a new database");
 	}
 
 	@Override
 	public void closeFileHelpers() {
-		// TODO Auto-generated method stub
-
+		// the workbook is closed as soon as it is read
 	}
 
 	/**
@@ -194,14 +188,10 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 					int sheetCounter = 0;
 					Cell sheetNameCell = row.getCell(0);
 					// unlike rdf, we do not have multiple load types for sheets
-					// XSSFCell sheetTypeCell = row.getCell(1);
 					if (sheetNameCell != null) {
 						sheetCounter++;
 						// get the name of the sheet
 						String sheetToLoad = sheetNameCell.getStringCellValue();
-						// determine the type of load
-						// String loadTypeName =
-						// sheetTypeCell.getStringCellValue();
 
 						assimilateSheet(sheetToLoad, workbook);
 
@@ -224,8 +214,7 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 			// the next thing is to look at relation ships and add the
 			// appropriate column that I want to the respective concepts
 
-			System.out.println("Lucky !!" + concepts + " <> " + relations);
-			System.out.println("Ok.. now what ?");
+			classLogger.debug("The sheets have the concepts {} and the relations {}", concepts, relations);
 			synchronizeRelations();
 
 			// now I need to create the tables
@@ -254,8 +243,6 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 		} catch (Exception e) {
 			classLogger.error("Invalid or unreadable Excel file at path '{}'", fileName, e);
 			throw new IOException("File: " + fileName + " is not a valid Microsoft Excel (.xlsx, .xlsm) file");
-		} finally {
-			owlEngine.close();
 		}
 	}
 
@@ -282,7 +269,8 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 			int colLength = header.getLastCellNum();
 			int colcolLength = colPredictor.getLastCellNum();
 
-			System.out.println(colLength + " <>" + colcolLength);
+			classLogger.debug("Sheet {} has {} header cells and {} cells in the first data row",
+					Utility.cleanLogString(sheetName), colLength, colcolLength);
 
 			if (header != null) {
 				String type = header.getCell(0).getStringCellValue();
@@ -391,43 +379,18 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 			List<String> theseRelations = relations.get(relKey);
 
 			Map<String, String> prop1 = concepts.get(relKey);
-			// if(prop1 == null)
-			// prop1 = new HashMap<>();
 
 			for (int relIndex = 0; relIndex < theseRelations.size(); relIndex++) {
 				String thisConcept = theseRelations.get(relIndex);
 				Map<String, String> prop2 = concepts.get(thisConcept);
-				// if(prop2 == null)
-				// prop2 = new HashMap<>();
 
-				// affinity is used to which table to get when I get to this
-				// relation
-				String affinity = relKey + "-" + thisConcept + "AFF"; // <-- right.. that is some random shit.. the kind
-																		// of stuff that gets me in trouble
-				// need to compare which one is bigger and if so add to the other one right now
-				// I have no idea what is the logic here
-				// I should be comparing the total number of records
-				// oh well.. !!
-
-				// I also need to record who has this piece
-				// so when we get to the point of inserting I know what i am doing
-				// if(prop1.size() > prop2.size())
-				// {
-				// prop2.put(relKey + "_FK", prop1.get(relKey));
-				// concepts.put(thisConcept, prop2); // God am I ever sure of anything
-				// sheets.put(affinity, thisConcept);
-				// }
-				// else
-				// {
-
-				// due to loops, can't use the previous logic to determine FK based on who has
-				// less props
-				// TODO: need to enable using the * to determine the FK position like in CSV
-				// files
+				// the table that holds the foreign key of this relation
+				String affinity = relKey + "-" + thisConcept + "AFF";
+				// the first concept of a relation always gets the foreign key column,
+				// which also works when the relations form a loop
 				prop1.put(thisConcept + "_FK", prop2.get(thisConcept));
-				concepts.put(relKey, prop1); // God am I ever sure of anything
+				concepts.put(relKey, prop1);
 				sheets.put(affinity, relKey);
-				// }
 			}
 		}
 	}
@@ -455,16 +418,13 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 			createString = createString + " , " + fieldName + " " + fieldType;
 
 			// also add this to the OWLER
-			// also add this to the OWLER
-			// if (!fieldName.equalsIgnoreCase(thisConcept) && !fieldName.endsWith("_FK")) {
 			owlEngine.addProp(thisConcept, fieldName, fieldType);
-			// }
 		}
 
 		props.put(thisConcept, conceptType);
 
 		createString = createString + ")";
-		System.out.println("Creator....  " + createString);
+		classLogger.debug("Creating a table with {}", Utility.cleanLogString(createString));
 		try {
 			database.insertData(createString);
 		} catch (Exception e) {
@@ -579,15 +539,6 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 
 			String tableToSet = headers[1];
 			String tableToInsert = headers[2];
-			// String tableToSet = sheets.get(fromName + "-" + toName + "AFF");
-			//
-			// System.out.println("Affinity is " + tableToSet);
-			// String tableToInsert = toName;
-			//
-			// // TODO: what is this if statement for?
-			// if(tableToSet.equalsIgnoreCase(tableToInsert)) {
-			// tableToInsert = fromName;
-			// }
 
 			// we need to make sure we create the predicate appropriately
 			String predicate = null;
@@ -792,7 +743,6 @@ public class RdbmsLoaderSheetUploadReactor extends AbstractDatabaseUploadFileRea
 		String createIndex = "CREATE INDEX " + indexName + " ON " + indexOnTable;
 		AbstractSqlQueryUtil queryUtil = SqlQueryUtilFactory.initialize(database.getDbType());
 
-		// "DROP INDEX " + indexName;
 		String dropIndex = queryUtil.dropIndex(indexName, cleanTableKey);
 		if (tempIndexAddedList.size() == 0) {
 			try {

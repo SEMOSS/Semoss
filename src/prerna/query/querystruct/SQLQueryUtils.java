@@ -27,9 +27,6 @@
  *******************************************************************************/
 package prerna.query.querystruct;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -37,8 +34,6 @@ import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.nustaq.serialization.FSTObjectInput;
-import org.nustaq.serialization.FSTObjectOutput;
 
 import prerna.ds.nativeframe.NativeFrame;
 import prerna.engine.api.IDatabaseEngine;
@@ -195,19 +190,16 @@ public class SQLQueryUtils {
 
 				// see if this is the first statement. if so make it to be from
 				// add this as a from
-				GenExpression exprCopy = makeCopy(curExpr);
-				lastExpression = exprCopy;
-				// exprCopy.paranthesis = true;
-				// exprCopy.composite = true;
-				exprCopy.leftAlias = aliasForThisExpr;
-				exprCopy.setLeftExpr(aliasForThisExpr);
+				lastExpression = curExpr;
+				curExpr.leftAlias = aliasForThisExpr;
+				curExpr.setLeftExpr(aliasForThisExpr);
 
 				if (expIndex == 0) {
-					retExpression.from = exprCopy;
+					retExpression.from = curExpr;
 				} else {
 					// add this as a join
-					retExpression.joins.add(exprCopy);
-					exprCopy.telescope = true;
+					retExpression.joins.add(curExpr);
+					curExpr.telescope = true;
 				}
 			}
 		}
@@ -354,63 +346,6 @@ public class SQLQueryUtils {
 				}
 			}
 		}
-	}
-
-	public static GenExpression makeCopy(GenExpression input) {
-		GenExpression retExpression = null;
-		ByteArrayOutputStream baos = null;
-		FSTObjectOutput fo = null;
-		ByteArrayInputStream bais = null;
-		FSTObjectInput fi = null;
-		try {
-			baos = new ByteArrayOutputStream();
-			// FST
-			fo = new FSTObjectOutput(baos);
-			fo.writeObject(input);
-			fo.flush();
-
-			byte[] bytes = baos.toByteArray();
-			bais = new ByteArrayInputStream(bytes);
-			fi = new FSTObjectInput(bais);
-			Object retObject = fi.readObject();
-
-			retExpression = (GenExpression) retObject;
-		} catch (ClassNotFoundException e) {
-			classLogger.error("Failed to deserialize the GenExpression while making a copy", e);
-		} catch (IOException e) {
-			classLogger.error("Failed to serialize/deserialize the GenExpression while making a copy", e);
-		} finally {
-			if (baos != null) {
-				try {
-					baos.close();
-				} catch (IOException e) {
-					classLogger.error("Error closing the byte array output stream", e);
-				}
-			}
-			if (fo != null) {
-				try {
-					fo.close();
-				} catch (IOException e) {
-					classLogger.error("Error closing the FST object output stream", e);
-				}
-			}
-			if (bais != null) {
-				try {
-					bais.close();
-				} catch (IOException e) {
-					classLogger.error("Error closing the byte array input stream", e);
-				}
-			}
-			if (fi != null) {
-				try {
-					fi.close();
-				} catch (IOException e) {
-					classLogger.error("Error closing the FST object input stream", e);
-				}
-			}
-		}
-
-		return retExpression;
 	}
 
 	/**

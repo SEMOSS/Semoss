@@ -27,149 +27,110 @@
  *******************************************************************************/
 package prerna.query.querystruct.filters;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.io.Serializable;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.Vector;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-import org.nustaq.serialization.FSTObjectInput;
-import org.nustaq.serialization.FSTObjectOutput;
-
 import prerna.query.querystruct.selectors.IQuerySelector;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
-import prerna.util.Constants;
+import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 public class BetweenQueryFilter implements IQueryFilter, Serializable {
-
-	private static final Logger classLogger = LogManager.getLogger(BetweenQueryFilter.class);
 
 	IQuerySelector column = null;
 	Object start = null;
 	Object end = null;
-	
-	public void setColumn(IQuerySelector column)
-	{
+
+	public void setColumn(IQuerySelector column) {
 		this.column = column;
 	}
-	
-	public IQuerySelector getColumn()
-	{
+
+	public IQuerySelector getColumn() {
 		return column;
 	}
-	
-	public void setStart(Object start)
-	{
+
+	public void setStart(Object start) {
 		this.start = start;
 	}
-	
-	public Object getStart()
-	{
+
+	public Object getStart() {
 		return this.start;
 	}
-	
-	public void setEnd(Object end)
-	{
+
+	public void setEnd(Object end) {
 		this.end = end;
 	}
-	
-	public Object getEnd()
-	{
+
+	public Object getEnd() {
 		return this.end;
 	}
-	
-	
+
 	@Override
 	public QUERY_FILTER_TYPE getQueryFilterType() {
-		// TODO Auto-generated method stub
 		return QUERY_FILTER_TYPE.BETWEEN;
 	}
 
 	@Override
 	public Set<String> getAllUsedColumns() {
-		// TODO Auto-generated method stub
-		// assumes it is a column for now..
-		Set <String> retSet = new HashSet<String>();
-		retSet.add(((QueryColumnSelector)column).getColumn());
+		// only a column can be between two values
+		Set<String> retSet = new HashSet<String>();
+		retSet.add(((QueryColumnSelector) column).getColumn());
 		return retSet;
 	}
-	
+
 	@Override
 	public List<QueryColumnSelector> getAllQueryColumns() {
 		List<QueryColumnSelector> usedCol = new Vector<>();
-		usedCol.add(((QueryColumnSelector)column));
+		usedCol.add(((QueryColumnSelector) column));
 		return usedCol;
 	}
 
 	@Override
 	public Set<String> getAllQueryStructNames() {
-		Set <String> retSet = new HashSet<String>();
-		retSet.add(((QueryColumnSelector)column).getColumn());
+		Set<String> retSet = new HashSet<String>();
+		retSet.add(((QueryColumnSelector) column).getColumn());
 		return retSet;
 	}
 
 	@Override
 	public Set<String> getAllUsedTables() {
-		// TODO Auto-generated method stub
-		Set <String> retSet = new HashSet<String>();
-		retSet.add(((QueryColumnSelector)column).getTable());
+		Set<String> retSet = new HashSet<String>();
+		retSet.add(((QueryColumnSelector) column).getTable());
 		return retSet;
 	}
 
 	@Override
 	public boolean containsColumn(String column) {
-		// TODO Auto-generated method stub
-		return (((QueryColumnSelector)this.column).getColumn().equalsIgnoreCase(column));
-		// we do not know if the objects are same
-		
+		return (((QueryColumnSelector) this.column).getColumn().equalsIgnoreCase(column));
 	}
 
+	/**
+	 * Copies the filter with a column of its own, so that changing the column of
+	 * the copy leaves this filter as it is. The start and the end are simple
+	 * values, which both filters share.
+	 */
 	@Override
 	public IQueryFilter copy() {
-		// TODO Auto-generated method stub
-		IQueryFilter retExpression = null;
-		try {
-			ByteArrayOutputStream baos = new ByteArrayOutputStream();
-			// FST
-			FSTObjectOutput fo = new FSTObjectOutput(baos);
-			fo.writeObject(this);
-			fo.close();
-
-			byte [] bytes = baos.toByteArray();
-			ByteArrayInputStream bais = new ByteArrayInputStream(bytes);
-			/*
-			FSTObjectInput fi = new FSTObjectInput(bais);
-			Object retObject = fi.readObject();
-			*/
-			FSTObjectInput fi = new FSTObjectInput(bais);
-			Object retObject = fi.readObject();
-
-			retExpression = (IQueryFilter)retObject;
-		} catch (ClassNotFoundException e) {
-			// TODO Auto-generated catch block
-			classLogger.error(Constants.STACKTRACE, e);
-		} catch (IOException e) {
-			// TODO Auto-generated catch block
-			classLogger.error(Constants.STACKTRACE, e);
+		BetweenQueryFilter copy = new BetweenQueryFilter();
+		if (this.column != null) {
+			NounMetadata columnCopy = new NounMetadata(this.column, PixelDataType.COLUMN).copy();
+			copy.setColumn((IQuerySelector) columnCopy.getValue());
 		}
-			
-		return retExpression;
+		copy.setStart(this.start);
+		copy.setEnd(this.end);
+		return copy;
 	}
 
 	@Override
 	public String getStringRepresentation() {
-		// TODO Auto-generated method stub
 		return null;
 	}
 
 	@Override
 	public Object getSimpleFormat() {
-		// TODO Auto-generated method stub
 		return null;
 	}
 

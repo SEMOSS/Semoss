@@ -90,6 +90,7 @@ import prerna.sablecc2.om.Join;
 import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 public abstract class AbstractSqlQueryUtil {
 
@@ -2176,14 +2177,17 @@ public abstract class AbstractSqlQueryUtil {
 		AbstractSqlQueryUtil queryUtil = rdbmsDb.getQueryUtil();
 		Map<String, String> typeConversionMap = queryUtil.getTypeConversionMap();
 
+		Connection conn = null;
 		try {
-			Connection conn = rdbmsDb.getConnection();
+			conn = rdbmsDb.getConnection();
 			String database = rdbmsDb.getDatabase();
 			String schema = rdbmsDb.getSchema();
 
 			// first run a validation on the input
 			for (String tableName : updates.keySet()) {
 				logger.info("Validating table {}", tableName);
+				updates.get(tableName).forEach((column, type) -> ValueUtils.requireNonBlank(type,
+						"Column " + column + " of table " + tableName + " needs a type"));
 				if (queryUtil.tableExists(rdbmsDb, tableName, database, schema)) {
 					logger.info("Validating columns for {}", tableName);
 					// we are altering - make sure everything is valid
@@ -2208,6 +2212,8 @@ public abstract class AbstractSqlQueryUtil {
 		} catch (SQLException e) {
 			classLogger.error("Failed to validate database additions input: {}", e.getMessage(), e);
 			throw new IllegalArgumentException("Error validating the input. Detailed message = " + e.getMessage());
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(rdbmsDb, conn);
 		}
 
 		// create an owler to track the meta modifications
@@ -2273,8 +2279,9 @@ public abstract class AbstractSqlQueryUtil {
 
 		// validate that the tables and columns provided exist, and tag tables for
 		// removal if all or no columns given
+		Connection conn = null;
 		try {
-			Connection conn = rdbmsDb.getConnection();
+			conn = rdbmsDb.getConnection();
 			String database = rdbmsDb.getDatabase();
 			String schema = rdbmsDb.getSchema();
 
@@ -2310,6 +2317,8 @@ public abstract class AbstractSqlQueryUtil {
 		} catch (SQLException e) {
 			classLogger.error("Failed to validate database deletions input: {}", e.getMessage(), e);
 			throw new IllegalArgumentException("Error validating the input. Detailed message = " + e.getMessage());
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(rdbmsDb, conn);
 		}
 
 		// create an owler to track the meta modifications

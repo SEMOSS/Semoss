@@ -28,7 +28,6 @@
 package prerna.reactor.database.upload.rdbms.csv;
 
 import java.io.File;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -145,63 +144,44 @@ public class RdbmsCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		logger.info("{}. Parsing file metadata...", stepCounter);
 		this.helper = UploadUtilities.getHelper(filePath, delimiter, dataTypesMap,
 				(Map<String, String>) metamodelProps.get(UploadInputUtility.NEW_HEADERS));
-		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
-		try {
-			// open the csv file
-			// and get the headers
-			Object[] headerTypesArr = UploadUtilities.getHeadersAndTypes(helper, dataTypesMap,
-					(Map<String, String>) metamodelProps.get(UploadInputUtility.ADDITIONAL_DATA_TYPES));
-			String[] headers = (String[]) headerTypesArr[0];
-			SemossDataType[] types = (SemossDataType[]) headerTypesArr[1];
-			queryUtil = SqlQueryUtilFactory.initialize(((RDBMSNativeEngine) this.database).getDbType());
-			logger.info("{}. Complete", stepCounter);
-			stepCounter++;
+		try (WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL()) {
+			try {
+				// open the csv file
+				// and get the headers
+				Object[] headerTypesArr = UploadUtilities.getHeadersAndTypes(helper, dataTypesMap,
+						(Map<String, String>) metamodelProps.get(UploadInputUtility.ADDITIONAL_DATA_TYPES));
+				String[] headers = (String[]) headerTypesArr[0];
+				SemossDataType[] types = (SemossDataType[]) headerTypesArr[1];
+				queryUtil = SqlQueryUtilFactory.initialize(((RDBMSNativeEngine) this.database).getDbType());
+				logger.info("{}. Complete", stepCounter);
+				stepCounter++;
 
-			logger.info("{}. Start loading data..", stepCounter);
-			String[] sqlDataTypes = parseMetamodel(metamodelProps, owlEngine, Arrays.asList(headers), types);
+				logger.info("{}. Start loading data..", stepCounter);
+				String[] sqlDataTypes = parseMetamodel(metamodelProps, owlEngine, Arrays.asList(headers), types);
 
-			// if(i ==0 ) {
-			// scriptFile.println("-- ********* begin load process ********* ");
-			// }
-			// scriptFile.println("-- ********* begin load " + fileName + "
-			// ********* ");
-			// LOGGER.info("-- ********* begin load " + fileName + " *********
-			// ");
-
-			// processDisplayNames();
-			processData(true, this.database, helper, sqlDataTypes, Arrays.asList(headers), metamodelProps);
-			logger.info("{}. Complete", stepCounter);
-			stepCounter++;
-			// scriptFile.println("-- ********* completed processing file " +
-			// fileName + " ********* ");
-			// LOGGER.info("-- ********* completed processing file " + fileName
-
-		} catch (IOException e) {
-			logger.error("Error occurred while parsing CSV file and loading data into database: {}", e.getMessage(), e);
-		} finally {
-			if (helper != null) {
-				helper.clear();
+				processData(true, this.database, helper, sqlDataTypes, Arrays.asList(headers), metamodelProps);
+				logger.info("{}. Complete", stepCounter);
+				stepCounter++;
+			} finally {
+				if (helper != null) {
+					helper.clear();
+				}
+				clearTables();
 			}
-			clearTables();
-		}
-		cleanUpDBTables(this.database, allowDuplicates);
+			cleanUpDBTables(this.database, allowDuplicates);
 
-		/*
-		 * Back to normal database flow
-		 */
-		logger.info("{}. Commit database metadata...", stepCounter);
-		// add the owl metadata
-		UploadUtilities.insertOwlMetadataToGraphicalEngine(owlEngine,
-				(Map<String, List<String>>) metamodelProps.get(Constants.NODE_PROP),
-				UploadInputUtility.getCsvDescriptions(this.store), UploadInputUtility.getCsvLogicalNames(this.store));
-		owlEngine.commit();
-		owlEngine.export();
-		owlEngine.close();
-		// if(scriptFile != null) {
-		// scriptFile.println("-- ********* completed load process ********* ");
-		// scriptFile.close();
-		// }
-		// and rename .temp to .smss
+			/*
+			 * Back to normal database flow
+			 */
+			logger.info("{}. Commit database metadata...", stepCounter);
+			// add the owl metadata
+			UploadUtilities.insertOwlMetadataToGraphicalEngine(owlEngine,
+					(Map<String, List<String>>) metamodelProps.get(Constants.NODE_PROP),
+					UploadInputUtility.getCsvDescriptions(this.store),
+					UploadInputUtility.getCsvLogicalNames(this.store));
+			owlEngine.commit();
+			owlEngine.export();
+		}
 		logger.info("{}. Complete...", stepCounter);
 		stepCounter++;
 
@@ -231,66 +211,46 @@ public class RdbmsCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		stepCounter++;
 
 		logger.info("{}. Parsing file metadata...", stepCounter);
-		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
-		this.helper = UploadUtilities.getHelper(filePath, delimiter, dataTypesMap,
-				(Map<String, String>) metamodelProps.get(UploadInputUtility.NEW_HEADERS));
-		Object[] headerTypesArr = UploadUtilities.getHeadersAndTypes(helper, dataTypesMap,
-				(Map<String, String>) metamodelProps.get(UploadInputUtility.ADDITIONAL_DATA_TYPES));
-		String[] headers = (String[]) headerTypesArr[0];
-		SemossDataType[] types = (SemossDataType[]) headerTypesArr[1];
-		String[] sqlDataTypes = parseMetamodel(metamodelProps, owlEngine, Arrays.asList(headers), types);
-		logger.info("{}. Complete", stepCounter);
-		stepCounter++;
+		try (WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL()) {
+			this.helper = UploadUtilities.getHelper(filePath, delimiter, dataTypesMap,
+					(Map<String, String>) metamodelProps.get(UploadInputUtility.NEW_HEADERS));
+			Object[] headerTypesArr = UploadUtilities.getHeadersAndTypes(helper, dataTypesMap,
+					(Map<String, String>) metamodelProps.get(UploadInputUtility.ADDITIONAL_DATA_TYPES));
+			String[] headers = (String[]) headerTypesArr[0];
+			SemossDataType[] types = (SemossDataType[]) headerTypesArr[1];
+			String[] sqlDataTypes = parseMetamodel(metamodelProps, owlEngine, Arrays.asList(headers), types);
+			logger.info("{}. Complete", stepCounter);
+			stepCounter++;
 
-		/*
-		 * Start loading existing data to rdbms database
-		 */
-		logger.info("{}. Start loading data..", stepCounter);
-		try {
-			// openScriptFile(databaseId);
-			findIndexes(this.database);
-			// if(i ==0 ) {
-			// scriptFile.println("-- ********* begin load process *********
-			// ");
-			// }
-			// scriptFile.println("-- ********* begin load " + fileName + "
-			// ********* ");
-			// LOGGER.info("-- ********* begin load " + fileName + "
-			// ********* ");
-
-			// processDisplayNames();
-
-			processData(false, this.database, this.helper, sqlDataTypes, Arrays.asList(headers), metamodelProps);
-
-			// scriptFile.println("-- ********* completed processing file "
-			// + fileName + " ********* ");
-			// LOGGER.info("-- ********* completed processing file " +
-			// fileName + " ********* ");
-		}
-		// catch (IOException e) {
-		// classLogger.error(Constants.STACKTRACE, e);
-		// }
-		finally {
-			if (this.helper != null) {
-				this.helper.clear();
+			/*
+			 * Start loading existing data to rdbms database
+			 */
+			logger.info("{}. Start loading data..", stepCounter);
+			try {
+				findIndexes(this.database);
+				processData(false, this.database, this.helper, sqlDataTypes, Arrays.asList(headers), metamodelProps);
+			} finally {
+				if (this.helper != null) {
+					this.helper.clear();
+				}
+				clearTables();
 			}
-			clearTables();
+			logger.info("{}. Complete", stepCounter);
+			stepCounter++;
+
+			/*
+			 * Back to normal database flow
+			 */
+
+			logger.warn("{}. Committing database metadata....", stepCounter);
+			// add the owl metadata
+			UploadUtilities.insertOwlMetadataToGraphicalEngine(owlEngine,
+					(Map<String, List<String>>) metamodelProps.get(Constants.NODE_PROP),
+					UploadInputUtility.getCsvDescriptions(this.store),
+					UploadInputUtility.getCsvLogicalNames(this.store));
+			owlEngine.commit();
+			owlEngine.export();
 		}
-		logger.info("{}. Complete", stepCounter);
-		stepCounter++;
-
-		/*
-		 * Back to normal database flow
-		 */
-
-		logger.warn("{}. Committing database metadata....", stepCounter);
-		// add the owl metadata
-		UploadUtilities.insertOwlMetadataToGraphicalEngine(owlEngine,
-				(Map<String, List<String>>) metamodelProps.get(Constants.NODE_PROP),
-				UploadInputUtility.getCsvDescriptions(this.store), UploadInputUtility.getCsvLogicalNames(this.store));
-		owlEngine.commit();
-		owlEngine.export();
-		owlEngine.close();
 		logger.info("{}. Complete...", stepCounter);
 		stepCounter++;
 
@@ -313,8 +273,7 @@ public class RdbmsCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 	private String retrieveSqlType(String string) {
 		String sqlType = this.sqlHash.get(string);
 		if (sqlType == null) {
-			// this should never happen...
-			System.err.println("Need to add ui data type option, " + string + ", into sql hash");
+			logger.warn("The data type {} has no SQL type, VARCHAR(800) is used", Utility.cleanLogString(string));
 			sqlType = "VARCHAR(800)";
 		}
 		return sqlType;
@@ -454,23 +413,6 @@ public class RdbmsCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 					// add the FK as a property to view
 					owlEngine.addProp(cleanToConceptTableName, cleanFromConceptTableName + FK,
 							concepts.get(fromConcept).get(fromConcept));
-
-					// add FK as property
-					// String dataType = null;
-					// if (csvColumnToIndex.containsKey(toConcept)) {
-					// dataType = dataTypes[csvColumnToIndex.get(toConcept)];
-					// } else if (objectTypeMap.containsKey(toConcept)) {
-					// // If not contained in the csv, go with type from the
-					// objectTypeMap dataType =
-					// retrieveSqlType(objectTypeMap.get(toConcept));
-					// } else {
-					// // Default to string
-					// dataType = "VARCHAR(800)";
-					// }
-					// owler.addProp(cleanToConceptTableName,
-					// cleanToConceptTableName, cleanFromConceptTableName + FK,
-					// dataType, null);
-
 				}
 				// if it is fromConcept has* toConcept
 				// then fromConcept has the FK for toConcept
@@ -490,23 +432,6 @@ public class RdbmsCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 					// add the FK as a property to view
 					owlEngine.addProp(cleanFromConceptTableName, cleanToConceptTableName + FK,
 							concepts.get(toConcept).get(toConcept));
-
-					// add FK as property
-					// String dataType = null;
-					// if (csvColumnToIndex.containsKey(toConcept)) {
-					// dataType = dataTypes[csvColumnToIndex.get(toConcept)];
-					// } else if (objectTypeMap.containsKey(toConcept)) {
-					// // If not contained in the csv, go with type from the
-					// objectTypeMap dataType =
-					// retrieveSqlType(objectTypeMap.get(toConcept));
-					// } else {
-					// // Default to string
-					// dataType = "VARCHAR(800)";
-					// }
-					// owler.addProp(cleanFromConceptTableName,
-					// cleanFromConceptTableName, cleanToConceptTableName + FK,
-					// dataType, null);
-
 				} else {
 					// do it based on relationship format
 					// TODO: build it out to do it based on
@@ -522,22 +447,6 @@ public class RdbmsCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 					// add the FK as a property to view
 					owlEngine.addProp(cleanToConceptTableName, cleanFromConceptTableName + FK,
 							concepts.get(fromConcept).get(fromConcept));
-
-					// add FK as property
-					// String dataType = null;
-					// if (csvColumnToIndex.containsKey(toConcept)) {
-					// dataType = dataTypes[csvColumnToIndex.get(toConcept)];
-					// } else if (objectTypeMap.containsKey(toConcept)) {
-					// // If not contained in the csv, go with type from the
-					// objectTypeMap dataType =
-					// retrieveSqlType(objectTypeMap.get(toConcept));
-					// } else {
-					// // Default to string
-					// dataType = "VARCHAR(800)";
-					// }
-					// owler.addProp(cleanToConceptTableName,
-					// cleanToConceptTableName, cleanFromConceptTableName + FK,
-					// dataType, null);
 				}
 
 				owlEngine.addRelation(cleanFromConceptTableName, cleanToConceptTableName, predicate);
@@ -574,11 +483,8 @@ public class RdbmsCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 	private void processCSVTable(boolean noExistingData, IDatabaseEngine database, CSVFileHelper csvHelper,
 			String[] sqlDataTypes, List<String> headers, Map<String, Object> metamodel) throws Exception {
 		Configurator.setLevel(logger.getName(), Level.INFO);
-//		long start = System.currentTimeMillis();
-
 		// Reset rowCounter to 0
 		rowCounter = 0;
-//		long lastTimeCheck = start;
 		Map<String, String> defaultInsertStatements = getDefaultInsertStatements();
 		String[] values = null;
 		// skip rows
@@ -596,8 +502,6 @@ public class RdbmsCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 			// Increment the rowCounter by 1
 			rowCounter += 1;
 			if (rowCounter % 10000 == 0) {
-//				logger.info(">>>>>Processing row " + rowCounter + ", elapsed time: " + (System.currentTimeMillis() - lastTimeCheck) / 1000 + " sec");
-//				lastTimeCheck = System.currentTimeMillis();
 				logger.info("Done inserting {} number of rows", count);
 			}
 
@@ -652,9 +556,7 @@ public class RdbmsCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		if (!sqlQuery.endsWith(";")) {
 			sqlQuery += ";";
 		}
-		// scriptFile.println(sql);
 		database.insertData(sqlQuery);
-
 	}
 
 	private Object getProperlyFormatedForQuery(String colName, Object value, String type) {
@@ -792,8 +694,6 @@ public class RdbmsCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		// here, we execute a query to see if we need to perform an update query
 		// or an insert query
 		boolean isInsert = false;
-		// "SELECT COUNT(1) AS ROWCOUNT FROM " + tableKey + " WHERE " +
-		// whereclause;
 		String getRowCountQuery = "";
 		String selectClauseWhere = selectClauseWhereBuffer.toString();
 		if (selectClauseWhere.isEmpty()) {
@@ -802,11 +702,12 @@ public class RdbmsCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 			getRowCountQuery = queryUtil.getDialectSelectRowCountFrom(cleanConcept,
 					whereBuffer.toString() + " AND " + selectClauseWhereBuffer.toString());
 		}
-		IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(database, getRowCountQuery);
-		if (wrapper.hasNext()) {
-			String rowcount = wrapper.next().getValues()[0].toString();
-			if (rowcount.equals("0")) {
-				isInsert = true;
+		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(database, getRowCountQuery)) {
+			if (wrapper.hasNext()) {
+				String rowcount = wrapper.next().getValues()[0].toString();
+				if (rowcount.equals("0")) {
+					isInsert = true;
+				}
 			}
 		}
 
@@ -1194,10 +1095,11 @@ public class RdbmsCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 				String verifyTable = queryUtil.tableExistsQuery(tableName + "_TEMP", null, null);
 				// if temp table wasnt successfully created, go to the next
 				// table.
-				IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(database, verifyTable);
-				if (wrapper.hasNext()) {
-					wrapper.close();
-				} else {
+				boolean tempTableExists;
+				try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(database, verifyTable)) {
+					tempTableExists = wrapper.hasNext();
+				}
+				if (!tempTableExists) {
 					// This REALLY shouldnt happen, but its here just in case...
 					logger.error("**** Error***** occurred during database clean up on table {}",
 							Utility.cleanLogString(tableName));
@@ -1206,13 +1108,10 @@ public class RdbmsCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 
 				if (!allowDuplicates) {
 					// drop existing table
-					// dropTable = "DROP TABLE " + tableName;
-					String dropTable = queryUtil.dropTable(tableName);//
+					String dropTable = queryUtil.dropTable(tableName);
 					insertData(database, dropTable);
 
 					// rename our temporary table to the new table name
-					// alterTableName = "ALTER TABLE " + tableName + "_TEMP
-					// RENAME TO " + tableName;
 					String alterTableName = queryUtil.alterTableName(tableName + "_TEMP", tableName);
 					insertData(database, alterTableName);
 				}
@@ -1247,7 +1146,6 @@ public class RdbmsCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		String indexOnTable = cleanTableKey + " ( " + indexStr + " ) ";
 		String indexName = "INDX_" + cleanTableKey + indexUniqueId;
 		String createIndex = "CREATE INDEX " + indexName + " ON " + indexOnTable;
-		// "DROP INDEX " + indexName;
 		String dropIndex = queryUtil.dropIndex(indexName, cleanTableKey);
 		if (tempIndexAddedList.size() == 0) {
 			insertData(database, createIndex);
@@ -1280,35 +1178,37 @@ public class RdbmsCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 	private void findIndexes(IDatabaseEngine database) throws Exception {
 		// this gets all the existing tables
 		String query = queryUtil.getIndexList(null, null);
-		IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(database, query);
-		while (wrapper.hasNext()) {
-			String tablename = "";
-			String dropCurrentIndexText = "";
-			IHeadersDataRow rawArr = wrapper.next();
-			Object[] values = rawArr.getValues();
-			String indexName = values[0].toString();
-			String indexTableName = values[1].toString();
-			// only storing off custom indexes, recreating the non custom ones
-			// on the fly on the cleanUpDBTables method
+		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(database, query)) {
+			while (wrapper.hasNext()) {
+				String tablename = "";
+				String dropCurrentIndexText = "";
+				IHeadersDataRow rawArr = wrapper.next();
+				Object[] values = rawArr.getValues();
+				String indexName = values[0].toString();
+				String indexTableName = values[1].toString();
+				// only storing off custom indexes, recreating the non custom ones
+				// on the fly on the cleanUpDBTables method
 
-			String indexInfoQry = queryUtil.getIndexDetails(indexName, indexTableName, null, null);
-			IRawSelectWrapper indexInfo = WrapperManager.getInstance().getRawWrapper(database, indexInfoQry);
-			List<String> columnsInIndex = new ArrayList<>();
-			String columnName = "";
-			while (indexInfo.hasNext()) {
-				IHeadersDataRow rawIndx = indexInfo.next();
-				Object[] indxValues = rawIndx.getValues();
-				tablename = indxValues[0].toString();
-				columnName = indxValues[1].toString();
-				columnsInIndex.add(columnName);
+				String indexInfoQry = queryUtil.getIndexDetails(indexName, indexTableName, null, null);
+				List<String> columnsInIndex = new ArrayList<>();
+				try (IRawSelectWrapper indexInfo = WrapperManager.getInstance().getRawWrapper(database, indexInfoQry)) {
+					String columnName = "";
+					while (indexInfo.hasNext()) {
+						IHeadersDataRow rawIndx = indexInfo.next();
+						Object[] indxValues = rawIndx.getValues();
+						tablename = indxValues[0].toString();
+						columnName = indxValues[1].toString();
+						columnsInIndex.add(columnName);
+					}
+				}
+				if (indexName.startsWith("CUST_")) {
+					recreateIndexList.add(queryUtil.createIndex(indexName, tablename, columnsInIndex));
+				}
+				// drop all indexes, recreate the custom ones, the non custom ones
+				// will be systematically recreated.
+				dropCurrentIndexText = queryUtil.dropIndex(indexName, tablename);
+				insertData(database, dropCurrentIndexText);
 			}
-			if (indexName.startsWith("CUST_")) {
-				recreateIndexList.add(queryUtil.createIndex(indexName, tablename, columnsInIndex));
-			}
-			// drop all indexes, recreate the custom ones, the non custom ones
-			// will be systematically recreated.
-			dropCurrentIndexText = queryUtil.dropIndex(indexName, tablename);
-			insertData(database, dropCurrentIndexText);
 		}
 	}
 
@@ -1318,31 +1218,4 @@ public class RdbmsCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 			this.helper.clear();
 		}
 	}
-
-	/**
-	 * Open script file that contains all the sql statements run during the upload
-	 * process
-	 * 
-	 * @param databaseName name of the engine/db
-	 */
-	private void openScriptFile(String databaseName) {
-		// try {
-		// String dbBaseFolder =
-		// DIHelper.getInstance().getProperty(Constants.BASE_FOLDER).replace("\\",
-		// System.getProperty("file.separator"));
-		// scriptFileName = dbBaseFolder + "/db/" + databaseName + "/" +
-		// scriptFileName;
-		// if (scriptFile == null) {
-		// scriptFile = new PrintWriter(
-		// new OutputStreamWriter(new FileOutputStream(new File(scriptFileName),
-		// true)));// set
-		// // append
-		// // to
-		// // true
-		// }
-		// } catch (FileNotFoundException e) {
-		// classLogger.error(Constants.STACKTRACE, e);
-		// }
-	}
-
 }

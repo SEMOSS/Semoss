@@ -30,10 +30,8 @@ package prerna.engine.impl.json;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.FileInputStream;
-import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.io.Reader;
@@ -41,8 +39,6 @@ import java.util.Hashtable;
 import java.util.Map;
 import java.util.Properties;
 
-import org.apache.http.client.ClientProtocolException;
-import org.apache.http.client.ResponseHandler;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
 import org.apache.http.impl.client.BasicResponseHandler;
@@ -57,32 +53,14 @@ import com.jayway.jsonpath.InvalidJsonException;
 import com.jayway.jsonpath.JsonPath;
 
 import net.minidev.json.JSONArray;
-import prerna.util.Constants;
 import prerna.util.Utility;
 
+/**
+ * Reads JSON and turns it into flat values: the values of JSON paths as columns
+ * of a table, or a map with one entry for each value.
+ */
 public class FlatXML {
 
-	// Things I need to get stuff done
-
-	// INPUT
-	// Input Sequence - if not present, it is just the input URL
-	// INPUT_Type - can be a file
-	// INPUT_URL - the main URL to hit to get the data from
-	// METHOD - Get / Post
-	// Parameters - Names of parameters separated by ;
-	// Parameter_Default - default value to use for this parameter
-
-	// Output
-	// OUTPUT_TYPE Table Vs. Graph vs. Hashtable - For now I will only handle table
-	// and Hashtable
-	// Path_Pattern = All the path patterns separated by ;
-	// If not specified the path is treated as a single value - if it it not it is
-	// stringified
-	// later, we can also add in where the path pattern can have previous zooms. We
-	// will come to that in a bit
-	// <specific path pattern>= alias header to use
-
-	// the output is finally cobbled into a R datatable through a c()
 	private static final Logger classLogger = LogManager.getLogger(FlatXML.class);
 
 	public static final String INPUT_TYPE = "input_type";
@@ -90,105 +68,72 @@ public class FlatXML {
 	public static final String PATH_PATTERNS = "path_patterns";
 	public static final String CONCAT = "concat";
 	public static final String DELIM = "delim";
-	private static final String STACKTRACE = "StackTrace: ";
 
 	Properties prop = null;
 	Object document = null;
 
-//	
-//	public static void main(String [] args) throws Exception
-//	{
-//		// get the XML
-//		// convert to json
-//		// flatten json
-//		FlatXML client = new FlatXML();
-//		//String file = "c:\\users\\pkapaleeswaran\\workspacej3\\datasets\\interaction.json";
-//		String file = "c:\\users\\pkapaleeswaran\\workspacej3\\datasets\\repos.json";
-//		String propFile = "c:\\users\\pkapaleeswaran\\workspacej3\\datasets\\reposProp.prop";
-//		//client.getURLData("https://api.fda.gov/drug/event.json?search=patient.drug.medicinalproduct:%22Robitussen%22+patient.reaction.reactionoutcome:%225%22");
-//		//client.loadProp(propFile);
-//		//client.getData(file);
-//		//client.flattenJson(null);
-//		client.flattenJsonFromFile(file);
-//	}
-
+	/**
+	 * Loads a properties file and runs its path patterns.
+	 *
+	 * @param propFile the path of the file, which has the patterns as
+	 *                 {@link #PATH_PATTERNS} and the header of each JSON path under
+	 *                 the path itself
+	 */
 	public void loadProp(String propFile) {
 		this.prop = Utility.loadProperties(propFile);
-		execQuery(prop.getProperty("path_patterns"));
+		execQuery(this.prop.getProperty(PATH_PATTERNS));
 	}
 
+	/**
+	 * Reads the content of a URL and writes it to the debug log.
+	 *
+	 * @param url the URL to read
+	 */
 	public void getURLData(String url) {
-		String retString = null;
-		CloseableHttpClient httpclient = null;
-		try {
-
-			httpclient = HttpClients.createDefault();
-			HttpGet httpget = new HttpGet(url);
-
-			ResponseHandler<String> handler = new BasicResponseHandler();
-			CloseableHttpResponse response = httpclient.execute(httpget);
-
-			retString = handler.handleResponse(response);
-
-			System.out.println(">> " + retString);
-		} catch (ClientProtocolException cpe) {
-			classLogger.error(STACKTRACE, cpe);
-		} catch (IOException ioe) {
-			classLogger.error(STACKTRACE, ioe);
-		} finally {
-			if (httpclient != null) {
-				try {
-					httpclient.close();
-				} catch (IOException e) {
-					// ignore
-				}
-			}
+		try (CloseableHttpClient httpClient = HttpClients.createDefault();
+				CloseableHttpResponse response = httpClient.execute(new HttpGet(url))) {
+			String content = new BasicResponseHandler().handleResponse(response);
+			classLogger.debug("Content of {}: {}", Utility.cleanLogString(url), Utility.cleanLogString(content));
+		} catch (IOException e) {
+			classLogger.error("Failed to read {}", Utility.cleanLogString(url), e);
 		}
-
-		// return retString;
-
 	}
 
+	/**
+	 * Reads the values of JSON paths from the document, each path as one column,
+	 * and writes them to a CSV file.
+	 *
+	 * @param pathPatterns the JSON paths, separated by {@code ;}. Input parameters
+	 *                     can come first, followed by {@code @@@}, and are not used
+	 * @return the types, the headers, the values and the number of rows, under
+	 *         {@code TYPES}, {@code HEADERS}, {@code DATA} and {@code COUNT}
+	 */
 	public Object execQuery(String pathPatterns) {
-		// the exec query has to get a couple of different things
-		// parameters for the input
-		// selection for the output
-		// output metadata - may not be needed
-		// need to use a better delimiter
 		String[] pathParts = pathPatterns.split("@@@");
-		String[] inputParams = null;
-		String[] jsonPaths = null;
-		String[] types = null;
-		if (pathParts.length == 2) {
-			inputParams = pathParts[0].split(";");
-			jsonPaths = pathParts[1].split(";");
-
-			// process input here
-		} else {
-			jsonPaths = pathParts[0].split(";");
-		}
+		String[] jsonPaths = pathParts[pathParts.length == 2 ? 1 : 0].split(";");
 
 		JSONArray[] data = new JSONArray[jsonPaths.length];
-		types = new String[jsonPaths.length];
+		String[] types = new String[jsonPaths.length];
 		int numRows = 0;
 		StringBuffer headers = null;
 
 		for (int pathIndex = 0; pathIndex < jsonPaths.length; pathIndex++) {
-			data[pathIndex] = JsonPath.read(document, jsonPaths[pathIndex]);
+			data[pathIndex] = JsonPath.read(this.document, jsonPaths[pathIndex]);
 
 			if (headers == null) {
-				headers = new StringBuffer(prop.getProperty(jsonPaths[pathIndex]));
+				headers = new StringBuffer(this.prop.getProperty(jsonPaths[pathIndex]));
 			} else {
-				headers.append(",").append(prop.getProperty(jsonPaths[pathIndex]));
+				headers.append(",").append(this.prop.getProperty(jsonPaths[pathIndex]));
 			}
 
+			// the table has as many rows as the shortest column
 			if (numRows == 0 || numRows > data[pathIndex].size()) {
 				numRows = data[pathIndex].size();
 			}
+			classLogger.debug("Path {} has {} values: {}", jsonPaths[pathIndex], data[pathIndex].size(),
+					data[pathIndex]);
 
-			classLogger.debug(" >> " + data[pathIndex].toString());
-			classLogger.debug("Length >> " + data[pathIndex].size());
-
+			// the first value decides the type of the column
 			Object firstOne = data[pathIndex].get(0);
 			if (firstOne instanceof Integer) {
 				types[pathIndex] = "int";
@@ -200,8 +145,6 @@ public class FlatXML {
 				types[pathIndex] = "Double";
 			}
 		}
-
-		classLogger.debug("Output..  " + data);
 
 		Hashtable retHash = new Hashtable();
 		retHash.put("TYPES", types);
@@ -216,154 +159,86 @@ public class FlatXML {
 		return retHash;
 	}
 
+	/**
+	 * Writes columns of values to a CSV file. A comma in a value becomes an
+	 * underscore.
+	 *
+	 * @param data     the values of each column
+	 * @param fileName the path of the file
+	 * @param numRows  the number of rows to write
+	 * @param headers  the first line of the file
+	 */
 	public void writeCSV(JSONArray[] data, String fileName, int numRows, String headers) {
-		// I need to see the number of elements and based on that process through the
-		// stuff
-		String[] cols = new String[data.length];
-		int numItems = data.length;
-
-		try (FileOutputStream fos = new FileOutputStream(fileName);
-				OutputStreamWriter osw = new OutputStreamWriter(fos);
-				BufferedWriter bw = new BufferedWriter(osw);) {
-			bw.write(headers);
-			bw.write("\n");
+		try (BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(fileName)))) {
+			writer.write(headers);
+			writer.write("\n");
 
 			for (int rowIndex = 0; rowIndex < numRows; rowIndex++) {
-				// for each row get hte column and print
-
-				StringBuffer composer = null;
-
-				for (int colIndex = 0; colIndex < cols.length; colIndex++) {
-					JSONArray thisArray = data[colIndex];
-
-					String thisData = thisArray.get(rowIndex).toString().replace(",", "_");
-
-					if (composer == null) {
-						composer = new StringBuffer(thisData);
-					} else {
-						composer = composer.append(",").append(thisData);
+				for (int colIndex = 0; colIndex < data.length; colIndex++) {
+					if (colIndex > 0) {
+						writer.write(",");
 					}
+					writer.write(data[colIndex].get(rowIndex).toString().replace(",", "_"));
 				}
-
-				if (composer != null) {
-					bw.write(composer.toString());
-				}
-				bw.write("\n");
+				writer.write("\n");
 			}
-
 		} catch (IOException e) {
-			classLogger.error(STACKTRACE, e);
+			classLogger.error("Failed to write the CSV file {}", Utility.cleanLogString(fileName), e);
 		}
 	}
 
+	/**
+	 * Reads a JSON file of drug interactions, which is a single line, and writes
+	 * the drugs and their interactions of high severity to the debug log.
+	 *
+	 * @param file the path of the file
+	 */
 	public void getData(String file) {
-		InputStream inputStream = null;
-		Reader reader = null;
-		BufferedReader breader = null;
-		try {
-			inputStream = new FileInputStream(file);
-			reader = new InputStreamReader(inputStream);
-			breader = new BufferedReader(reader);
+		try (BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(file)))) {
+			Object interactions = Configuration.defaultConfiguration().jsonProvider().parse(reader.readLine());
+			Object drugIds = JsonPath.read(interactions, "$..minConcept[*].rxcui");
+			JSONArray severe = JsonPath.read(interactions, "$..interactionPair[?(@.severity == \"high\")])");
 
-			String jsonString = breader.readLine();
-			classLogger.debug("String is .. " + jsonString);
+			// the names are read from the severe interactions only
+			Object severeInteractions = Configuration.defaultConfiguration().jsonProvider()
+					.parse(severe.toJSONString());
+			Object names = JsonPath.read(severeInteractions, "$..minConceptItem['name']");
 
-			Object parsedDocument = Configuration.defaultConfiguration().jsonProvider().parse(jsonString);
-
-			// getting a particular element
-			// Object rxcuis = JsonPath.read(parsedDocument, "$..[?(@.rxcui ==
-			// \"75207\")]");
-
-			// getting from an array
-			// Object rxcuis = JsonPath.read(parsedDocument, "$..[?(\"656659\" in
-			// @.['rxcuis'])]");
-
-			Object rxcuis = JsonPath.read(parsedDocument, "$..minConcept[*].rxcui");
-
-			// Object severity = JsonPath.read(parsedDocument, "$..name");
-
-			// get all interaction pairs where there is a severity of high
-			JSONArray severity = JsonPath.read(parsedDocument, "$..interactionPair[?(@.severity == \"high\")])");
-
-			String severityStr = severity.toJSONString();
-			Object document2 = Configuration.defaultConfiguration().jsonProvider().parse(severityStr);
-
-			// get the name from min concept
-			Object name = JsonPath.read(document2, "$..minConceptItem['name']");
-
-			classLogger.debug("Value..  " + rxcuis + " \n" + severity);
-
-			classLogger.debug("Value..  " + rxcuis + " \n" + name);
-
-		} catch (InvalidJsonException ije) {
-			classLogger.error(STACKTRACE, ije);
-		} catch (FileNotFoundException fnfe) {
-			classLogger.error(STACKTRACE, fnfe);
-		} catch (IOException ioe) {
-			classLogger.error(STACKTRACE, ioe);
-		} finally {
-			if (inputStream != null) {
-				try {
-					inputStream.close();
-				} catch (IOException e) {
-					// ignore
-				}
-			}
-			if (reader != null) {
-				try {
-					reader.close();
-				} catch (IOException e) {
-					// ignore
-				}
-			}
-			if (breader != null) {
-				try {
-					breader.close();
-				} catch (IOException e) {
-					// ignore
-				}
-			}
+			classLogger.debug("Drugs {} have the severe interactions {} with {}", drugIds, severe, names);
+		} catch (InvalidJsonException | IOException e) {
+			classLogger.error("Failed to read the JSON file {}", Utility.cleanLogString(file), e);
 		}
 	}
 
+	/**
+	 * Turns JSON into a map with one entry for each value, such as {@code a.b} for
+	 * the value of b in a.
+	 *
+	 * @param json the JSON, or null for a small example
+	 * @return the values by their path
+	 */
 	public Map<String, Object> flattenJson(String json) {
 		if (json == null) {
 			json = "{ \"a\" : { \"b\" : 1, \"c\": null, \"d\": [false, true] }, \"e\": \"f\", \"g\":2.3 }";
 		}
 		Map<String, Object> flattenJson = JsonFlattener.flattenAsMap(json);
-
-		String output = JsonFlattener.flatten(json);
-
-		classLogger.debug(flattenJson);
-		classLogger.debug(output);
-
+		classLogger.debug("Flattened JSON: {}", flattenJson);
 		return flattenJson;
 	}
 
+	/**
+	 * Turns the JSON of a file into a map with one entry for each value, such as
+	 * {@code a.b} for the value of b in a.
+	 *
+	 * @param file the path of the file
+	 * @return the values by their path
+	 * @throws IllegalArgumentException if the file cannot be read as JSON
+	 */
 	public Map<String, Object> flattenJsonFromFile(String file) {
-		try {
-			InputStream inputStream = new FileInputStream(file);
-			Reader reader = new InputStreamReader(inputStream);
-			// BufferedReader breader = new BufferedReader(reader);
-
-			// String jsonString = breader.readLine();
-			// System.out.println(jsonString);
-
-			// flattenJson(jsonString);
-			// Support Reader as input
-			JsonFlattener jf = new JsonFlattener(reader);
-
-			Map<String, Object> flattenJson = jf.flattenAsMap();
-
-			// System.out.println(">>> " + jf.flatten());
-
-			// System.out.println(flattenJson);
-
-			// System.out.println(output);
-
-			return flattenJson;
+		try (Reader reader = new InputStreamReader(new FileInputStream(file))) {
+			return new JsonFlattener(reader).flattenAsMap();
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to flatten the JSON file {}", Utility.cleanLogString(file), e);
 			throw new IllegalArgumentException("Could not flatten JSON from File: " + file);
 		}
 	}

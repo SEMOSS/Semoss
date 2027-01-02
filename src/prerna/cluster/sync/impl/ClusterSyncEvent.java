@@ -27,13 +27,20 @@
  *******************************************************************************/
 package prerna.cluster.sync.impl;
 
-import java.io.Serializable;
 import java.util.Arrays;
 import java.util.List;
 
-class ClusterSyncEvent implements Serializable {
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonParseException;
 
-	private static final long serialVersionUID = 1L;
+/**
+ * A change that one node publishes to its peers, with the method they run to
+ * pull it. The event is sent between the nodes as JSON.
+ */
+class ClusterSyncEvent {
+
+	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
 
 	private String nodeId;
 	private String path;
@@ -65,5 +72,29 @@ class ClusterSyncEvent implements Serializable {
 
 	public String getPath() {
 		return path;
+	}
+
+	/**
+	 * Writes the event as JSON, which {@link #fromJson(String)} reads back.
+	 *
+	 * @return the event as JSON
+	 */
+	String toJson() {
+		return GSON.toJson(this);
+	}
+
+	/**
+	 * Reads an event that {@link #toJson()} wrote.
+	 *
+	 * @param json the event as JSON
+	 * @return the event
+	 * @throws JsonParseException if the text is empty or is not an event
+	 */
+	static ClusterSyncEvent fromJson(String json) {
+		ClusterSyncEvent event = GSON.fromJson(json, ClusterSyncEvent.class);
+		if (event == null) {
+			throw new JsonParseException("The cluster sync event is empty");
+		}
+		return event;
 	}
 }

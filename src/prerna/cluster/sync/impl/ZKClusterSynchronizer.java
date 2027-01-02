@@ -27,10 +27,7 @@
  *******************************************************************************/
 package prerna.cluster.sync.impl;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.ObjectInputStream;
-import java.io.ObjectOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 import org.apache.curator.framework.CuratorFramework;
@@ -42,6 +39,8 @@ import org.apache.curator.framework.recipes.cache.PathChildrenCacheListener;
 import org.apache.curator.retry.RetryNTimes;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+
+import com.google.gson.JsonParseException;
 
 import prerna.cluster.sync.IClusterSynchronizer;
 import prerna.cluster.util.ClusterSyncMethod;
@@ -153,9 +152,15 @@ public class ZKClusterSynchronizer implements IClusterSynchronizer {
 					@Override
 					public void childEvent(CuratorFramework client, PathChildrenCacheEvent event) throws Exception {
 						if (event.getType() == PathChildrenCacheEvent.Type.CHILD_UPDATED) {
-							ByteArrayInputStream byteIn = new ByteArrayInputStream(event.getData().getData());
-							ObjectInputStream in = new ObjectInputStream(byteIn);
-							ClusterSyncEvent syncEvent = (ClusterSyncEvent) in.readObject();
+							ClusterSyncEvent syncEvent;
+							try {
+								syncEvent = ClusterSyncEvent
+										.fromJson(new String(event.getData().getData(), StandardCharsets.UTF_8));
+							} catch (JsonParseException e) {
+								classLogger.error("Failed to read the cluster sync event of path='{}'. Skipping.",
+										event.getData().getPath(), e);
+								return;
+							}
 
 							String updatedByNodeId = syncEvent.getNodeId();
 							// if the host updated it, then its already ready - other nodes have to pull
@@ -287,10 +292,7 @@ public class ZKClusterSynchronizer implements IClusterSynchronizer {
 	 */
 	private void performWrite(String path, ClusterSyncMethod method, Object... params) throws Exception {
 		ClusterSyncEvent syncEvent = new ClusterSyncEvent(CONTAINER_IP, path, method.getWireName(), params);
-		ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
-		ObjectOutputStream out = new ObjectOutputStream(byteOut);
-		out.writeObject(syncEvent);
-		client.setData().forPath(path, byteOut.toByteArray());
+		client.setData().forPath(path, syncEvent.toJson().getBytes(StandardCharsets.UTF_8));
 	}
 
 }

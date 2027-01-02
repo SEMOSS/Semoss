@@ -27,8 +27,8 @@
  *******************************************************************************/
 package prerna.ds.r;
 
+import java.io.Closeable;
 import java.io.File;
-import java.io.IOException;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -38,7 +38,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.Vector;
 
-import org.apache.commons.io.FileUtils;
+import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -51,7 +51,6 @@ import prerna.engine.api.IHeadersDataRow;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.om.HeadersException;
 import prerna.om.IStringExportProcessor;
-import prerna.om.Insight;
 import prerna.poi.main.helper.excel.ExcelSheetFileIterator;
 import prerna.query.interpreters.RInterpreter;
 import prerna.query.querystruct.CsvQueryStruct;
@@ -61,213 +60,195 @@ import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.IQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter.FILTER_TYPE;
-import prerna.rdf.engine.wrappers.RawRSelectWrapper;
 import prerna.reactor.frame.r.util.AbstractRJavaTranslator;
 import prerna.reactor.frame.r.util.RJavaRserveTranslator;
 import prerna.reactor.frame.r.util.RJavaUserRserveTranslator;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.BasicIteratorTask;
-import prerna.util.Constants;
+import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 
+/**
+ * Runs the scripts of a frame that is held in R as a data table.
+ */
 public class RFrameBuilder {
 
 	protected static final String CLASS_NAME = RFrameBuilder.class.getName();
 	protected Logger logger = LogManager.getLogger(CLASS_NAME);
-	
-	// holds the name of the current data table
+
+	/** The variable of the data table in R. */
 	protected String dataTableName = "datatable";
-	
-	// keep track of the indices that exist in the table for optimal speed in sorting
+
+	/**
+	 * The indexes that were added, as the name of the table, {@code +++} and the
+	 * name of the column.
+	 */
 	protected Set<String> columnIndexSet = new HashSet<String>();
 
-	// holds the connection object to execute r
+	/** Runs the scripts in R. */
 	protected AbstractRJavaTranslator rJavaTranslator = null;
 	protected boolean isInMem = true;
-	
+
+	/**
+	 * Creates a builder for the table {@code datatable}, and starts R when it does
+	 * not run.
+	 *
+	 * @param rJavaTranslator runs the scripts in R
+	 */
 	public RFrameBuilder(AbstractRJavaTranslator rJavaTranslator) {
 		this.rJavaTranslator = rJavaTranslator;
-		this.rJavaTranslator.startR(); 
+		this.rJavaTranslator.startR();
 	}
 
+	/**
+	 * Creates a builder for a table, and starts R when it does not run.
+	 *
+	 * @param rJavaTranslator runs the scripts in R
+	 * @param dataTableName   the variable of the data table in R
+	 */
 	public RFrameBuilder(AbstractRJavaTranslator rJavaTranslator, String dataTableName) {
 		this(rJavaTranslator);
 		this.dataTableName = dataTableName;
 	}
-	
+
 	protected String getTableName() {
 		return this.dataTableName;
 	}
-	
+
 	protected void setTableName(String dataTableName) {
 		this.dataTableName = dataTableName;
 	}
-	
+
 	public void setLogger(Logger logger) {
 		this.logger = logger;
 	}
-	
+
 	/**
-	 * Getter for the translator
-	 * @return
+	 * Gets the translator, which runs the scripts in R.
+	 *
+	 * @return the translator
 	 */
 	public AbstractRJavaTranslator getRJavaTranslator() {
 		return this.rJavaTranslator;
 	}
-	
-	////////////////////////////////////////////////////////////////////
-	///////////////////// Abstract Methods /////////////////////////////
-	
+
 	/**
-	 * Method to run a r script and not need to process output
-	 * @param r
+	 * Runs a script in R without reading its output.
+	 *
+	 * @param r the script
 	 */
 	public void evalR(String r) {
 		this.rJavaTranslator.executeEmptyR(r);
 	}
-	
+
 	/**
-	 * Creates a new data table from an iterator
-	 * @param it					The iterator to flush into a r data table
-	 * @param typesMap				The data type of each column
+	 * Creates a table in R with the rows of an iterator, and closes the iterator. R
+	 * reads a CSV, Excel or Parquet file by itself, so the iterator of a file only
+	 * gives its path and settings. Other rows are written to a file that R reads.
+	 *
+	 * @param tableName the name of the table in R
+	 * @param it        the rows to load
+	 * @param typesMap  the data type of each column
 	 */
-	public void createTableViaIterator(String tableName, Iterator<IHeadersDataRow> it, Map<String, SemossDataType> typesMap) {
-		Map<String, String> additionalType = new HashMap<String,String>();
+	public void createTableViaIterator(String tableName, Iterator<IHeadersDataRow> it,
+			Map<String, SemossDataType> typesMap) {
+		try {
+			loadTable(tableName, it, typesMap);
+		} finally {
+			// R can load a file without the iterator reaching its last row, and only a
+			// closed iterator lets go of the file
+			if (it instanceof Closeable source) {
+				IOUtils.closeQuietly(source,
+						e -> logger.error("Failed to close the source of R table {}", tableName, e));
+			}
+		}
+	}
+
+	/**
+	 * Loads the rows of an iterator into a table in R, then sets the type of each
+	 * column and adds the indexes.
+	 *
+	 * @param tableName the name of the table in R
+	 * @param it        the rows to load
+	 * @param typesMap  the data type of each column
+	 */
+	private void loadTable(String tableName, Iterator<IHeadersDataRow> it, Map<String, SemossDataType> typesMap) {
+		Map<String, String> additionalType = new HashMap<String, String>();
 		String fileType = "";
-		/*
-		 * We have an iterator that comes for 3 main sources
-		 * 1) some kind of resultset (i.e. engine/endpoint) -> we flush this out to a csv file and load it
-		 * 2) an iterator for a csv file
-		 * 3) an iterator for a single sheet of an excel file (later we will figure out multi sheet excels...)
-		 */
-		
 		boolean loaded = false;
-		if(it instanceof RawRSelectWrapper) {
-			// TODO: THIS DOESN'T WORK ON THE SERVER SINCE RSERVE MAYBE RUNNING ON DIFFERENT PORTS
-			// ADD BACK ONCE HAVE THE PROPER CHECKS
-//			RawRSelectWrapper rIterator = (RawRSelectWrapper) it;
-//			SelectQueryStruct qs = rIterator.getOutput().getQs();
-//			if(qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE) { 
-//				// if we have a small limit
-//				// write to new file
-//				// in case the variable size is really large and the IO 
-//				// still produces better performance
-//				// TODO: determine optimal number for this...
-//				if(qs == null || qs.getLimit() == -1 || qs.getLimit() > 10_000) {
-//					RNativeEngine engine = (RNativeEngine) rIterator.getEngine();
-//					engine.directLoad(this.rJavaTranslator, tableName, rIterator.getTempVariableName());
-//					loaded = true;
-//					if(qs != null && (qs.getLimit() > 0 || qs.getOffset() > 0)) {
-//						int numRows = getNumRows(tableName);
-//						evalR(RSyntaxHelper.determineLimitOffsetSyntax(tableName, numRows, qs.getLimit(), qs.getOffset()));
-//					}
-//				}
-//			}
-		} else if(it instanceof CsvFileIterator) {
+		if (it instanceof CsvFileIterator) {
 			CsvQueryStruct csvQs = ((CsvFileIterator) it).getQs();
-			if(csvQs.getLimit() == -1 || csvQs.getLimit() > 10_000) {
+			// with a small limit, only those rows are written for R instead
+			if (csvQs.getLimit() == -1 || csvQs.getLimit() > 10_000) {
 				createTableViaCsvFile(tableName, (CsvFileIterator) it);
 				additionalType = ((CsvFileIterator) it).getQs().getAdditionalTypes();
 				fileType = "csv";
 				loaded = true;
 			}
-		} else if(it instanceof ExcelSheetFileIterator ) {
-			ExcelQueryStruct qs = ((ExcelSheetFileIterator)it).getQs();
+		} else if (it instanceof ExcelSheetFileIterator) {
+			ExcelQueryStruct qs = ((ExcelSheetFileIterator) it).getQs();
 			String sheetName = qs.getSheetName();
 			String filePath = qs.getFilePath();
 			String sheetRange = qs.getSheetRange();
-			// load sheet
 			this.rJavaTranslator.runR(RSyntaxHelper.loadExcelSheet(filePath, tableName, sheetName, sheetRange));
-			// clean headers
+			// give the columns names that are valid in a frame
 			String[] colNames = this.rJavaTranslator.getColumns(tableName);
 			StringBuilder script = new StringBuilder();
 			script.append(RSyntaxHelper.cleanFrameHeaders(tableName, colNames));
-			// set new header names for frame
-			Map<String, String> newHeaders = qs.getNewHeaderNames();
-			for (String oldHeader : newHeaders.keySet()) {
-				String newHeader = newHeaders.get(oldHeader);
-				script.append(RSyntaxHelper.alterColumnName(tableName, oldHeader, newHeader));
-			}
+			script.append(getRenameSyntax(tableName, qs.getNewHeaderNames()));
 			this.rJavaTranslator.runR(script.toString());
 			fileType = "excel";
 			loaded = true;
-		} else if(it instanceof ParquetFileIterator) {
+		} else if (it instanceof ParquetFileIterator) {
 			ParquetQueryStruct qs = ((ParquetFileIterator) it).getQs();
 			String filePath = qs.getFilePath();
-			// load parquet file
 			this.rJavaTranslator.runR(RSyntaxHelper.loadParquetFile(filePath, tableName));
-			
-			// clean headers
+
+			// give the columns names that are valid in a frame
 			String[] colNames = this.rJavaTranslator.getColumns(tableName);
 			StringBuilder script = new StringBuilder();
-			
-			// apply limit for import
+
 			long limit = qs.getLimit();
 			if (limit > -1) {
 				String rowLimits = String.valueOf(limit);
 				script.append(tableName + "<-" + tableName + "[1:" + rowLimits + ",];");
 			}
 			script.append(RSyntaxHelper.cleanFrameHeaders(tableName, colNames));
-			
-			// set new header names for frame
-			Map<String, String> newHeaders = qs.getNewHeaderNames();
-			for (String newHeader : newHeaders.keySet()) {
-				String oldHeader = newHeaders.get(newHeader);
-				script.append(RSyntaxHelper.alterColumnName(tableName, oldHeader, newHeader));
-			}
+			script.append(getRenameSyntax(tableName, qs.getNewHeaderNames()));
 			this.rJavaTranslator.runR(script.toString());
 			fileType = "parquet";
 			loaded = true;
 		}
-		
-		if(!loaded) {
-			// default behavior is to just write this to a csv file
-			// get the fread() notation for that csv file
-			// and read it back in
+
+		if (!loaded) {
+			// write the rows to a file with tabs between the columns and let R read it
 			String newFileLoc = Utility.getInsightCacheDir() + "/" + Utility.getRandomString(6) + ".tsv";
-//			if(Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
-//				Insight in = this.getRJavaTranslator().getInsight();
-//				
-//				String insightFolder = this.getRJavaTranslator().getInsight().getInsightFolder();
-//				try {
-//					FileUtils.forceMkdir(new File(insightFolder));
-//					if(in.getUser() != null) {
-//						in.getUser().getUserSymlinkHelper().mountFolder(this.getRJavaTranslator().getInsight().getInsightFolder(),this.getRJavaTranslator().getInsight().getInsightFolder(), false);
-//					}
-//					newFileLoc = insightFolder + "/" + Utility.getRandomString(6) + ".tsv";
-//				} catch (IOException e) {
-//					// TODO Auto-generated catch block
-//					logger.error(Constants.STACKTRACE, e);
-//				}
-//			}
-			
-			File newFile = Utility.writeResultToFile(newFileLoc, it, typesMap, "\t", new IStringExportProcessor() {
-				// for fread - we need to replace all inner quotes with ""
-				@Override
-				public String processString(String input) {
-					return input.replace("\"", "\"\"");
-				}
-			});
-			String loadFileRScript = RSyntaxHelper.getFReadSyntax(tableName, newFile.getAbsolutePath(), "\\t");
-			evalR(loadFileRScript);
-			
-//			// check that the variable exists
-//			if(isEmpty(tableName)) {
-//				throw new EmptyIteratorException("No data found to import");
-//			}
-			
-			// update the headers to be cleaned
-			if(it instanceof IRawSelectWrapper) {
+			try {
+				File newFile = Utility.writeResultToFile(newFileLoc, it, typesMap, "\t", new IStringExportProcessor() {
+					// fread expects a quote inside a value to be written twice
+					@Override
+					public String processString(String input) {
+						return input.replace("\"", "\"\"");
+					}
+				});
+				evalR(RSyntaxHelper.getFReadSyntax(tableName, newFile.getAbsolutePath(), "\\t"));
+			} finally {
+				// the table holds the rows, so the file is no longer needed
+				FileSystemUtil.deleteFileIfExists(newFileLoc);
+			}
+
+			// give the columns names that are valid in a frame
+			if (it instanceof IRawSelectWrapper) {
 				String[] headers = ((IRawSelectWrapper) it).getHeaders();
 				String[] cleanHeaders = HeadersException.getInstance().getCleanHeaders(headers);
 				String modHeaders = RSyntaxHelper.alterColumnNames(tableName, headers, cleanHeaders);
 				evalR(modHeaders);
-			} else if(it instanceof BasicIteratorTask) {
+			} else if (it instanceof BasicIteratorTask) {
 				List<Map<String, Object>> taskHeaders = ((BasicIteratorTask) it).getHeaderInfo();
 				int numHeaders = taskHeaders.size();
 				String[] headers = new String[numHeaders];
-				for(int i = 0; i < numHeaders; i++) {
+				for (int i = 0; i < numHeaders; i++) {
 					Map<String, Object> headerInfo = taskHeaders.get(i);
 					String alias = (String) headerInfo.get("alias");
 					headers[i] = alias;
@@ -277,29 +258,50 @@ public class RFrameBuilder {
 				evalR(modHeaders);
 			}
 		}
-		
-		// alter types
+
 		alterColumnTypes(tableName, typesMap, additionalType, fileType);
-		
-		//add indices
 		addColumnIndex(tableName, typesMap.keySet().toArray(new String[typesMap.size()]));
 	}
-	
+
+	/**
+	 * Gets the script that gives the columns of a file the names that the import
+	 * has for them.
+	 *
+	 * @param tableName  the name of the table in R
+	 * @param newHeaders the new name of each renamed column, with its name in the
+	 *                   file
+	 * @return the script
+	 */
+	private static String getRenameSyntax(String tableName, Map<String, String> newHeaders) {
+		StringBuilder script = new StringBuilder();
+		for (Map.Entry<String, String> rename : newHeaders.entrySet()) {
+			script.append(RSyntaxHelper.alterColumnName(tableName, rename.getValue(), rename.getKey()));
+		}
+		return script.toString();
+	}
+
+	/**
+	 * Loads a CSV file into a table in R, then keeps the columns and rows that the
+	 * query structure of the iterator asks for.
+	 *
+	 * @param tableName the name of the table in R
+	 * @param it        the iterator of the file, which gives its path, headers and
+	 *                  query structure
+	 */
 	private void createTableViaCsvFile(String tableName, CsvFileIterator it) {
 		CsvQueryStruct qs = it.getQs();
 		String[] newCleanHeaders = it.getHelper().getAllCSVHeaders();
 		{
 			long start = System.currentTimeMillis();
 			logger.info("Loading R table via CSV File");
-			// get you the fread notation with the csv file within the iterator
-			String loadFileRScript = RSyntaxHelper.getFReadSyntax(tableName, it.getFileLocation(), qs.getDelimiter() + "");
+			String loadFileRScript = RSyntaxHelper.getFReadSyntax(tableName, it.getFileLocation(),
+					qs.getDelimiter() + "");
 			evalR(loadFileRScript);
 
-			// fread will use the original headers, even if there are duplicates
-			// we need to fix this -> grab the new ones and write it out
+			// fread keeps the headers of the file, which can be there twice
 			evalR("setnames(" + tableName + ", " + RSyntaxHelper.createStringRColVec(newCleanHeaders) + ")");
 			long end = System.currentTimeMillis();
-			logger.info("Loading R done in " + (end-start) + "ms");
+			logger.info("Loading R done in {}ms", (end - start));
 		}
 
 		if (qs.getSelectors().size() < newCleanHeaders.length) {
@@ -310,30 +312,28 @@ public class RFrameBuilder {
 			interp.setQueryStruct(qs);
 			Map<String, String> strTypes = qs.getColumnTypes();
 			Map<String, SemossDataType> enumTypes = new HashMap<String, SemossDataType>();
-			for(String key : strTypes.keySet()) {
+			for (String key : strTypes.keySet()) {
 				enumTypes.put(key, SemossDataType.convertStringToDataType(strTypes.get(key)));
 			}
 			interp.setColDataTypes(enumTypes);
 			String query = interp.composeQuery();
 			evalR(tableName + "<-" + query);
 			long end = System.currentTimeMillis();
-			logger.info("Done filter R table based on selected headers in " + (end-start) + "ms");			
+			logger.info("Done filter R table based on selected headers in {}ms", (end - start));
 		}
-		
-		if(!qs.getExplicitFilters().isEmpty()) {
+
+		if (!qs.getExplicitFilters().isEmpty()) {
 			long start = System.currentTimeMillis();
 			logger.info("Need to filter R table based on QS");
-			// we need to execute a script to modify the table to only contain the data based on the filters defined
-			//create a new querystruct object that will have header names in the format used for RInterpreter
+			// the interpreter for R needs the name of the table in front of each column, so
+			// the filters go into another query structure with those names
 			SelectQueryStruct modifiedQs = new SelectQueryStruct();
 			updateFileSelectors(modifiedQs, tableName, newCleanHeaders);
 
-			//add filters to the new qs
 			List<IQueryFilter> gFilters = qs.getExplicitFilters().getFilters();
 			for (int i = 0; i < gFilters.size(); i++) {
-				//TODO: example this update filter logic!
 				IQueryFilter sFilter = gFilters.get(i);
-				if(sFilter.getQueryFilterType() == IQueryFilter.QUERY_FILTER_TYPE.SIMPLE) {
+				if (sFilter.getQueryFilterType() == IQueryFilter.QUERY_FILTER_TYPE.SIMPLE) {
 					SimpleQueryFilter updatedFilter = updateFilter(tableName, (SimpleQueryFilter) sFilter);
 					modifiedQs.addExplicitFilter(updatedFilter);
 				}
@@ -343,86 +343,97 @@ public class RFrameBuilder {
 			interp.setQueryStruct(modifiedQs);
 			Map<String, String> strTypes = qs.getColumnTypes();
 			Map<String, SemossDataType> enumTypes = new HashMap<String, SemossDataType>();
-			for(String key : strTypes.keySet()) {
+			for (String key : strTypes.keySet()) {
 				enumTypes.put(key, SemossDataType.convertStringToDataType(strTypes.get(key)));
 			}
 			interp.setColDataTypes(enumTypes);
 			String query = interp.composeQuery();
 			evalR(tableName + "<-" + query);
 			long end = System.currentTimeMillis();
-			logger.info("Done filter R table in " + (end-start) + "ms");
+			logger.info("Done filter R table in {}ms", (end - start));
 		}
 	}
 
+	/**
+	 * Adds a selector for each column of a table.
+	 *
+	 * @param qs        the query structure that gets the selectors
+	 * @param tableName the name of the table in R
+	 * @param colNames  the names of the columns
+	 * @return the same query structure
+	 */
 	private SelectQueryStruct updateFileSelectors(SelectQueryStruct qs, String tableName, String[] colNames) {
 		for (int i = 0; i < colNames.length; i++) {
 			qs.addSelector(tableName, colNames[i]);
 		}
 		return qs;
 	}
-	
+
+	/**
+	 * Copies a filter with the name of the table in front of its columns.
+	 *
+	 * @param tableName the name of the table in R
+	 * @param filter    the filter to copy
+	 * @return the copy, or null for a filter between two values, which has no
+	 *         column
+	 */
 	private SimpleQueryFilter updateFilter(String tableName, SimpleQueryFilter filter) {
 		SimpleQueryFilter newFilter = null;
 		FILTER_TYPE fType = filter.getSimpleFilterType();
-		if(fType == FILTER_TYPE.COL_TO_COL) {
-			//change both left comparator and right comparator
+		if (fType == FILTER_TYPE.COL_TO_COL) {
 			String lHeader = filter.getLComparison().getValue().toString();
 			NounMetadata lNoun = new NounMetadata(tableName + "__" + lHeader, PixelDataType.COLUMN);
 			String rHeader = filter.getRComparison().getValue().toString();
 			NounMetadata rNoun = new NounMetadata(tableName + "__" + rHeader, PixelDataType.COLUMN);
-			newFilter = new SimpleQueryFilter(lNoun, filter.getComparator() , rNoun);
-		} else if(fType == FILTER_TYPE.COL_TO_VALUES) {
-			//change only the left comparator
+			newFilter = new SimpleQueryFilter(lNoun, filter.getComparator(), rNoun);
+		} else if (fType == FILTER_TYPE.COL_TO_VALUES) {
 			String lHeader = filter.getLComparison().getValue().toString();
 			NounMetadata lNoun = new NounMetadata(tableName + "__" + lHeader, PixelDataType.COLUMN);
 			newFilter = new SimpleQueryFilter(lNoun, filter.getComparator(), filter.getRComparison());
-		} else if(fType == FILTER_TYPE.VALUES_TO_COL) {
-			//change only the right comparator
+		} else if (fType == FILTER_TYPE.VALUES_TO_COL) {
 			String rHeader = filter.getRComparison().getValue().toString();
 			NounMetadata rNoun = new NounMetadata(tableName + "__" + rHeader, PixelDataType.COLUMN);
-			newFilter = new SimpleQueryFilter(filter.getLComparison(), filter.getComparator() , rNoun);
-		} else if(fType == FILTER_TYPE.VALUE_TO_VALUE) {
-			// WHY WOULD YOU DO THIS!!!
+			newFilter = new SimpleQueryFilter(filter.getLComparison(), filter.getComparator(), rNoun);
 		}
 		return newFilter;
 	}
-	
+
+	/**
+	 * Adds a column with the number of each row in front of the other columns.
+	 *
+	 * @param dataTableName the name of the table in R
+	 * @param rowIdName     the name of the new column
+	 */
 	public void genRowId(String dataTableName, String rowIdName) {
-		// syntax
-		//id <- rownames(arAmgXk);
-		//d <- cbind(id=id, arAmgXk)
-		
-		// generate the row names first
+		// put the row names in a variable
 		String idName = Utility.getRandomString(6);
 		String rStatement = idName + "<- rownames(" + dataTableName + ");";
 		evalR(rStatement);
-		
-		// now bind it with the name
+
+		// add them to a copy of the table as the first column
 		String newName = Utility.getRandomString(6);
 		rStatement = newName + " <- cbind(" + rowIdName + "=" + idName + ", " + dataTableName + ");";
 		evalR(rStatement);
-		
-		// change the type of row 
-		//evalR( addTryEvalToScript( RSyntaxHelper.alterColumnTypeToNumeric(newName, idName) ) );
 
-		
-		// now change the table to this new name
+		// replace the table with the copy
 		rStatement = dataTableName + " <- " + newName + ";";
-		evalR(rStatement);		
+		evalR(rStatement);
 	}
-	
+
 	/**
-	 * Alters a set of columns togheter
-	 * Faster than running each conversion separately
-	 * @param tableName
-	 * @param typesMap
-	 * @param javaDateFormatMap
+	 * Sets the type of each column. Columns of the same type are changed with one
+	 * script.
+	 *
+	 * @param tableName         the name of the table in R
+	 * @param typesMap          the data type of each column
+	 * @param javaDateFormatMap the Java date format of each date and time column,
+	 *                          or null for the default formats
+	 * @param fileType          the type of file the table was read from, or an
+	 *                          empty text
 	 */
-	private void alterColumnTypes(String tableName, Map<String, SemossDataType> typesMap, Map<String, String> javaDateFormatMap, String fileType) {
-		// go through all the headers
-		// and collect similar types
-		// so we can execute with a single r script line
-		// for performance improvements
+	private void alterColumnTypes(String tableName, Map<String, SemossDataType> typesMap,
+			Map<String, String> javaDateFormatMap, String fileType) {
+		// collect the columns of each type, so one script changes all of them
 		List<String> charColumns = new Vector<String>();
 		List<String> intColumns = new Vector<String>();
 		List<String> doubleColumns = new Vector<String>();
@@ -431,42 +442,40 @@ public class RFrameBuilder {
 		Map<String, List<String>> datesMap = new HashMap<String, List<String>>();
 		Map<String, List<String>> dateTimeMap = new HashMap<String, List<String>>();
 
-		for(String header : typesMap.keySet()) {
+		for (String header : typesMap.keySet()) {
 			SemossDataType type = typesMap.get(header);
-			if(type == SemossDataType.STRING) {
+			if (type == SemossDataType.STRING) {
 				charColumns.add(header);
-			} else if(type == SemossDataType.INT) {
+			} else if (type == SemossDataType.INT) {
 				intColumns.add(header);
-			} else if(type == SemossDataType.DOUBLE) {
+			} else if (type == SemossDataType.DOUBLE) {
 				doubleColumns.add(header);
-			} else if(type == SemossDataType.BOOLEAN) {
+			} else if (type == SemossDataType.BOOLEAN) {
 				booleanColumns.add(header);
-			} else if(type == SemossDataType.DATE) {
+			} else if (type == SemossDataType.DATE) {
 				String format = null;
-				if(javaDateFormatMap != null) {
+				if (javaDateFormatMap != null) {
 					format = javaDateFormatMap.get(header);
 				}
-				if(format == null) {
+				if (format == null) {
 					format = "yyyy-MM-dd";
 				}
-				if(datesMap.containsKey(format)) {
-					// add to existing list
+				if (datesMap.containsKey(format)) {
 					datesMap.get(format).add(header);
 				} else {
 					List<String> headerList = new Vector<String>();
 					headerList.add(header);
 					datesMap.put(format, headerList);
 				}
-			} else if( type == SemossDataType.TIMESTAMP) {
+			} else if (type == SemossDataType.TIMESTAMP) {
 				String format = null;
-				if(javaDateFormatMap != null) {
+				if (javaDateFormatMap != null) {
 					format = javaDateFormatMap.get(header);
 				}
-				if(format == null) {
+				if (format == null) {
 					format = "yyyy-MM-dd HH:mm:ss.SSS";
 				}
-				if(dateTimeMap.containsKey(format)) {
-					// add to existing list
+				if (dateTimeMap.containsKey(format)) {
 					dateTimeMap.get(format).add(header);
 				} else {
 					List<String> headerList = new Vector<String>();
@@ -475,176 +484,145 @@ public class RFrameBuilder {
 				}
 			}
 		}
-		
-		// now that we have everything
-		// execute type modifications
-		if(!charColumns.isEmpty()) {
-			evalR( RSyntaxHelper.alterColumnTypeToCharacter(tableName, charColumns) );
-			evalR( RSyntaxHelper.replaceNAString(tableName, charColumns) );
+
+		if (!charColumns.isEmpty()) {
+			evalR(RSyntaxHelper.alterColumnTypeToCharacter(tableName, charColumns));
+			evalR(RSyntaxHelper.replaceNAString(tableName, charColumns));
 		}
-		if(!intColumns.isEmpty()) {
-			evalR( RSyntaxHelper.alterColumnTypeToInteger(tableName, intColumns) );
+		if (!intColumns.isEmpty()) {
+			evalR(RSyntaxHelper.alterColumnTypeToInteger(tableName, intColumns));
 		}
-		if(!doubleColumns.isEmpty()) {
-			evalR( RSyntaxHelper.alterColumnTypeToNumeric(tableName, doubleColumns) );
+		if (!doubleColumns.isEmpty()) {
+			evalR(RSyntaxHelper.alterColumnTypeToNumeric(tableName, doubleColumns));
 		}
-		if(!booleanColumns.isEmpty()) {
-			evalR( RSyntaxHelper.alterColumnTypeToBoolean(tableName, booleanColumns) );
+		if (!booleanColumns.isEmpty()) {
+			evalR(RSyntaxHelper.alterColumnTypeToBoolean(tableName, booleanColumns));
 		}
-		
-		// seeing dates are now loader as the proper data type and not as numbers...
-		// if the original file type is excel, then need to assess if there are date/time cols that have been parsed to numbers first 
-		// and handle those separately
-//		if (fileType.equals("excel")) {
-//			//handle date numbers
-//			if (!datesMap.isEmpty()) {
-//				List<String> dateHeaders = new ArrayList<String>();
-//				datesMap.values().forEach(dateHeaders::addAll);
-//				List<String> dateExcelR = RSyntaxHelper.alterColumnTypeToDate_Excel(tableName, dateHeaders);
-//				this.rJavaTranslator.runR(dateExcelR.get(0));
-//				//retrieve cols have been converted to Date type
-//				if (this.rJavaTranslator.getInt("length(" + dateExcelR.get(1) + ")") > 0) {
-//					excelDateNumHeaders.addAll(Arrays.asList(this.rJavaTranslator.getStringArray(dateExcelR.get(1))));
-//				}
-//				//clean up the handledcol var in R
-//				this.rJavaTranslator.runR("rm(" + dateExcelR.get(1) + ";gc();");
-//			}
-//			//handle datetime numbers
-//			if (!dateTimeMap.isEmpty()) {
-//				List<String> dateTimeHeaders = new ArrayList<String>();
-//				dateTimeMap.values().forEach(dateTimeHeaders::addAll);
-//				//TODO track millisecond digits
-//				List<String> dateTimeExcelR = RSyntaxHelper.alterColumnTypeToDateTime_Excel(tableName, dateTimeHeaders);
-//				for(int i = 0; i < dateTimeExcelR.size(); i++) {
-//					System.out.println(dateTimeExcelR.get(i));
-//				}
-//				this.rJavaTranslator.runR(dateTimeExcelR.get(0));
-//				//retrieve cols have been converted to Date/Time type
-//				if (this.rJavaTranslator.getInt("length(" + dateTimeExcelR.get(1) + ")") > 0) {
-//					excelDTNumHeaders.addAll(Arrays.asList(this.rJavaTranslator.getStringArray(dateTimeExcelR.get(1))));
-//				}
-//				//clean up the handledcol var in R
-//				this.rJavaTranslator.runR("rm(" + dateTimeExcelR.get(1) + ";gc();");
-//			}
-//		}
-		
-		// loop through normal dates
-		for(String format : datesMap.keySet()) {
+
+		for (String format : datesMap.keySet()) {
 			List<String> dateHeaders = datesMap.get(format);
-			if (!dateHeaders.isEmpty()){
+			if (!dateHeaders.isEmpty()) {
 				String rFormat = RSyntaxHelper.translateJavaRDateTimeFormat(format);
-				this.rJavaTranslator.runR( RSyntaxHelper.alterColumnTypeToDate(tableName, rFormat, dateHeaders) ) ;
+				this.rJavaTranslator.runR(RSyntaxHelper.alterColumnTypeToDate(tableName, rFormat, dateHeaders));
 			}
 		}
-		// excel reading already loads as POSIXct types
-		// so no need to modify again
-		// TODO: need to handle strings that we are trying to parse as timestamps?
-		if(!fileType.equals("excel")) {
-			// loop through time stamps dates
-			if(isEmpty(tableName)) {
-				for(String format : dateTimeMap.keySet()) {
+		// R reads the times of an Excel file as times already
+		if (!fileType.equals("excel")) {
+			if (isEmpty(tableName)) {
+				for (String format : dateTimeMap.keySet()) {
 					List<String> dateTimeHeaders = dateTimeMap.get(format);
-					if (!dateTimeHeaders.isEmpty()){
-						this.rJavaTranslator.runR( RSyntaxHelper.alterEmptyTableColumnTypeToDateTime(tableName, dateTimeHeaders) );
+					if (!dateTimeHeaders.isEmpty()) {
+						this.rJavaTranslator
+								.runR(RSyntaxHelper.alterEmptyTableColumnTypeToDateTime(tableName, dateTimeHeaders));
 					}
 				}
 			} else {
-				for(String format : dateTimeMap.keySet()) {
+				for (String format : dateTimeMap.keySet()) {
 					List<String> dateTimeHeaders = dateTimeMap.get(format);
-					if (!dateTimeHeaders.isEmpty()){
+					if (!dateTimeHeaders.isEmpty()) {
 						String rFormat = RSyntaxHelper.translateJavaRDateTimeFormat(format);
-						this.rJavaTranslator.runR( RSyntaxHelper.alterColumnTypeToDateTime(tableName, rFormat, dateTimeHeaders) );
+						this.rJavaTranslator
+								.runR(RSyntaxHelper.alterColumnTypeToDateTime(tableName, rFormat, dateTimeHeaders));
 					}
 				}
 			}
 		}
 	}
-	
+
+	/**
+	 * Adds an index on a column of a table, unless this builder added it before. A
+	 * failure is logged, because the table works without the index.
+	 *
+	 * @param tableName the name of the table in R
+	 * @param colName   the name of the column
+	 */
 	protected void addColumnIndex(String tableName, String colName) {
 		if (!columnIndexSet.contains(tableName + "+++" + colName)) {
 			long start = System.currentTimeMillis();
-			String rIndex = null;
-			logger.info("Generating index on R Data Table on column = " + colName);
-			logger.debug("CREATING INDEX ON R TABLE = " + tableName + " ON COLUMN = " + colName);
+			logger.info("Generating index on R Data Table on column = {}", Utility.cleanLogString(colName));
 			try {
-				rIndex = "CREATE INDEX ON " + tableName + "(" + colName + ")";
 				this.rJavaTranslator.executeEmptyR("setindex(" + tableName + "," + colName + ");");
 				String[] confirmedIndicesArr = this.rJavaTranslator.getStringArray("indices(" + tableName + ");");
-				if(confirmedIndicesArr != null) {
+				if (confirmedIndicesArr != null) {
 					List<String> confirmedIndices = Arrays.asList(confirmedIndicesArr);
 					if (confirmedIndices.contains(colName)) {
-						columnIndexSet.add(tableName + "+++" + colName);		
+						columnIndexSet.add(tableName + "+++" + colName);
 					}
 					long end = System.currentTimeMillis();
-					logger.debug("TIME FOR R INDEX CREATION = " + (end - start) + " ms");
-					logger.info("Finished generating indices on R Data Table on column = " + colName);
+					logger.debug("Time to create the index on R table {} = {} ms", tableName, (end - start));
+					logger.info("Finished generating indices on R Data Table on column = {}",
+							Utility.cleanLogString(colName));
 				} else {
-					logger.info("Encountered issue with generating indices on R Data Table on column = " + colName);
+					logger.info("Encountered issue with generating indices on R Data Table on column = {}",
+							Utility.cleanLogString(colName));
 				}
 			} catch (Exception e) {
-				logger.debug("ERROR WITH R INDEX !!! " + rIndex);
-				logger.error(Constants.STACKTRACE, e);
+				logger.error("Failed to create the index on column {} of R table {}", Utility.cleanLogString(colName),
+						tableName, e);
 			}
 		}
 	}
-	
+
+	/**
+	 * Adds an index on each of the columns of a table. A failure is logged, because
+	 * the table works without the indexes.
+	 *
+	 * @param tableName the name of the table in R
+	 * @param colNames  the names of the columns
+	 */
 	protected void addColumnIndex(String tableName, String[] colNames) {
 		HashSet<String> colNamesSet = new HashSet<>(Arrays.asList(colNames));
 		colNamesSet.removeAll(columnIndexSet);
-		
-		if (colNamesSet.size() > 0 ){
+
+		if (colNamesSet.size() > 0) {
 			long start = System.currentTimeMillis();
-			String rIndex = null;
-			logger.info("Generating index on R Data Table on columns = " + Utility.cleanLogString(StringUtils.join(colNamesSet,", ")));
-			logger.debug("CREATING INDEX ON R TABLE = " + tableName + " ON COLUMN(S) = " + StringUtils.join(colNamesSet,", "));
+			String columns = Utility.cleanLogString(StringUtils.join(colNamesSet, ", "));
+			logger.info("Generating index on R Data Table on columns = {}", columns);
 			try {
-				rIndex = "CREATE INDEX ON " + tableName + "(" + StringUtils.join(colNamesSet,", ") + ")";
-				this.rJavaTranslator.executeEmptyR("invisible(lapply(c('" + StringUtils.join(colNamesSet,"','") + "')" + ", setindexv, x= " + tableName + "));");
-				
-				// get the current indices
+				this.rJavaTranslator.executeEmptyR("invisible(lapply(" + RSyntaxHelper.createStringRColVec(colNamesSet)
+						+ ", setindexv, x= " + tableName + "));");
+
+				// an index that R could not add is not in this list
 				List<String> confirmedIndices = null;
 				String[] indices = this.rJavaTranslator.getStringArray("indices(" + tableName + ");");
-				if(indices != null && indices.length > 0) {
+				if (indices != null && indices.length > 0) {
 					confirmedIndices = Arrays.asList(indices);
 				} else {
 					confirmedIndices = new Vector<String>();
 				}
-				
-				// add if not a current index
+
 				for (String c : colNamesSet) {
 					if (confirmedIndices.contains(c)) {
 						columnIndexSet.add(tableName + "+++" + c);
 					}
 				}
-				
+
 				long end = System.currentTimeMillis();
-				logger.debug("TIME FOR R INDEX CREATION = " + (end - start) + " ms");
-				logger.info("Finished generating indices on R Data Table on columns = " + Utility.cleanLogString(StringUtils.join(colNamesSet,", ")));
+				logger.debug("Time to create the indexes on R table {} = {} ms", tableName, (end - start));
+				logger.info("Finished generating indices on R Data Table on columns = {}", columns);
 			} catch (Exception e) {
-				logger.debug("ERROR WITH R INDEX !!! " + rIndex);
-				logger.error(Constants.STACKTRACE, e);
+				logger.error("Failed to create the indexes on columns {} of R table {}", columns, tableName, e);
 			}
-			
 		}
 	}
-	
+
 	public void removeAllColumnIndex() {
 		this.columnIndexSet.clear();
 	}
-	
+
 	public void dropTable() {
 		evalR("rm(" + this.dataTableName + ")");
 		evalR("gc()");
 	}
-	
+
 	/*
-	 * Wrappers around existing emthods in rJavaTranslator
+	 * Wrappers around existing methods in rJavaTranslator
 	 */
-	
+
 	public Object[] getDataRow(String rScript, String[] headerOrdering) {
 		return this.rJavaTranslator.getDataRow(rScript, headerOrdering);
 	}
-	
+
 	public List<Object[]> getBulkDataRow(String rScript, String[] headerOrdering) {
 		return this.rJavaTranslator.getBulkDataRow(rScript, headerOrdering);
 	}
@@ -652,7 +630,7 @@ public class RFrameBuilder {
 	public boolean isEmpty() {
 		return this.rJavaTranslator.isEmpty(this.dataTableName);
 	}
-	
+
 	public boolean isEmpty(String frameName) {
 		return this.rJavaTranslator.isEmpty(frameName);
 	}
@@ -660,11 +638,11 @@ public class RFrameBuilder {
 	public int getNumRows() {
 		return getNumRows(this.dataTableName);
 	}
-	
+
 	public int getNumRows(String varName) {
 		return this.rJavaTranslator.getNumRows(varName);
 	}
-	
+
 	public String[] getColumnNames() {
 		return getColumnNames(this.dataTableName);
 	}
@@ -676,52 +654,73 @@ public class RFrameBuilder {
 	public String[] getColumnTypes() {
 		return getColumnTypes(this.dataTableName);
 	}
-	
+
 	public String[] getColumnTypes(String varName) {
 		return this.rJavaTranslator.getColumnTypes(varName);
 	}
 
 	protected RConnection getConnection() {
-		if(this.rJavaTranslator instanceof RJavaRserveTranslator) {
+		if (this.rJavaTranslator instanceof RJavaRserveTranslator) {
 			return ((RJavaRserveTranslator) this.rJavaTranslator).getConnection();
-		} else if(this.rJavaTranslator instanceof RJavaUserRserveTranslator){
+		} else if (this.rJavaTranslator instanceof RJavaUserRserveTranslator) {
 			return ((RJavaUserRserveTranslator) this.rJavaTranslator).getConnection();
 		}
 		return null;
 	}
 
 	protected String getPort() {
-		if(this.rJavaTranslator instanceof RJavaRserveTranslator) {
+		if (this.rJavaTranslator instanceof RJavaRserveTranslator) {
 			return ((RJavaRserveTranslator) this.rJavaTranslator).getPort();
 		}
 		return null;
 	}
-	
+
+	/**
+	 * Writes a table to a file in the format of R.
+	 *
+	 * @param frameFileName the path of the file
+	 * @param frameName     the name of the table in R
+	 */
 	protected void saveRda(String frameFileName, String frameName) {
-		this.evalR("save(" + frameName + ", file=\"" + frameFileName.replace("\\", "/") + "\")");
-		if (new File(frameFileName).length() == 0){
+		this.evalR("save(" + frameName + ", file=" + RSyntaxHelper.quotePath(frameFileName) + ")");
+		if (new File(frameFileName).length() == 0) {
 			throw new IllegalArgumentException("Attempting to save an empty R frame");
 		}
 	}
-	
-	protected void openRda(String frameFileName){
-		this.evalR("load(\"" + frameFileName.replace("\\", "/") + "\")");
+
+	/**
+	 * Reads a table from a file in the format of R. The table gets the name it was
+	 * saved with.
+	 *
+	 * @param frameFileName the path of the file
+	 */
+	protected void openRda(String frameFileName) {
+		this.evalR("load(" + RSyntaxHelper.quotePath(frameFileName) + ")");
 	}
-	
+
+	/**
+	 * Writes a table to a file with the fst package of R.
+	 *
+	 * @param frameFileName the path of the file
+	 * @param frameName     the name of the table in R
+	 */
 	protected void saveFst(String frameFileName, String frameName) {
 		this.evalR("library(\"fst\")");
-		this.evalR("write_fst(" + frameName + ", \"" + frameFileName.replace("\\", "/") + "\")");
-		if (new File(Utility.normalizePath(frameFileName)).length() == 0){
+		this.evalR("write_fst(" + frameName + ", " + RSyntaxHelper.quotePath(frameFileName) + ")");
+		if (new File(Utility.normalizePath(frameFileName)).length() == 0) {
 			throw new IllegalArgumentException("Attempting to save an empty R frame");
 		}
 	}
-	
-	protected void openFst(String frameFileName, String frameName){
+
+	/**
+	 * Reads a table from a file with the fst package of R.
+	 *
+	 * @param frameFileName the path of the file
+	 * @param frameName     the name for the table in R
+	 */
+	protected void openFst(String frameFileName, String frameName) {
 		this.evalR("library(\"fst\")");
-		// 2020-01-02 
-		// newer version of fst library shouldn't require the additional "as.data.table" syntax
-		// https://github.com/fstpackage/fst/milestone/23
-		this.evalR(frameName + " <- as.data.table(read_fst(\"" + frameFileName.replace("\\", "/") + "\"))");
+		this.evalR(frameName + " <- as.data.table(read_fst(" + RSyntaxHelper.quotePath(frameFileName) + "))");
 	}
-	
+
 }

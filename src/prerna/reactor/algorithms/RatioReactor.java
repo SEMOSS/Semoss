@@ -312,8 +312,8 @@ public class RatioReactor extends AbstractFrameReactor {
 		}
 		csvQS.setColumnTypes(csvHeaders);
 		csvQS.setQsType(AbstractQueryStruct.QUERY_STRUCT_TYPE.CSV_FILE);
-		RImporter importer = new RImporter(newFrame, csvQS);
 		try {
+			RImporter importer = new RImporter(newFrame, csvQS);
 			importer.insertData();
 		} finally {
 			// the frame holds the scores, so the csv file is no longer needed

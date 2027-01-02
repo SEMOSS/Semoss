@@ -51,7 +51,6 @@ import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 
 import prerna.algorithm.api.DataFrameTypeEnum;
-import prerna.algorithm.api.SemossDataType;
 import prerna.cache.CachePropFileFrameObject;
 import prerna.ds.OwlTemporalEngineMeta;
 import prerna.engine.api.IRawSelectWrapper;
@@ -872,6 +871,39 @@ class RDataTableUnitTests {
 
 				assertNotNull(result);
 			}
+		}
+	}
+
+	@Nested
+	class SqlQuotingTests {
+
+		@TempDir
+		Path tempDir;
+
+		@Test
+		void sqlWithQuotesAndSeveralLinesIsOneTextInR() {
+			when(mockTranslator.getColumns(anyString())).thenReturn(new String[] { "a" });
+			when(mockTranslator.getColumnTypes(anyString())).thenReturn(new String[] { "character" });
+
+			table.querySQL("SELECT \"a\" FROM datatable\nWHERE a = 'x\\y'");
+
+			verify(mockTranslator)
+					.executeEmptyR(contains("sqldf(\"SELECT \\\"a\\\" FROM datatable\\nWHERE a = 'x\\\\y'\")"));
+		}
+
+		@Test
+		void anExportTakesSqlWithSingleQuotes() {
+			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class)) {
+				utilMock.when(() -> Utility.getRandomString(anyInt())).thenReturn("tmp01");
+				utilMock.when(Utility::getInsightCacheDir).thenReturn(tempDir.toString());
+
+				table.queryCSV("SELECT a FROM datatable WHERE a = 'x'");
+				table.queryJSON("SELECT a FROM datatable WHERE a = 'x'");
+			}
+
+			String sql = "(sqldf(\"SELECT a FROM datatable WHERE a = 'x'\"), \"";
+			verify(mockTranslator).executeEmptyR(startsWith("write.csv" + sql));
+			verify(mockTranslator).executeEmptyR(startsWith("write_json" + sql));
 		}
 	}
 }

@@ -47,7 +47,6 @@ import org.apache.logging.log4j.Logger;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSName;
-import org.apache.pdfbox.io.RandomAccessReadBufferedFile;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDDocumentNameDictionary;
 import org.apache.pdfbox.pdmodel.PDEmbeddedFilesNameTreeNode;
@@ -95,7 +94,7 @@ public final class PDFUtility {
 	 */
 	public static PDDocument createDocument(String filePath) throws IOException {
 		File file = new File(filePath);
-		return Loader.loadPDF(new RandomAccessReadBufferedFile(file));
+		return Loader.loadPDF(file);
 	}
 
 	public static void addSignatureBlock(PDDocument document) throws IOException {
@@ -131,7 +130,6 @@ public final class PDFUtility {
 		// Create empty signature field for each rectangle
 		PDSignatureField signatureField = new PDSignatureField(acroForm);
 		// Warning - partial name must be unique to each signature field
-		// signatureField.setPartialName("Signature");
 		PDAnnotationWidget widget = signatureField.getWidgets().get(0);
 		// Get the sign page index of document
 		int page = rectPage.page;
@@ -307,30 +305,6 @@ public final class PDFUtility {
 		}
 
 	}
-
-	/**
-	 * 
-	 * Function returns Rectangle and Page to use for placing signature field within
-	 * PDF
-	 * 
-	 */
-	/**
-	 * public static ArrayList<RectanglePage> findWordLocation(PDDocument document,
-	 * List<String> searchTerms) throws IOException { float x = 0; float y = 0; int
-	 * pageFound = 0;
-	 * 
-	 * ArrayList<RectanglePage> ret = new ArrayList();
-	 * 
-	 * for (int page = 1; page <= document.getNumberOfPages(); page++) {
-	 * List<TextPositionSequence> hits = findSubwords(document, page, searchTerms);
-	 * for (TextPositionSequence hit : hits) { x = hit.getX(); y =
-	 * hit.textPositions.get(0).getPageHeight() - hit.getY(); pageFound = page;
-	 * PDRectangle rect = new PDRectangle(x, y - 42, 180, 40); RectanglePage
-	 * addToList = new RectanglePage(rect, pageFound, hit.toString());
-	 * ret.add(addToList); } }
-	 * 
-	 * return ret; }
-	 */
 
 	/**
 	 * Returns corresponding page location list object for search term list object
@@ -580,11 +554,6 @@ public final class PDFUtility {
 			}
 
 			// Convert to PDF pts (pts = px * inch / px * pt / inch)
-			// heightSize = 72 * heightSize / 96;
-			// widthSize = 72 * widthSize / 96;
-			// xShift = 72 * xShift / 96;
-			// yShift = 72 * yShift / 96;
-
 			heightSize = convertToPts(heightSize);
 			widthSize = convertToPts(widthSize);
 			xShift = convertToPts(xShift);
@@ -600,9 +569,6 @@ public final class PDFUtility {
 				keyword = formType + String.valueOf(index);
 			}
 
-			// formObjectList.add(new FormObject(new PDRectangle(LLX, LLY, widthSize,
-			// heightSize), pageNum, keyword));
-
 			formObjectList.add(new FormObject(new PDRectangle(LLX + xShift, LLY + yShift, widthSize, heightSize),
 					pageNum, keyword, formType));
 
@@ -610,71 +576,6 @@ public final class PDFUtility {
 		}
 		return formObjectList;
 	}
-
-	/*-
-	public static ArrayList<FormObject> setFormObjectLocation(List<String> widthHeightStyle, List<pageLocation> pageLocationList) throws IOException {
-		String heightS;
-		String widthS;
-		String keyword;
-		String formType;
-		String xShiftS;
-		String yShiftS;
-		float heightSize;
-		float widthSize;
-		float xShift;
-		float yShift;
-		int index = 0;
-		float LLX;
-		float LLY;
-		int pageNum;
-		ArrayList<FormObject> formObjectList = new ArrayList<FormObject>();
-	
-		for (String styleAttr : widthHeightStyle) {
-	
-			heightS = parseStyleAttr(styleAttr, "height");
-			heightSize = Float.parseFloat(heightS);
-			widthS = parseStyleAttr(styleAttr, "width");
-			widthSize = Float.parseFloat(widthS);
-			xShiftS = parseStyleAttr(styleAttr, "xshift");
-			yShiftS = parseStyleAttr(styleAttr, "yshift");
-	
-			if (!xShiftS.equals("")) {
-				xShift = Float.parseFloat(xShiftS);
-			} else {
-				xShift = 0;
-			}
-			if (!yShiftS.equals("")) {
-				yShift = Float.parseFloat(yShiftS);
-			} else {
-				yShift = 0;
-			}
-	
-			// Convert to PDF pts (pts = px * inch / px * pt / inch)
-			heightSize = 72 * heightSize / 96;
-			widthSize = 72 * widthSize / 96;
-			xShift = 72 * xShift / 96;
-			yShift = 72 * yShift / 96;
-	
-			// Need to determine the tag that we will use
-			formType = parseStyleAttr(styleAttr, "objecttype");
-			LLX = pageLocationList.get(index).xCoord;
-			LLY = pageLocationList.get(index).yCoord;
-			pageNum = pageLocationList.get(index).page;
-			keyword = parseStyleAttr(styleAttr, "defaultValue");
-	
-			if (keyword.equals("")) {			
-				keyword = formType + String.valueOf(index);
-			}
-	
-			//formObjectList.add(new FormObject(new PDRectangle(LLX, LLY, widthSize, heightSize), pageNum, keyword));
-	
-			formObjectList.add(new FormObject(new PDRectangle(LLX + xShift, LLY + yShift, widthSize, heightSize), pageNum, keyword, formType));
-	
-			index++;
-		}
-		return formObjectList;
-	}
-	 */
 
 	/**
 	 * 
@@ -976,7 +877,7 @@ public final class PDFUtility {
 
 	public static boolean pdfContainsImages(String filePath) throws IOException {
 		boolean status = false;
-		try (PDDocument document = Loader.loadPDF(new RandomAccessReadBufferedFile(new File(filePath)))) {
+		try (PDDocument document = Loader.loadPDF(new File(filePath))) {
 			int count = getPDFImagesCount(document);
 			if (count > 0) {
 				status = true;
