@@ -102,170 +102,13 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
 		SecurityInsightUtils.addInsightUserPermissions(user, "pid1", "iid1",
 				List.of(Map.of("userid", user2Id, "permission", "EDIT")), null);
-		assertTrue(SecurityUserInsightUtils.userCanEditInsight(user2, "pid1", "iid1"));
+		assertTrue(SecurityInsightUtils.userCanEditInsight(user2, "pid1", "iid1"));
 
 		UnitTestSecurityAuthUtils.endGrantYesterday("USERINSIGHTPERMISSION", "INSIGHTID", "iid1", user2Id);
 
-		assertFalse(SecurityUserInsightUtils.userCanEditInsight(user2, "pid1", "iid1"));
-		assertFalse(SecurityUserInsightUtils.userCanViewInsight(user2, "pid1", "iid1"));
+		assertFalse(SecurityInsightUtils.userCanEditInsight(user2, "pid1", "iid1"));
+		assertFalse(SecurityInsightUtils.userCanViewInsight(user2, "pid1", "iid1"));
 		assertNull(SecurityUserInsightUtils.getActualUserInsightPermission(user2, "pid1", "iid1"));
-	}
-
-	///
-	/// userCanViewInsight
-	///
-
-	@Test
-	void userCanViewInsight_isTrueForSomeoneWithReadOnlyAccess() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
-
-		// Give user2 READ_ONLY permission
-		List<Map<String, String>> permissions = List.of(Map.of("userid", user2Id, "permission", "READ_ONLY"));
-		SecurityInsightUtils.addInsightUserPermissions(user, "pid1", "iid1", permissions, null);
-
-		assertTrue(SecurityUserInsightUtils.userCanViewInsight(user2, "pid1", "iid1"));
-	}
-
-	@Test
-	void userCanViewInsight_isFalseForSomeoneWithNoAccess() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-
-		assertFalse(SecurityUserInsightUtils.userCanViewInsight(user2, "pid1", "iid1"));
-	}
-
-	@Test
-	void userCanViewInsight_isTrueForAnOwner() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
-
-		// Give user2 OWNER permission
-		List<Map<String, String>> permissions = List.of(Map.of("userid", user2Id, "permission", "OWNER"));
-		SecurityInsightUtils.addInsightUserPermissions(user, "pid1", "iid1", permissions, null);
-
-		assertTrue(SecurityUserInsightUtils.userCanViewInsight(user2, "pid1", "iid1"));
-	}
-
-	///
-	/// userCanEditInsight
-	///
-
-	@Test
-	void userCanEditInsight_isTrueForAnOwner() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
-
-		// Give user2 OWNER permission
-		List<Map<String, String>> permissions = List.of(Map.of("userid", user2Id, "permission", "OWNER"));
-		SecurityInsightUtils.addInsightUserPermissions(user, "pid1", "iid1", permissions, null);
-
-		assertTrue(SecurityUserInsightUtils.userCanEditInsight(user2, "pid1", "iid1"));
-	}
-
-	@Test
-	void userCanEditInsight_isTrueForAnEditor() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
-
-		// Give user2 EDIT permission
-		List<Map<String, String>> permissions = List.of(Map.of("userid", user2Id, "permission", "EDIT"));
-		SecurityInsightUtils.addInsightUserPermissions(user, "pid1", "iid1", permissions, null);
-
-		assertTrue(SecurityUserInsightUtils.userCanEditInsight(user2, "pid1", "iid1"));
-	}
-
-	@Test
-	void userCanEditInsight_isFalseForSomeoneWithReadOnlyAccess() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
-
-		// Give user2 READ_ONLY permission
-		List<Map<String, String>> permissions = List.of(Map.of("userid", user2Id, "permission", "READ_ONLY"));
-		SecurityInsightUtils.addInsightUserPermissions(user, "pid1", "iid1", permissions, null);
-
-		assertFalse(SecurityUserInsightUtils.userCanEditInsight(user2, "pid1", "iid1"));
-	}
-
-	@Test
-	void userCanEditInsight_isFalseForSomeoneWithNoAccess() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-
-		assertFalse(SecurityUserInsightUtils.userCanEditInsight(user2, "pid1", "iid1"));
-	}
-
-	///
-	/// userIsInsightOwner
-	///
-
-	@Test
-	void userIsInsightOwner_isTrueForAnOwner() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
-
-		// Give user2 OWNER permission
-		List<Map<String, String>> permissions = List.of(Map.of("userid", user2Id, "permission", "OWNER"));
-		SecurityInsightUtils.addInsightUserPermissions(user, "pid1", "iid1", permissions, null);
-
-		assertTrue(SecurityUserInsightUtils.userIsInsightOwner(user2, "pid1", "iid1"));
-	}
-
-	@Test
-	void userIsInsightOwner_isFalseForAnEditor() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
-
-		// Give user2 EDIT permission
-		List<Map<String, String>> permissions = List.of(Map.of("userid", user2Id, "permission", "EDIT"));
-		SecurityInsightUtils.addInsightUserPermissions(user, "pid1", "iid1", permissions, null);
-
-		assertFalse(SecurityUserInsightUtils.userIsInsightOwner(user2, "pid1", "iid1"));
-	}
-
-	@Test
-	void userIsInsightOwner_isFalseForSomeoneWithNoAccess() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-
-		assertFalse(SecurityUserInsightUtils.userIsInsightOwner(user2, "pid1", "iid1"));
 	}
 
 	///
@@ -486,6 +329,22 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	@Test
+	void setInsightFavorite_savesAFavoriteForSomeoneWithAccessThroughATeam() throws Exception {
+		User owner = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User member = UnitTestSecurityAuthUtils.createUser("member", false);
+		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", owner);
+		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
+		UnitTestSecurityAuthUtils.createGroup(owner, "groupId1", "CUSTOM");
+		UnitTestSecurityAuthUtils.addUserToGroup(owner, "groupId1", "memberid", AuthProvider.NATIVE.getLabel());
+		SecurityGroupInsightsUtils.addInsightGroupPermission(owner, "groupId1", "CUSTOM", "pid1", "iid1", "READ_ONLY",
+				null);
+
+		SecurityUserInsightUtils.setInsightFavorite(member, "pid1", "iid1", true);
+
+		assertEquals(1, favoriteRows("pid1", "iid1"));
+	}
+
+	@Test
 	void setInsightFavorite_savesEveryLoginOrNone() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
@@ -520,11 +379,11 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 	}
 
 	///
-	/// deleteInsight
+	/// deleteInsightRows
 	///
 
 	@Test
-	void deleteInsight_takesAwayAPersonsAccessToIt() {
+	void deleteInsightRows_takesAwayAPersonsAccessToIt() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 		UnitTestSecurityAuthUtils.createInsight("pid1", "iid1", "insight1", "grid");
@@ -536,11 +395,36 @@ class SecurityUserInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTes
 		SecurityInsightUtils.addInsightUserPermissions(user, "pid1", "iid1", permissions, null);
 
 		// Verify user has permission before deletion
-		assertTrue(SecurityUserInsightUtils.userCanViewInsight(user2, "pid1", "iid1"));
+		assertTrue(SecurityInsightUtils.userCanViewInsight(user2, "pid1", "iid1"));
 
-		SecurityUserInsightUtils.deleteInsight("pid1", "iid1");
+		SecurityUserInsightUtils.deleteInsightRows("pid1", List.of("iid1"));
 
 		// Verify user no longer has permission after deletion
-		assertFalse(SecurityUserInsightUtils.userCanViewInsight(user2, "pid1", "iid1"));
+		assertFalse(SecurityInsightUtils.userCanViewInsight(user2, "pid1", "iid1"));
+	}
+
+	@Test
+	void deleteInsightRows_clearsEveryTableOfThoseInsightsOnly() throws Exception {
+		addRowInEveryInsightTable("pid1", "iid1");
+		addRowInEveryInsightTable("pid1", "iid2");
+		addRowInEveryInsightTable("pid1", "iid3");
+
+		SecurityUserInsightUtils.deleteInsightRows("pid1", List.of("iid1", "iid2"));
+
+		for (String table : SecurityUserInsightUtils.INSIGHT_TABLES) {
+			assertEquals(0L, insightRows(table, "pid1", "iid1"), table);
+			assertEquals(0L, insightRows(table, "pid1", "iid2"), table);
+			assertEquals(1L, insightRows(table, "pid1", "iid3"), table);
+		}
+	}
+
+	@Test
+	void insightTables_areAllTheTablesWithAnInsightId() throws Exception {
+		assertEquals(SecurityUserInsightUtils.INSIGHT_TABLES.size(), count(
+				"SELECT COUNT(DISTINCT TABLE_NAME) FROM INFORMATION_SCHEMA.COLUMNS WHERE COLUMN_NAME = 'INSIGHTID'"));
+		for (String table : SecurityUserInsightUtils.INSIGHT_TABLES) {
+			assertEquals(1L, count("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE COLUMN_NAME = 'INSIGHTID' "
+					+ "AND TABLE_NAME = ?", table), table);
+		}
 	}
 }

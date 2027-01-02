@@ -28,6 +28,7 @@
 package prerna.reactor.agent.mcp;
 
 import prerna.auth.User;
+import prerna.auth.utils.SecurityCachedAccessUtils;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IMCP;
 import prerna.engine.impl.MCPFactory;
@@ -72,7 +73,7 @@ public class InitMCPReactor extends AbstractReactor {
 			engine = Utility.getProject(engineId);
 		}
 		User user = requireUser();
-		checkEngineEditSecurity(engine, user);
+		SecurityCachedAccessUtils.checkEngineViewSecurity(engine, user);
 
 		String protocolVersion = this.keyValue.get(PROTOCOL_VERSION);
 

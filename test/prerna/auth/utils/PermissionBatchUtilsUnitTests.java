@@ -833,9 +833,7 @@ class PermissionBatchUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 				() -> SecurityAccessPermissionBatchUtils.saveBatches(admin, List.of(batch)));
 
 		assertTrue(e.getMessage().contains("Only a model's grants can have usage limits"));
-		assertNull(SecurityUserEngineUtils
-				.getUserEnginePermissions(List.of(Pair.with("strangerid", (String) null)), ENGINE_ID)
-				.get(Pair.with("strangerid", (String) null)));
+		assertNull(SecurityUserEngineUtils.getUserEnginePermission("strangerid", null, ENGINE_ID));
 	}
 
 	@Test

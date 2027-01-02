@@ -635,9 +635,10 @@ public class InsightAdministrator {
 	}
 
 	/**
-	 * Drop specific insights from the insight
-	 * 
-	 * @param insightIDs
+	 * Deletes insights and their metadata from the insights database. A delete that
+	 * fails is logged.
+	 *
+	 * @param insightIDs the insights to delete
 	 */
 	public void dropInsight(String... insightIDs) {
 		String deleteQuery = "DELETE FROM QUESTION_ID WHERE ID=?";
@@ -682,30 +683,13 @@ public class InsightAdministrator {
 	}
 
 	/**
-	 * Drop specific insights from the insight
-	 * 
-	 * @param insightIDs
-	 * @throws Exception
+	 * Deletes insights and their metadata from the insights database, as
+	 * {@link #dropInsight(String...)} does.
+	 *
+	 * @param insightIDs the insights to delete
 	 */
-	public void dropInsight(Collection<String> insightIDs) throws Exception {
-		String deleteQuery = "DELETE FROM QUESTION_ID WHERE ID=?";
-		classLogger.info("Deleting insights {}", Utility.cleanLogString(String.valueOf(insightIDs)));
-		PreparedStatement ps = null;
-		try {
-			ps = insightEngine.getPreparedStatement(deleteQuery);
-			for (String id : insightIDs) {
-				ps.setString(1, id);
-				ps.addBatch();
-			}
-			ps.executeBatch();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
-		} catch (Exception e) {
-			classLogger.error("Failed to delete insights {}", Utility.cleanLogString(String.valueOf(insightIDs)), e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(insightEngine, ps);
-		}
+	public void dropInsight(Collection<String> insightIDs) {
+		dropInsight(insightIDs.toArray(new String[0]));
 	}
 
 	/**

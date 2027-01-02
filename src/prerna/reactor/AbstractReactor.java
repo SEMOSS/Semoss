@@ -63,14 +63,14 @@ import com.google.gson.reflect.TypeToken;
 import prerna.algorithm.api.ITableDataFrame;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
+import prerna.auth.CustomReactorSecurity;
 import prerna.auth.User;
+import prerna.auth.utils.SecurityCachedAccessUtils;
 import prerna.auth.utils.SecurityEngineUtils;
-import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IHeadersDataRow;
 import prerna.om.Insight;
 import prerna.om.ThreadStore;
-import prerna.project.api.IProject;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.agent.mcp.MCPUtility.MCPExecution;
 import prerna.sablecc2.comm.InMemoryConsole;
@@ -868,27 +868,22 @@ public abstract class AbstractReactor implements IReactor {
 	}
 
 	/**
+	 * Refuses a user who cannot edit an engine or project, as an editor or an
+	 * owner.
 	 *
-	 * @param engine
-	 * @param engineId
-	 * @param user
+	 * @param engine the engine or project
+	 * @param user   the user whose access is checked
+	 * @throws NullPointerException     when the engine is null
+	 * @throws IllegalArgumentException when the user cannot edit it
+	 * @deprecated a custom reactor asks
+	 *             {@link CustomReactorSecurity#userCanEditEngine} or
+	 *             {@link CustomReactorSecurity#userCanEditProject}, and a platform
+	 *             reactor calls
+	 *             {@link SecurityCachedAccessUtils#checkEngineEditSecurity}
 	 */
+	@Deprecated
 	protected void checkEngineEditSecurity(IEngine engine, User user) {
-		if (engine == null) {
-			throw new NullPointerException("Engine/Project is null");
-		}
-
-		if (engine instanceof IProject) {
-			if (!SecurityProjectUtils.userCanViewProject(user, engine.getEngineId())) {
-				throw new IllegalArgumentException(
-						"Project " + engine.getEngineId() + " does not exist or user does not have access");
-			}
-		} else {
-			if (!SecurityEngineUtils.userCanViewEngine(user, engine.getEngineId())) {
-				throw new IllegalArgumentException(
-						"Engine " + engine.getEngineId() + " does not exist or user does not have access");
-			}
-		}
+		SecurityCachedAccessUtils.checkEngineEditSecurity(engine, user);
 	}
 
 	/*

@@ -64,15 +64,14 @@ import prerna.util.Utility;
 /**
  * The one definition of a user's access level on a project, an engine or an
  * insight now: the highest level among the grants in effect, given to them
- * directly or to a team they are in. The permissions of a batch's user, the
- * {@code userCanEdit*} and {@code userIsOwner} checks of
+ * directly or to a team they are in. The view, edit and owner checks of
  * {@link SecurityProjectUtils}, {@link SecurityEngineUtils} and
- * {@link SecurityInsightUtils}, the team part of their {@code userCanView*}
- * checks ({@link #teamLevelOf}), the access {@link UserAccess} reports, and the
- * admin reads of another person's access on every project or engine
- * ({@link #currentLevelByResourceId} and {@link #joinCurrentLevels}) all read
- * it, so they always agree. Reading it changes nothing: grants that have ended
- * are left out, not removed.
+ * {@link SecurityInsightUtils}, which keep what they read for a short time
+ * ({@link SecurityCachedAccessUtils}), the permissions of a batch's user, the
+ * access {@link UserAccess} reports, and the admin reads of another person's
+ * access on every project or engine ({@link #currentLevelByResourceId} and
+ * {@link #joinCurrentLevels}) all read it, so they agree. Reading it changes
+ * nothing: grants that have ended are left out, not removed.
  */
 final class CurrentPermissionLevel {
 
@@ -122,34 +121,6 @@ final class CurrentPermissionLevel {
 	}
 
 	/**
-	 * Whether the user's current level on the target, from {@link #levelIdOf}, is
-	 * at least editor, as the {@code userCanEdit*} checks read it.
-	 *
-	 * @param user   the signed in user, or null for none
-	 * @param target the project, engine or insight
-	 * @return whether the user is an editor or an owner of the target now; false
-	 *         when the rows cannot be read
-	 */
-	static boolean canEdit(User user, PermissionTargetResource target) {
-		Integer level = levelIdOfOrNullOnError(user, target);
-		return level != null && AccessPermissionEnum.canEdit(level);
-	}
-
-	/**
-	 * Whether the user's current level on the target, from {@link #levelIdOf}, is
-	 * owner, as the {@code userIsOwner} checks read it.
-	 *
-	 * @param user   the signed in user, or null for none
-	 * @param target the project, engine or insight
-	 * @return whether the user is an owner of the target now; false when the rows
-	 *         cannot be read
-	 */
-	static boolean isOwner(User user, PermissionTargetResource target) {
-		Integer level = levelIdOfOrNullOnError(user, target);
-		return level != null && AccessPermissionEnum.isOwner(level);
-	}
-
-	/**
 	 * Reads the user's current level on the target, treating a failed read as no
 	 * access.
 	 *
@@ -161,23 +132,6 @@ final class CurrentPermissionLevel {
 	static Integer levelIdOfOrNullOnError(User user, PermissionTargetResource target) {
 		try {
 			return levelIdOf(user, target);
-		} catch (IllegalArgumentException e) {
-			return null;
-		}
-	}
-
-	/**
-	 * Reads the user's current level on the target and the team whose grant gives
-	 * it, treating a failed read as no access.
-	 *
-	 * @param user   the signed in user, or null for none
-	 * @param target the project, engine or insight
-	 * @return {@link #levelAndTeamOf}, or null when the rows cannot be read, which
-	 *         is logged
-	 */
-	static LevelAndTeam levelAndTeamOfOrNullOnError(User user, PermissionTargetResource target) {
-		try {
-			return levelAndTeamOf(user, target);
 		} catch (IllegalArgumentException e) {
 			return null;
 		}
@@ -479,7 +433,7 @@ final class CurrentPermissionLevel {
 	 * own grant, a team's grant, or read only on a public project or engine they
 	 * hold no grant on. Every grant gives at least read only, so a grant is
 	 * reported over the resource being public. A level that is not 1, 2 or 3 counts
-	 * as no grant, as {@link #canEdit} and {@link #isOwner} read it.
+	 * as no grant.
 	 *
 	 * @param levelAndTeam the level in effect and the team that gives it, or null
 	 *                     for none

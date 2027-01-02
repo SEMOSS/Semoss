@@ -38,6 +38,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static prerna.auth.utils.UnitTestUsageLimits.saveLimit;
 
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -52,6 +53,7 @@ import java.util.Set;
 import org.javatuples.Pair;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
@@ -1899,6 +1901,23 @@ class SecurityAdminUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetu
 		// Verify user now has access to insights
 		assertTrue(SecurityInsightUtils.userCanViewInsight(user2, "project1", "insight1"));
 		assertTrue(SecurityInsightUtils.userCanViewInsight(user2, "project1", "insight2"));
+	}
+
+	///
+	/// deleteProjectInsights
+	///
+
+	@Test
+	void deleteProjectInsights_clearsEveryTableOfThoseInsightsOnly(@TempDir Path versionFolder) throws Exception {
+		addRowInEveryInsightTable("pid1", "iid1");
+		addRowInEveryInsightTable("pid1", "iid2");
+
+		withProjectFolder("pid1", versionFolder, () -> instance.deleteProjectInsights("pid1", List.of("iid1")));
+
+		for (String table : SecurityUserInsightUtils.INSIGHT_TABLES) {
+			assertEquals(0L, insightRows(table, "pid1", "iid1"), table);
+			assertEquals(1L, insightRows(table, "pid1", "iid2"), table);
+		}
 	}
 
 	///

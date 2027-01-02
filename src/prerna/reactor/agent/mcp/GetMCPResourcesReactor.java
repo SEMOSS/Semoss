@@ -28,6 +28,7 @@
 package prerna.reactor.agent.mcp;
 
 import prerna.auth.User;
+import prerna.auth.utils.SecurityCachedAccessUtils;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IMCP;
 import prerna.engine.impl.MCPFactory;
@@ -58,7 +59,7 @@ public class GetMCPResourcesReactor extends AbstractReactor {
 			engine = Utility.getProject(engineId);
 		}
 		User user = this.insight.getUser();
-		checkEngineEditSecurity(engine, user);
+		SecurityCachedAccessUtils.checkEngineViewSecurity(engine, user);
 
 		IMCP mcp = MCPFactory.build(engine);
 		return new NounMetadata(mcp.getMCPResources(), PixelDataType.JSON_OBJECT);

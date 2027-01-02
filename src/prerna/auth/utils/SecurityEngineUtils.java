@@ -965,11 +965,11 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 *
 	 * @param user       the user
 	 * @param databaseId the engine, of any type
-	 * @return whether the user is an owner of the engine now, directly or through a
-	 *         team; see {@link CurrentPermissionLevel}
+	 * @return whether the user is an owner of the engine, directly or through a
+	 *         team; see {@link SecurityCachedAccessUtils}
 	 */
 	public static boolean userIsOwner(User user, String databaseId) {
-		return CurrentPermissionLevel.isOwner(user, PermissionTargetResource.engine(databaseId));
+		return SecurityCachedAccessUtils.isOwner(user, PermissionTargetResource.engine(databaseId));
 	}
 
 	/**
@@ -978,11 +978,11 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 *
 	 * @param user       the user
 	 * @param databaseId the engine, of any type
-	 * @return whether the user is an editor or an owner of the engine now, directly
-	 *         or through a team; see {@link CurrentPermissionLevel}
+	 * @return whether the user is an editor or an owner of the engine, directly or
+	 *         through a team; see {@link SecurityCachedAccessUtils}
 	 */
 	public static boolean userCanEditEngine(User user, String databaseId) {
-		return CurrentPermissionLevel.canEdit(user, PermissionTargetResource.engine(databaseId));
+		return SecurityCachedAccessUtils.canEdit(user, PermissionTargetResource.engine(databaseId));
 	}
 
 	/**
@@ -991,11 +991,11 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 *
 	 * @param user     the user
 	 * @param engineId the engine
-	 * @return whether the user can view the engine, at any level
+	 * @return whether the user can view the engine, at any level; see
+	 *         {@link SecurityCachedAccessUtils}
 	 */
 	public static boolean userCanViewEngine(User user, String engineId) {
-		return SecurityUserEngineUtils.userCanViewEngine(user, engineId)
-				|| SecurityGroupEngineUtils.userGroupCanViewEngine(user, engineId);
+		return SecurityCachedAccessUtils.canView(user, PermissionTargetResource.engine(engineId));
 	}
 
 	/**
@@ -1011,8 +1011,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 * @return the level, or null when the user has no access to the engine
 	 */
 	public static AccessPermissionEnum getCurrentUserEngineLevel(User user, String engineId) {
-		UserAccess access = getCurrentUserEngineAccess(user, engineId);
-		return access == null ? null : access.level();
+		return SecurityCachedAccessUtils.getUserPermission(user, engineId, false);
 	}
 
 	/**
@@ -1022,30 +1021,11 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 *
 	 * @param user     the user
 	 * @param engineId the engine
-	 * @return the access, or null when the user has no access to the engine
+	 * @return the access, or null when the user has no access to the engine; see
+	 *         {@link SecurityCachedAccessUtils}
 	 */
 	public static UserAccess getCurrentUserEngineAccess(User user, String engineId) {
-		if (user == null) {
-			return null;
-		}
-		// Whether the engine is public is read only when no grant in effect gives
-		// the user a level, or the grants cannot be read
-		return CurrentPermissionLevel.toUserAccess(
-				CurrentPermissionLevel.levelAndTeamOfOrNullOnError(user, PermissionTargetResource.engine(engineId)),
-				() -> engineIsGlobal(engineId));
-	}
-
-	/**
-	 * The highest level the user's own logins hold on an engine, on grants that
-	 * have not ended. A team's grant does not count.
-	 *
-	 * @param user     the user
-	 * @param engineId the engine
-	 * @return the level's id, or the id of READ_ONLY when none of the logins holds
-	 *         a grant
-	 */
-	static int getMaxUserEnginePermission(User user, String engineId) {
-		return SecurityUserEngineUtils.getMaxUserEnginePermission(user, engineId);
+		return SecurityCachedAccessUtils.getUserAccess(user, engineId, false);
 	}
 
 	///////////////////////////////////////////////////////////////////////////////////

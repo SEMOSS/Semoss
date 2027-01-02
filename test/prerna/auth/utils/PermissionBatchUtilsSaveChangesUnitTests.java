@@ -371,10 +371,7 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractClearedSecurityDb
 
 		SecurityAdminUtils.getInstance(admin).updateEngineUserPermissions(ENGINE_ID, "EDIT", admin, null);
 
-		assertEquals(2,
-				SecurityUserEngineUtils
-						.getUserEnginePermissions(List.of(Pair.with("strangerid", (String) null)), ENGINE_ID)
-						.get(Pair.with("strangerid", (String) null)));
+		assertEquals(2, SecurityUserEngineUtils.getUserEnginePermission("strangerid", null, ENGINE_ID));
 		assertEquals(500L, usageLimit("strangerid").getRules().get(0).getAmount());
 	}
 
@@ -387,10 +384,7 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractClearedSecurityDb
 				List.of(Map.of("requestid", "request", "userid", "strangerid", "type", "NATIVE", "permission", "EDIT")),
 				null);
 
-		assertEquals(2,
-				SecurityUserEngineUtils
-						.getUserEnginePermissions(List.of(Pair.with("strangerid", (String) null)), ENGINE_ID)
-						.get(Pair.with("strangerid", (String) null)));
+		assertEquals(2, SecurityUserEngineUtils.getUserEnginePermission("strangerid", null, ENGINE_ID));
 		assertEquals(500L, usageLimit("strangerid").getRules().get(0).getAmount());
 	}
 
@@ -432,12 +426,8 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractClearedSecurityDb
 		SecurityAdminUtils.getInstance(admin).grantAllEngines("strangerid", null, "READ_ONLY", true, List.of("MODEL"),
 				admin, null);
 
-		assertEquals(3,
-				SecurityUserEngineUtils
-						.getUserEnginePermissions(List.of(Pair.with("strangerid", (String) null)), "model")
-						.get(Pair.with("strangerid", (String) null)));
-		assertTrue(SecurityUserEngineUtils
-				.getUserEnginePermissions(List.of(Pair.with("strangerid", (String) null)), "database").isEmpty());
+		assertEquals(3, SecurityUserEngineUtils.getUserEnginePermission("strangerid", null, "model"));
+		assertNull(SecurityUserEngineUtils.getUserEnginePermission("strangerid", null, "database"));
 	}
 
 	@Test

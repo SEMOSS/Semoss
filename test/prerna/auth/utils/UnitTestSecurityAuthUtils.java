@@ -131,7 +131,9 @@ public final class UnitTestSecurityAuthUtils {
 			// without a pool this is the one connection the engine shares, so it stays open
 			ConnectionUtils.closeConnectionIfPooling(securityDb, connection);
 		}
-		// the dependency links are cached, so they have to be read again
+		// who can use what and the dependency links are cached, so both have to be
+		// read again
+		AccessChangeVersion.markChanged();
 		CatalogDependencyLinks.markChanged();
 	}
 
@@ -472,6 +474,8 @@ public final class UnitTestSecurityAuthUtils {
 					ps.setString(2, id);
 					ps.setString(3, subjectId);
 				});
+		// what the person could do is cached, so it has to be read again
+		AccessChangeVersion.markChanged();
 	}
 
 	/** The end date two days from now, as a request sends it. */

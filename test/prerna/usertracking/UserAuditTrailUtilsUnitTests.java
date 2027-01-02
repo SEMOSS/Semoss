@@ -563,6 +563,38 @@ class UserAuditTrailUtilsUnitTests {
 	}
 
 	@Test
+	void anInsightsDeleteNamesTheInsightAndItsProject() throws Exception {
+		try (var db = new JdbcTestDatabase(); var utility = mockStatic(Utility.class)) {
+			createAuditTable(db);
+			utility.when(Utility::isUserTrackingEnabled).thenReturn(true);
+			UserAuditTrailUtils.recordInsightLifecycle(null, AuditEventType.INSIGHT_DELETE, "project-1", "insight-1",
+					"Sales by month", null);
+
+			String insight = " FROM USER_AUDIT_EVENTS WHERE EVENT_TYPE='INSIGHT_DELETE'";
+			assertEquals("SUCCESS", db.value("SELECT STATUS" + insight));
+			assertEquals("INSIGHT", db.value("SELECT TARGET_TYPE" + insight));
+			assertEquals("insight-1", db.value("SELECT TARGET_ID" + insight));
+			assertEquals("Sales by month", db.value("SELECT TARGET_NAME" + insight));
+			assertEquals("project-1", db.value("SELECT PROJECT_ID" + insight));
+			assertEquals("insight-1", db.value("SELECT INSIGHT_ID" + insight));
+		}
+	}
+
+	@Test
+	void aFailedInsightDeleteIsAuditedAsADelete() throws Exception {
+		try (var db = new JdbcTestDatabase(); var utility = mockStatic(Utility.class)) {
+			createAuditTable(db);
+			utility.when(Utility::isUserTrackingEnabled).thenReturn(true);
+			UserAuditTrailUtils.recordPixelFailure(null, "DeleteInsight(project=[\"project-1\"], id=[\"insight-1\"]);",
+					null, new IllegalStateException("Disk full"), null);
+
+			assertEquals("INSIGHT_DELETE", db.value("SELECT EVENT_TYPE FROM USER_AUDIT_EVENTS"));
+			assertEquals("FAILURE", db.value("SELECT STATUS FROM USER_AUDIT_EVENTS"));
+			assertEquals("INSIGHT", db.value("SELECT TARGET_TYPE FROM USER_AUDIT_EVENTS"));
+		}
+	}
+
+	@Test
 	void eventTypesAreReadBackByTheirStoredName() {
 		for (AuditEventType type : AuditEventType.values()) {
 			assertEquals(type, AuditEventType.find(type.name()));

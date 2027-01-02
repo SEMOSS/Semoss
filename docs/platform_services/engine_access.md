@@ -440,13 +440,17 @@ End to end, with the run begun through `AgentUseAccess.beginAgentRun`, the real 
 
 [SecurityCachedAccessUtils](../../src/prerna/auth/utils/SecurityCachedAccessUtils.java) gives the check its answers. It keeps each one in memory, and reads the security database for one it does not have:
 
-- a user's level is their highest grant in effect, given to them directly or to a team they are in, or `READ_ONLY` on a public engine or project (`SecurityEngineUtils.getCurrentUserEngineAccess`, `SecurityProjectUtils.getCurrentUserProjectAccess`), and the same query says where it comes from: their own grant, the team whose grant gives the highest level, with its id and type, or the engine or project being public (`getUserAccess`, a [UserAccess](../../src/prerna/auth/access/UserAccess.java)); when their own grant and a team's give the same level, it is their own;
+- a user's level is their highest grant in effect, given to them directly or to a team they are in, or `READ_ONLY` on a public engine, project or insight, and an owner of a project is an owner of its insights ([CurrentPermissionLevel](../../src/prerna/auth/utils/CurrentPermissionLevel.java)). The same query says where it comes from: their own grant, the team whose grant gives the highest level, with its id and type, or the engine or project being public (`getUserAccess`, a [UserAccess](../../src/prerna/auth/access/UserAccess.java)); when their own grant and a team's give the same level, it is their own;
 - an app's, agent's or engine's permission is its row in `ENGINE2ENGINEPERMISSION`, for the engine or the project called, while it has not ended;
 - whether an engine is public, for an engine's read of it;
 - whether an engine or project is discoverable, and whether the user can open one of a project's insights, for the platform's read of it;
 - whether the user is an admin, and whether the security database has the engine or project.
 
-The check runs on every call, so the answers are kept for 30 seconds. A change is read by the server it was saved on at once, and by the other servers of a cluster within 30 seconds: a permission or a team's members, whether an engine, project or insight is public, whether an engine or project is discoverable, an engine, project or insight added or deleted, and who is an admin. Each of those writes calls `markChanged()` on [AccessChangeVersion](../../src/prerna/auth/utils/AccessChangeVersion.java) once it has committed.
+The platform's own permission checks read a user's level from the same answers: the `userCanView`, `userCanEdit` and owner checks of `SecurityEngineUtils`, `SecurityProjectUtils` and `SecurityInsightUtils`.
+
+The checks run on every call, so the answers are kept for 30 seconds, and a user's are read again when they sign in with another login or out of one. A change is read by the server it was saved on at once, and by the other servers of a cluster within 30 seconds: a permission or a team's members, whether an engine, project or insight is public, whether an engine or project is discoverable, an engine, project or insight added or deleted, and who is an admin. Each of those writes calls `markChanged()` on [AccessChangeVersion](../../src/prerna/auth/utils/AccessChangeVersion.java) once it has committed.
+
+Platform code that works for a user without calling a method of the engine or project, such as changing a file in its folder, asks the same answers through `checkEngineViewSecurity`, `checkEngineEditSecurity` or `checkEngineOwnerSecurity` of `SecurityCachedAccessUtils`. Each takes the engine or project and the user, and throws when the user's level does not cover it.
 
 Guarded by [SecurityCachedAccessUtilsUnitTests](../../test/prerna/auth/utils/SecurityCachedAccessUtilsUnitTests.java):
 
@@ -456,9 +460,17 @@ Guarded by [SecurityCachedAccessUtilsUnitTests](../../test/prerna/auth/utils/Sec
 | A user's access says whether it is their own grant, a team's grant or public | `aUsersAccessSaysWhetherItIsTheirOwnGrantATeamsGrantOrPublic` |
 | Everyone can view a public engine | `everyoneCanViewAPublicEngine` |
 | A user's level on a project is read from the project's own grants | `aUsersLevelOnAProjectIsReadFromTheProjectsOwnGrants` |
+| A user can view what they hold a level on, or what is public | `aUserCanViewWhatTheyHoldALevelOn` |
+| Each check passes the levels that cover it | `eachCheckOnAnEnginePassesTheLevelsThatCoverIt`, `aPublicEnginePassesOnlyTheViewCheckForEveryone`, `theChecksReadAProjectsOwnGrants` |
 | No user and no id hold nothing | `noUserAndNoIdHoldNothing` |
-| A saved permission is read at once | `aSavedPermissionIsReadAtOnce`, `theOwnerOfANewEngineHoldsItAtOnce` |
+| The view, edit and owner checks follow the user's level | `theViewEditAndOwnerChecksFollowTheUsersLevel`, `theChecksOfAnInsightCountTheProjectsOwnerAndTheInsightsOwnGrants`, `withNoSignedInUserOnlyWhatIsPublicCanBeViewed` |
+| An owner through a team does not own it on a grant of their own | `anOwnerThroughATeamDoesNotOwnItOnTheirOwnGrant` |
+| A saved permission is read at once | `aSavedPermissionIsReadAtOnce`, `theChecksReadASavedPermissionAtOnce`, `theOwnerOfANewEngineHoldsItAtOnce` |
+| An answer is kept until access changes on this server | `anAnswerIsKeptUntilAccessChangesOnThisServer` |
+| Signing in with another login, or out of it, is read at once | `signingInWithAnotherLoginOrOutOfItIsReadAtOnce` |
+| A read that fails gives no access and is not kept | `aReadThatFailsGivesNoAccessAndIsNotKept` |
 | A project or engine made public or private is read at once | `aProjectMadePublicOrPrivateIsReadAtOnce`, `anEngineMadePublicOrPrivateIsReadAtOnce` |
+| An insight an admin deletes can no longer be viewed, at once | `insightsAnAdminDeletesCannotBeViewedAtOnce` |
 | An admin is known as one, as soon as they are made one | `anAdminIsKnownAsOne`, `aPersonMadeAnAdminIsKnownAsOneAtOnce` |
 | An engine or project exists while the security database has it, as soon as it is added | `anEngineOrProjectExistsWhileTheSecurityDatabaseHasIt`, `anEngineOrProjectThePlatformAddsExistsAtOnce` |
 | The platform reads a discoverable engine or project for anyone | `thePlatformReadsADiscoverableEngineForAnyone`, `thePlatformReadsADiscoverableProjectForAnyone`, `whatAnAdminMakesDiscoverableIsReadAtOnce` |

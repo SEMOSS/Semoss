@@ -150,7 +150,7 @@ Access to the first link says nothing about the second. When an app works for yo
 
 ## When a change takes effect
 
-The check runs on every call, so [SecurityCachedAccessUtils](../../src/prerna/auth/utils/SecurityCachedAccessUtils.java) keeps its answers in memory for up to 30 seconds instead of reading the security database each time. Someone whose access is removed must not go on using the old answer, so the platform keeps a version number, [AccessChangeVersion](../../src/prerna/auth/utils/AccessChangeVersion.java):
+The check runs on every call, so [SecurityCachedAccessUtils](../../src/prerna/auth/utils/SecurityCachedAccessUtils.java) keeps its answers in memory for up to 30 seconds instead of reading the security database each time. The platform's own checks of whether a user can view, edit or owns something, such as `SecurityProjectUtils.userCanEditProject`, use the same answers. Someone whose access is removed must not go on using the old answer, so the platform keeps a version number, [AccessChangeVersion](../../src/prerna/auth/utils/AccessChangeVersion.java):
 
 - `AccessChangeVersion.markChanged()` adds one to it. Every write that changes who can use what calls it.
 - `AccessChangeVersion.current()` reads it. The kept answers remember the version they were read under, and are thrown away when it is a different one.
@@ -163,7 +163,7 @@ For example, an owner makes a public app private:
 | 2 | The owner makes the app private. `SecurityProjectUtils.setProjectGlobal` saves it, then calls `markChanged()` | 8 |
 | 3 | Dana's next call finds answers kept under 7 while the version is 8. They are thrown away, the database is read again, and the call is refused | 8 |
 
-The number belongs to one server. On a cluster, the other servers take up the change when the answers they keep reach 30 seconds.
+The number belongs to one server. On a cluster, the other servers take up the change when the answers they keep reach 30 seconds. A grant that reaches its end date stops counting in the same way, within 30 seconds.
 
 ### If you write code that changes access
 

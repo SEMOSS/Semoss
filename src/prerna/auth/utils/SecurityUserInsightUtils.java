@@ -27,17 +27,27 @@
  *******************************************************************************/
 package prerna.auth.utils;
 
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.javatuples.Pair;
 
 import prerna.auth.AccessPermissionEnum;
+import prerna.auth.AccessToken;
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
+import prerna.engine.impl.InsightAdministrator;
+import prerna.project.api.IProject;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.OrQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
@@ -46,13 +56,32 @@ import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.query.querystruct.selectors.QueryFunctionHelper;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
+import prerna.usertracking.AuditEventType;
+import prerna.usertracking.UserAuditTrailUtils;
+import prerna.usertracking.UserTrackingUtils;
+import prerna.util.AssetUtility;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
+import prerna.util.Utility;
 import prerna.util.ValueUtils;
+import prerna.util.git.GitDestroyer;
+import prerna.util.git.GitPushUtils;
+import prerna.util.git.GitRepoUtils;
+import prerna.util.git.GitUtils;
 
 class SecurityUserInsightUtils extends AbstractSecurityUtils {
 
 	private static final Logger classLogger = LogManager.getLogger(SecurityUserInsightUtils.class);
+
+	/**
+	 * Every table of the security database that holds rows about one insight, by
+	 * its {@code PROJECTID} and {@code INSIGHTID}: the insight, the grants people
+	 * and teams have on it, the requests for access to it, people's own settings,
+	 * its metadata and its frames. Deleting an insight clears its rows in all of
+	 * them.
+	 */
+	static final List<String> INSIGHT_TABLES = List.of("INSIGHT", "USERINSIGHTPERMISSION", "GROUPINSIGHTPERMISSION",
+			"INSIGHTACCESSREQUEST", "USERINSIGHTPREFERENCE", "INSIGHTMETA", "INSIGHTFRAMES");
 
 	/**
 	 * Get the name of the level the user has on an insight: OWNER when they own its
@@ -104,162 +133,6 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Whether one of the user's logins holds a grant of any level on the insight
-	 * that has not ended. Owning the project, a team's grant and the insight being
-	 * public are not looked at here;
-	 * {@link SecurityInsightUtils#userCanViewInsight} counts them.
-	 *
-	 * @param user      the user; their logins come from the session
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @return whether the user holds a grant of their own on the insight; false as
-	 *         well when the lookup fails
-	 */
-	public static boolean userCanViewInsight(User user, String projectId, String insightId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("USERINSIGHTPERMISSION__PERMISSION"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PROJECTID", "==", projectId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));
-		qs.addExplicitFilter(getUserGrantsFilter(user, "USERINSIGHTPERMISSION"));
-
-		boolean canView = false;
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			// do not care if owner/edit/read
-			canView = wrapper.hasNext();
-		} catch (Exception e) {
-			classLogger.error("Unable to verify whether the user can view insight.", e);
-		}
-
-		return canView;
-	}
-
-	/**
-	 * Whether one of the user's logins is an editor or an owner of the insight on a
-	 * grant that has not ended. Owning the project and a team's grant are not
-	 * looked at here; {@link SecurityInsightUtils#userCanEditInsight} counts them.
-	 *
-	 * @param user      the user; their logins come from the session
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @return whether the user can edit the insight on a grant of their own; false
-	 *         as well when the lookup fails
-	 */
-	public static boolean userCanEditInsight(User user, String projectId, String insightId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("USERINSIGHTPERMISSION__PERMISSION"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PROJECTID", "==", projectId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));
-		qs.addExplicitFilter(getUserGrantsFilter(user, "USERINSIGHTPERMISSION"));
-
-		// Any one of the user's logins holding edit or owner is enough
-		boolean canEdit = false;
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			while (wrapper.hasNext()) {
-				Object val = wrapper.next().getValues()[0];
-				if (val == null) {
-					break;
-				}
-				int permission = ((Number) val).intValue();
-				if (AccessPermissionEnum.canEdit(permission)) {
-					canEdit = true;
-					break;
-				}
-			}
-		} catch (Exception e) {
-			classLogger.error("Unable to verify whether the user can edit insight.", e);
-		}
-		return canEdit;
-	}
-
-	/**
-	 * Whether one of the user's logins is an owner of the insight on a grant that
-	 * has not ended. Owning the project and a team's grant are not looked at here;
-	 * {@link SecurityInsightUtils#userIsInsightOwner} counts them.
-	 *
-	 * @param user      the user; their logins come from the session
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @return whether the user owns the insight on a grant of their own; false as
-	 *         well when the lookup fails
-	 */
-	public static boolean userIsInsightOwner(User user, String projectId, String insightId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("USERINSIGHTPERMISSION__PERMISSION"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PROJECTID", "==", projectId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));
-		qs.addExplicitFilter(getUserGrantsFilter(user, "USERINSIGHTPERMISSION"));
-
-		// Any one of the user's logins holding OWNER makes the user an owner
-		boolean isOwner = false;
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			while (wrapper.hasNext()) {
-				Object val = wrapper.next().getValues()[0];
-				if (val == null) {
-					break;
-				}
-				int permission = ((Number) val).intValue();
-				if (AccessPermissionEnum.isOwner(permission)) {
-					isOwner = true;
-					break;
-				}
-			}
-		} catch (Exception e) {
-			classLogger.error("Unable to verify whether the user owns the insight.", e);
-		}
-		return isOwner;
-	}
-
-	/**
-	 * The highest level the user's own grants give on an insight, across all their
-	 * logins, where an owner of its project counts as its owner. Team grants are
-	 * not counted, and a user with no grant counts as Read-Only.
-	 *
-	 * @param user      the user; their logins come from the session
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight
-	 * @return the level's id; Read-Only when the user has no grant or the lookup
-	 *         fails
-	 */
-	static int getMaxUserInsightPermission(User user, String projectId, String insightId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-
-		// if user is owner of the app
-		// they can do whatever they want
-		if (SecurityUserProjectUtils.userIsOwner(user, projectId)) {
-			// owner of project is owner of all the insights
-			return AccessPermissionEnum.OWNER.getId();
-		}
-
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("USERINSIGHTPERMISSION__PERMISSION"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PROJECTID", "==", projectId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));
-		qs.addExplicitFilter(getUserGrantsFilter(user, "USERINSIGHTPERMISSION"));
-		// Ascending ids put the highest level first, and a user with no grant counts
-		// as Read-Only
-		qs.addOrderBy(new QueryColumnOrderBySelector("USERINSIGHTPERMISSION__PERMISSION"));
-
-		int maxPermission = AccessPermissionEnum.READ_ONLY.getId();
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			if (wrapper.hasNext()) {
-				Object val = wrapper.next().getValues()[0];
-				if (val != null) {
-					maxPermission = ((Number) val).intValue();
-				}
-			}
-		} catch (Exception e) {
-			classLogger.error("Unable to retrieve the user's highest insight permission.", e);
-		}
-		return maxPermission;
-	}
-
-	/**
 	 * Favorite or unfavorite an insight for each of the user's logins. The favorite
 	 * is saved in USERINSIGHTPREFERENCE, apart from the user's permissions, so it
 	 * gives no access to the insight.
@@ -276,8 +149,8 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 	public static void setInsightFavorite(User user, String projectId, String insightId, boolean isFavorite)
 			throws Exception {
 		if (!SecurityProjectUtils.projectIsGlobal(projectId)
-				&& !SecurityUserProjectUtils.userCanEditProject(user, projectId)
-				&& !SecurityUserInsightUtils.userCanViewInsight(user, projectId, insightId)) {
+				&& !SecurityProjectUtils.userCanEditProject(user, projectId)
+				&& !SecurityInsightUtils.userCanViewInsight(user, projectId, insightId)) {
 			throw new IllegalAccessException("The user doesn't have the permission to modify this insight");
 		}
 		setUserPreference(user, "USERINSIGHTPREFERENCE",
@@ -432,38 +305,145 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Deletes an insight's rows from the security database: the insight, the
-	 * people's grants on it, preferences, metadata and frames. It checks no one's
-	 * access, so the caller does. A failure of the database is logged and the next
-	 * rows are still deleted.
+	 * Deletes insights with everything the platform keeps about them: the project's
+	 * insights database, their folders and git history, the security database, the
+	 * usage records and cloud storage. Each delete is recorded in the audit trail.
+	 * It checks no one's access, so {@link SecurityInsightUtils#deleteInsights}
+	 * does for a user and {@link SecurityAdminUtils#deleteProjectInsights} for an
+	 * admin.
 	 *
-	 * @param projectId the project that holds the insight
-	 * @param insightId the insight to delete
+	 * <p>
+	 * Nothing is deleted when one of the ids is not an insight of the project. A
+	 * step that fails on the files or in git is logged and the others still run.
+	 * </p>
+	 *
+	 * @param user       the user who deletes them, whom the git commits and the
+	 *                   audit trail name
+	 * @param projectId  the project that holds the insights
+	 * @param insightIds the insights to delete
+	 * @throws IllegalArgumentException when an id is not an insight of the project,
+	 *                                  or the security database cannot delete them
 	 */
-	static void deleteInsight(String projectId, String insightId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		String[] deleteQueries = new String[] { "DELETE FROM INSIGHT WHERE INSIGHTID =? AND PROJECTID=?",
-				"DELETE FROM USERINSIGHTPERMISSION WHERE INSIGHTID =? AND PROJECTID=?",
-				"DELETE FROM USERINSIGHTPREFERENCE WHERE INSIGHTID =? AND PROJECTID=?",
-				"DELETE FROM INSIGHTMETA WHERE INSIGHTID =? AND PROJECTID=?",
-				"DELETE FROM INSIGHTFRAMES WHERE INSIGHTID =? AND PROJECTID=?", };
-
-		for (String dQuery : deleteQueries) {
-			try {
-				QueryExecutionUtility.executeUpdate(securityDb, dQuery, ps -> {
-					int parameterIndex = 1;
-					ps.setString(parameterIndex++, insightId);
-					ps.setString(parameterIndex++, projectId);
-				});
-			} catch (RuntimeException e) {
-				throw e;
-			} catch (Exception e) {
-				classLogger.error("Unable to delete insight.", e);
-			}
-
+	static void deleteInsights(User user, String projectId, List<String> insightIds) {
+		if (insightIds.isEmpty()) {
+			return;
 		}
-		// The platform reads a project for anyone who can open one of its insights,
-		// so the cached access is read again
+		// An owner of the project may edit any insight of it, so the permission check
+		// does not say that the insight exists
+		Map<String, String> insightNames = new HashMap<>();
+		for (String insightId : insightIds) {
+			if (!SecurityInsightUtils.insightExists(projectId, insightId)) {
+				throw new IllegalArgumentException("Insight " + insightId + " does not exist in project " + projectId);
+			}
+			// Read for the audit trail while the insight is still there
+			insightNames.put(insightId, SecurityInsightUtils.getInsightAliasForId(projectId, insightId));
+		}
+
+		IProject project = Utility.getProject(projectId);
+		String versionFolder = AssetUtility.getProjectVersionFolder(project.getProjectName(), projectId);
+		// All the folders are checked before the first delete
+		List<File> insightFolders = new ArrayList<>();
+		for (String insightId : insightIds) {
+			insightFolders.add(new File(Utility.childPath(versionFolder, insightId, "insight id")));
+		}
+		ClusterUtil.pullProjectFolder(project, versionFolder);
+
+		new InsightAdministrator(project.getInsightDatabase()).dropInsight(insightIds);
+		for (File insightFolder : insightFolders) {
+			deleteInsightFolder(user, versionFolder, insightFolder);
+		}
+		pushToGitRemotes(user, project, versionFolder);
+
+		deleteInsightRows(projectId, insightIds);
+		for (String insightId : insightIds) {
+			UserTrackingUtils.deleteInsight(projectId, insightId);
+			UserAuditTrailUtils.recordInsightLifecycle(user, AuditEventType.INSIGHT_DELETE, projectId, insightId,
+					insightNames.get(insightId), null);
+		}
+		ClusterUtil.pushProjectFolder(project, versionFolder);
+	}
+
+	/**
+	 * Deletes an insight's folder from the project's version folder, and commits
+	 * that to the project's git repository.
+	 */
+	private static void deleteInsightFolder(User user, String versionFolder, File insightFolder) {
+		if (!insightFolder.exists()) {
+			return;
+		}
+		// The folder is named after the insight
+		String insightId = insightFolder.getName();
+		try {
+			GitDestroyer.removeSpecificFiles(versionFolder, true, List.of(insightId));
+			String message = GitUtils.getDateMessage("Deleted insight '" + insightId + "' on");
+			if (user == null) {
+				GitRepoUtils.commitAddedFiles(versionFolder, message);
+			} else {
+				GitRepoUtils.commitAddedFiles(versionFolder, message, user);
+			}
+		} catch (RuntimeException e) {
+			classLogger.error("Failed to remove the folder of insight {} from git in {}",
+					Utility.cleanLogString(insightId), versionFolder, e);
+		}
+		// git removes only the files it tracks, so what is left is deleted here
+		try {
+			FileUtils.deleteDirectory(insightFolder);
+		} catch (IOException e) {
+			classLogger.error("Failed to delete the folder {}", Utility.cleanLogString(insightFolder.getPath()), e);
+		}
+	}
+
+	/**
+	 * Pushes the project's repository to its remotes, when the user is signed in to
+	 * the project's git provider.
+	 */
+	private static void pushToGitRemotes(User user, IProject project, String versionFolder) {
+		AuthProvider gitProvider = project.getGitProvider();
+		AccessToken login = user == null || gitProvider == null ? null : user.getAccessToken(gitProvider);
+		if (login == null) {
+			return;
+		}
+		try {
+			for (Map<String, String> remote : GitRepoUtils.listConfigRemotes(versionFolder)) {
+				GitPushUtils.push(versionFolder, remote.get("url"), null, login.getAccess_token(), gitProvider, 1);
+			}
+		} catch (RuntimeException e) {
+			classLogger.error("Failed to push the deleted insights of project {} to its git remotes",
+					Utility.cleanLogString(project.getProjectId()), e);
+		}
+	}
+
+	/**
+	 * Deletes insights' rows from every table of {@link #INSIGHT_TABLES}, in one
+	 * transaction. It checks no one's access, so the caller does.
+	 *
+	 * @param projectId  the project that holds the insights
+	 * @param insightIds the insights to delete
+	 * @throws IllegalArgumentException when the rows cannot be deleted, in which
+	 *                                  case all of them are kept
+	 */
+	static void deleteInsightRows(String projectId, List<String> insightIds) {
+		try {
+			QueryExecutionUtility.write(SystemEngineRegistry.getSecurityDb(), connection -> {
+				for (String table : INSIGHT_TABLES) {
+					// The ids are bound as parameters, so their text never becomes part of the SQL
+					QueryExecutionUtility.executeBatch(connection,
+							"DELETE FROM " + table + " WHERE INSIGHTID=? AND PROJECTID=?", insightIds,
+							(statement, insightId) -> {
+								statement.setString(1, insightId);
+								statement.setString(2, projectId);
+							});
+				}
+				return null;
+			});
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new IllegalArgumentException("Unable to delete the insights from the security database", e);
+		}
+		// The insights and the grants on them are gone, and the platform reads a
+		// project for anyone who can open one of its insights, so the cached access is
+		// read again
 		AccessChangeVersion.markChanged();
 	}
 

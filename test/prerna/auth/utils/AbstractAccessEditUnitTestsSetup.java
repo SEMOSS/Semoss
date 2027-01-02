@@ -438,7 +438,10 @@ abstract class AbstractAccessEditUnitTestsSetup extends AbstractClearedSecurityD
 		giveReadOnly(PERSON_ID, TEAM_ID, APP_ID, "otherproject", "otherengine", "otherinsight");
 	}
 
-	/** Writes what a row holds, given long ago, without going through a save. */
+	/**
+	 * Writes what a row holds, given long ago, without going through a save. What
+	 * was cached about who can use what is read again after it.
+	 */
 	void setAccess(AccessRow row, Integer level, Timestamp endDate) throws Exception {
 		int written = QueryExecutionUtility.executeUpdate(securityDb,
 				"UPDATE " + row.table() + " SET PERMISSION=?, ENDDATE=?, DATEADDED=?" + row.where(), ps -> {
@@ -448,11 +451,13 @@ abstract class AbstractAccessEditUnitTestsSetup extends AbstractClearedSecurityD
 					row.bind(ps, 4);
 				});
 		assertEquals(1, written, row.toString());
+		AccessChangeVersion.markChanged();
 	}
 
 	void deleteAccess(AccessRow row) throws Exception {
 		assertEquals(1, QueryExecutionUtility.executeUpdate(securityDb, "DELETE FROM " + row.table() + row.where(),
 				ps -> row.bind(ps, 1)), row.toString());
+		AccessChangeVersion.markChanged();
 	}
 
 	/** Adds the row again when it is not there, for {@link #setAccess} to write. */
@@ -481,6 +486,7 @@ abstract class AbstractAccessEditUnitTestsSetup extends AbstractClearedSecurityD
 								ps.setString(index++, more.get(column));
 							}
 						});
+		AccessChangeVersion.markChanged();
 	}
 
 	/** Reads what each of the subject's rows holds; one row is expected. */

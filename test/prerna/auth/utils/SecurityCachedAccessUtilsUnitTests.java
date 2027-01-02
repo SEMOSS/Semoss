@@ -27,29 +27,40 @@
  *******************************************************************************/
 package prerna.auth.utils;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import java.nio.file.Path;
 import java.time.ZonedDateTime;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import prerna.auth.AccessPermissionEnum;
+import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.access.EngineGrantee;
 import prerna.auth.access.UserAccess;
 import prerna.engine.api.IEngine;
+import prerna.project.api.IProject;
+import prerna.util.QueryExecutionUtility;
 
 /**
- * The cached answers the engine proxy's check asks for: a user's level on an
- * engine or project, what the platform may read for a user with no permission,
- * who is an admin, and which engines and projects exist. Each test is one rule
- * of docs/platform_services/engine_access.md.
+ * The cached answers about who can use what: a user's level on an engine,
+ * project or insight, which the view, edit and owner checks and the engine
+ * proxy's check ask for, what the platform may read for a user with no
+ * permission, who is an admin, and which engines and projects exist. Each test
+ * is one rule of docs/platform_services/engine_access.md.
  */
 class SecurityCachedAccessUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSetup {
 
@@ -57,6 +68,9 @@ class SecurityCachedAccessUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	private static final String PUBLIC_ENGINE_ID = "publicdb";
 	private static final String PROJECT_ID = "ordersapp";
 	private static final String INSIGHT_ID = "insight-1";
+
+	@TempDir
+	private Path versionFolder;
 
 	private User admin;
 	private User owner;
@@ -116,11 +130,114 @@ class SecurityCachedAccessUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
+	void theViewEditAndOwnerChecksFollowTheUsersLevel() {
+		assertEngineChecks(owner, true, true, true);
+		assertEngineChecks(editor, true, true, false);
+		assertEngineChecks(reader, true, false, false);
+		assertEngineChecks(stranger, false, false, false);
+
+		assertTrue(SecurityProjectUtils.userIsOwner(owner, PROJECT_ID));
+		assertTrue(SecurityProjectUtils.userCanEditProject(owner, PROJECT_ID));
+		assertTrue(SecurityProjectUtils.userCanViewProject(owner, PROJECT_ID));
+		assertFalse(SecurityProjectUtils.userCanViewProject(stranger, PROJECT_ID));
+	}
+
+	@Test
+	void theChecksOfAnInsightCountTheProjectsOwnerAndTheInsightsOwnGrants() {
+		UnitTestSecurityAuthUtils.createInsight(PROJECT_ID, INSIGHT_ID, "an insight", "grid");
+		UnitTestSecurityAuthUtils.createInsight(PROJECT_ID, "insight-2", "another insight", "grid");
+		SecurityInsightUtils.addInsightUser(owner, "strangerid", null, PROJECT_ID, INSIGHT_ID, "EDIT", null);
+
+		assertTrue(SecurityInsightUtils.userIsInsightOwner(owner, PROJECT_ID, INSIGHT_ID));
+		assertTrue(SecurityInsightUtils.userCanEditInsight(stranger, PROJECT_ID, INSIGHT_ID));
+		assertTrue(SecurityInsightUtils.userCanViewInsight(stranger, PROJECT_ID, INSIGHT_ID));
+		assertFalse(SecurityInsightUtils.userIsInsightOwner(stranger, PROJECT_ID, INSIGHT_ID));
+		// Each insight is kept apart
+		assertFalse(SecurityInsightUtils.userCanViewInsight(stranger, PROJECT_ID, "insight-2"));
+		assertFalse(SecurityInsightUtils.userCanViewInsight(reader, PROJECT_ID, INSIGHT_ID));
+	}
+
+	@Test
+	void withNoSignedInUserOnlyWhatIsPublicCanBeViewed() {
+		assertEngineChecks(null, false, false, false);
+
+		assertTrue(SecurityEngineUtils.userCanViewEngine(null, PUBLIC_ENGINE_ID));
+		assertFalse(SecurityEngineUtils.userCanEditEngine(null, PUBLIC_ENGINE_ID));
+	}
+
+	@Test
+	void anOwnerThroughATeamDoesNotOwnItOnTheirOwnGrant() throws Exception {
+		AdminSecurityGroupUtils.getInstance(admin).addGroup(admin, "ordersteam",
+				SecurityGroupManagerUtils.CUSTOM_GROUP_TYPE, "the orders team");
+		UnitTestSecurityAuthUtils.addUserToGroup(admin, "ordersteam", "editorid", AuthProvider.NATIVE.getLabel());
+		SecurityGroupEngineUtils.addEngineGroupPermission(owner, "ordersteam",
+				SecurityGroupManagerUtils.CUSTOM_GROUP_TYPE, ENGINE_ID, "OWNER", null);
+
+		assertTrue(SecurityEngineUtils.userIsOwner(editor, ENGINE_ID));
+		assertFalse(SecurityUserEngineUtils.userIsOwner(editor, ENGINE_ID));
+		assertTrue(SecurityUserEngineUtils.userIsOwner(owner, ENGINE_ID));
+	}
+
+	@Test
 	void everyoneCanViewAPublicEngine() {
 		assertEquals(AccessPermissionEnum.READ_ONLY,
 				SecurityCachedAccessUtils.getUserPermission(stranger, PUBLIC_ENGINE_ID, false));
 		assertEquals(AccessPermissionEnum.OWNER,
 				SecurityCachedAccessUtils.getUserPermission(owner, PUBLIC_ENGINE_ID, false));
+	}
+
+	@Test
+	void aUserCanViewWhatTheyHoldALevelOn() {
+		for (User user : List.of(owner, editor, reader, stranger)) {
+			for (String engineId : List.of(ENGINE_ID, PUBLIC_ENGINE_ID)) {
+				assertEquals(SecurityCachedAccessUtils.getUserPermission(user, engineId, false) != null,
+						SecurityEngineUtils.userCanViewEngine(user, engineId));
+			}
+			assertEquals(SecurityCachedAccessUtils.getUserPermission(user, PROJECT_ID, true) != null,
+					SecurityProjectUtils.userCanViewProject(user, PROJECT_ID));
+		}
+	}
+
+	@Test
+	void eachCheckOnAnEnginePassesTheLevelsThatCoverIt() {
+		IEngine engine = mock(IEngine.class);
+		when(engine.getEngineId()).thenReturn(ENGINE_ID);
+
+		for (User user : List.of(owner, editor, reader)) {
+			assertDoesNotThrow(() -> SecurityCachedAccessUtils.checkEngineViewSecurity(engine, user));
+		}
+		for (User user : List.of(owner, editor)) {
+			assertDoesNotThrow(() -> SecurityCachedAccessUtils.checkEngineEditSecurity(engine, user));
+		}
+		assertDoesNotThrow(() -> SecurityCachedAccessUtils.checkEngineOwnerSecurity(engine, owner));
+
+		assertThrows(IllegalArgumentException.class,
+				() -> SecurityCachedAccessUtils.checkEngineViewSecurity(engine, stranger));
+		assertThrows(IllegalArgumentException.class,
+				() -> SecurityCachedAccessUtils.checkEngineEditSecurity(engine, reader));
+		assertThrows(IllegalArgumentException.class,
+				() -> SecurityCachedAccessUtils.checkEngineOwnerSecurity(engine, editor));
+	}
+
+	@Test
+	void aPublicEnginePassesOnlyTheViewCheckForEveryone() {
+		IEngine engine = mock(IEngine.class);
+		when(engine.getEngineId()).thenReturn(PUBLIC_ENGINE_ID);
+
+		assertDoesNotThrow(() -> SecurityCachedAccessUtils.checkEngineViewSecurity(engine, stranger));
+		assertThrows(IllegalArgumentException.class,
+				() -> SecurityCachedAccessUtils.checkEngineEditSecurity(engine, stranger));
+	}
+
+	@Test
+	void theChecksReadAProjectsOwnGrants() {
+		IProject project = mock(IProject.class);
+		when(project.getEngineId()).thenReturn(PROJECT_ID);
+
+		assertDoesNotThrow(() -> SecurityCachedAccessUtils.checkEngineOwnerSecurity(project, owner));
+		assertThrows(IllegalArgumentException.class,
+				() -> SecurityCachedAccessUtils.checkEngineViewSecurity(project, stranger));
+		assertThrows(NullPointerException.class, () -> SecurityCachedAccessUtils.checkEngineViewSecurity(null, owner));
 	}
 
 	@Test
@@ -155,6 +272,63 @@ class SecurityCachedAccessUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
+	void theChecksReadASavedPermissionAtOnce() throws Exception {
+		assertEngineChecks(stranger, false, false, false);
+
+		SecurityEngineUtils.addEngineUser(owner, "strangerid", null, ENGINE_ID, "EDIT", null, null);
+		assertEngineChecks(stranger, true, true, false);
+
+		SecurityEngineUtils.removeEngineUser(owner, "strangerid", null, ENGINE_ID);
+		assertEngineChecks(stranger, false, false, false);
+	}
+
+	@Test
+	void anAnswerIsKeptUntilAccessChangesOnThisServer() throws Exception {
+		assertEngineChecks(editor, true, true, false);
+
+		// As another server of the cluster writes it
+		QueryExecutionUtility.executeUpdate(securityDb, "DELETE FROM ENGINEPERMISSION WHERE USERID=? AND ENGINEID=?",
+				ps -> {
+					ps.setString(1, "editorid");
+					ps.setString(2, ENGINE_ID);
+				});
+		assertEngineChecks(editor, true, true, false);
+
+		AccessChangeVersion.markChanged();
+		assertEngineChecks(editor, false, false, false);
+	}
+
+	@Test
+	void signingInWithAnotherLoginOrOutOfItIsReadAtOnce() throws Exception {
+		UnitTestGroupTables.insertUser(securityDb, "strangergithub", AuthProvider.GITHUB.getLabel());
+		SecurityEngineUtils.addEngineUser(owner, "strangergithub", AuthProvider.GITHUB.getLabel(), ENGINE_ID, "EDIT",
+				null, null);
+		assertEngineChecks(stranger, false, false, false);
+
+		AccessToken github = new AccessToken();
+		github.setId("strangergithub");
+		github.setProvider(AuthProvider.GITHUB);
+		stranger.setAccessToken(github);
+		assertEngineChecks(stranger, true, true, false);
+
+		stranger.dropAccessToken(AuthProvider.GITHUB);
+		assertEngineChecks(stranger, false, false, false);
+	}
+
+	@Test
+	void aReadThatFailsGivesNoAccessAndIsNotKept() throws Exception {
+		securityDb.insertData("ALTER TABLE ENGINEPERMISSION RENAME TO ENGINEPERMISSION_AWAY");
+		try {
+			assertEngineChecks(editor, false, false, false);
+			assertTrue(SecurityEngineUtils.userCanViewEngine(editor, PUBLIC_ENGINE_ID));
+		} finally {
+			securityDb.insertData("ALTER TABLE ENGINEPERMISSION_AWAY RENAME TO ENGINEPERMISSION");
+		}
+
+		assertEngineChecks(editor, true, true, false);
+	}
+
+	@Test
 	void theOwnerOfANewEngineHoldsItAtOnce() {
 		assertNull(SecurityCachedAccessUtils.getUserPermission(stranger, "newdb", false));
 
@@ -179,6 +353,18 @@ class SecurityCachedAccessUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 		assertEquals(UserAccess.publicRead(), SecurityCachedAccessUtils.getUserAccess(stranger, PROJECT_ID, true));
 		adminUtils.setProjectGlobal(PROJECT_ID, false);
 		assertNull(SecurityCachedAccessUtils.getUserAccess(stranger, PROJECT_ID, true));
+	}
+
+	@Test
+	void insightsAnAdminDeletesCannotBeViewedAtOnce() throws Exception {
+		UnitTestSecurityAuthUtils.createInsight(PROJECT_ID, INSIGHT_ID, "an insight", "grid");
+		SecurityInsightUtils.addInsightUser(owner, "strangerid", null, PROJECT_ID, INSIGHT_ID, "EDIT", null);
+		assertTrue(SecurityInsightUtils.userCanViewInsight(stranger, PROJECT_ID, INSIGHT_ID));
+
+		withProjectFolder(PROJECT_ID, this.versionFolder,
+				() -> SecurityAdminUtils.getInstance(admin).deleteProjectInsights(PROJECT_ID, List.of(INSIGHT_ID)));
+
+		assertFalse(SecurityInsightUtils.userCanViewInsight(stranger, PROJECT_ID, INSIGHT_ID));
 	}
 
 	@Test
@@ -290,7 +476,7 @@ class SecurityCachedAccessUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 	}
 
 	@Test
-	void anInsightAddedUpdatedOrDeletedIsReadAtOnce() {
+	void anInsightAddedUpdatedOrDeletedIsReadAtOnce() throws Exception {
 		assertFalse(SecurityCachedAccessUtils.isReadableThroughPlatform(stranger, PROJECT_ID, true));
 
 		// Added public
@@ -306,8 +492,16 @@ class SecurityCachedAccessUtilsUnitTests extends AbstractClearedSecurityDbUnitTe
 				null, false, null, null);
 		assertTrue(SecurityCachedAccessUtils.isReadableThroughPlatform(stranger, PROJECT_ID, true));
 
-		SecurityInsightUtils.deleteInsight(owner, PROJECT_ID, INSIGHT_ID);
+		withProjectFolder(PROJECT_ID, this.versionFolder,
+				() -> SecurityInsightUtils.deleteInsights(owner, PROJECT_ID, List.of(INSIGHT_ID)));
 		assertFalse(SecurityCachedAccessUtils.isReadableThroughPlatform(stranger, PROJECT_ID, true));
+	}
+
+	/** Asks the three checks about {@link #ENGINE_ID} for a user. */
+	private static void assertEngineChecks(User user, boolean canView, boolean canEdit, boolean isOwner) {
+		assertEquals(canView, SecurityEngineUtils.userCanViewEngine(user, ENGINE_ID), "view");
+		assertEquals(canEdit, SecurityEngineUtils.userCanEditEngine(user, ENGINE_ID), "edit");
+		assertEquals(isOwner, SecurityEngineUtils.userIsOwner(user, ENGINE_ID), "owner");
 	}
 
 	/**

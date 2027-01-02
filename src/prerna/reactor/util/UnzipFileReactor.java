@@ -37,6 +37,7 @@ import org.apache.logging.log4j.Logger;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.SecurityCachedAccessUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IEngine.CATALOG_TYPE;
@@ -100,7 +101,7 @@ public class UnzipFileReactor extends AbstractReactor {
 				throw new NullPointerException("Unknown engine or project with id " + space);
 			}
 
-			checkEngineEditSecurity(engine, user);
+			SecurityCachedAccessUtils.checkEngineEditSecurity(engine, user);
 
 			engineType = engine.getCatalogType();
 			zipFileLocation = EngineUtility.getSpecificEngineAssetsFolder(engineType, space, engine.getEngineName());

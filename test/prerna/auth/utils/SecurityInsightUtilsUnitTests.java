@@ -37,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.nio.file.Path;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.ZonedDateTime;
@@ -50,6 +51,7 @@ import java.util.stream.Collectors;
 
 import org.javatuples.Pair;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import prerna.algorithm.api.DataFrameTypeEnum;
 import prerna.algorithm.api.ITableDataFrame;
@@ -315,6 +317,17 @@ class SecurityInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 		assertTrue(canView);
 	}
 
+	@Test
+	void userCanViewInsight_isTrueForSomeoneWithReadOnlyAccess() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		SecurityInsightUtils.addInsightUser(user, "user2id", null, "testProjectId", "testInsightId", "READ_ONLY", null);
+
+		assertTrue(SecurityInsightUtils.userCanViewInsight(user2, "testProjectId", "testInsightId"));
+	}
+
 	///
 	/// userCanEditInsight
 	///
@@ -340,6 +353,28 @@ class SecurityInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 		assertFalse(canEdit);
 	}
 
+	@Test
+	void userCanEditInsight_isTrueForAnEditor() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		SecurityInsightUtils.addInsightUser(user, "user2id", null, "testProjectId", "testInsightId", "EDIT", null);
+
+		assertTrue(SecurityInsightUtils.userCanEditInsight(user2, "testProjectId", "testInsightId"));
+	}
+
+	@Test
+	void userCanEditInsight_isFalseForSomeoneWithReadOnlyAccess() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		SecurityInsightUtils.addInsightUser(user, "user2id", null, "testProjectId", "testInsightId", "READ_ONLY", null);
+
+		assertFalse(SecurityInsightUtils.userCanEditInsight(user2, "testProjectId", "testInsightId"));
+	}
+
 	///
 	/// userIsInsightOwner
 	///
@@ -363,6 +398,28 @@ class SecurityInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 
 		boolean isOwner = SecurityInsightUtils.userIsInsightOwner(user2, "testProjectId", "testInsightId");
 		assertFalse(isOwner);
+	}
+
+	@Test
+	void userIsInsightOwner_isTrueForSomeoneGivenOwnerOnTheInsight() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		SecurityInsightUtils.addInsightUser(user, "user2id", null, "testProjectId", "testInsightId", "OWNER", null);
+
+		assertTrue(SecurityInsightUtils.userIsInsightOwner(user2, "testProjectId", "testInsightId"));
+	}
+
+	@Test
+	void userIsInsightOwner_isFalseForAnEditor() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		SecurityInsightUtils.addInsightUser(user, "user2id", null, "testProjectId", "testInsightId", "EDIT", null);
+
+		assertFalse(SecurityInsightUtils.userIsInsightOwner(user2, "testProjectId", "testInsightId"));
 	}
 
 	///
@@ -626,18 +683,19 @@ class SecurityInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	}
 
 	///
-	/// deleteInsight
+	/// deleteInsights
 	///
 
 	@Test
-	void deleteInsight_removesTheInsight() {
+	void deleteInsights_removesTheInsight(@TempDir Path versionFolder) throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
 
 		assertNotNull(SecurityInsightUtils.insightNameExists("testProjectId", "TestInsightName"));
 
-		SecurityInsightUtils.deleteInsight(user, "testProjectId", "testInsightId");
+		withProjectFolder("testProjectId", versionFolder,
+				() -> SecurityInsightUtils.deleteInsights(user, "testProjectId", List.of("testInsightId")));
 
 		assertNull(SecurityInsightUtils.insightNameExists("testProjectId", "TestInsightName"));
 	}
@@ -874,6 +932,13 @@ class SecurityInsightUtilsUnitTests extends AbstractClearedSecurityDbUnitTestsSe
 	@Test
 	void getInsightAliasForId_isNullForAnInsightThatDoesNotExist() {
 		assertNull(SecurityInsightUtils.getInsightAliasForId("testProjectId", "nonExistentId"));
+	}
+
+	@Test
+	void getInsightAliasForId_isNullForAnInsightWithoutAName() throws Exception {
+		addRowInEveryInsightTable("testProjectId", "testInsightId");
+
+		assertNull(SecurityInsightUtils.getInsightAliasForId("testProjectId", "testInsightId"));
 	}
 
 	@Test

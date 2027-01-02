@@ -268,8 +268,8 @@ final class ResourceWriteAccess {
 
 	private static boolean holds(User user, PermissionTargetResource target, AccessPermissionEnum level) {
 		return switch (level) {
-		case OWNER -> CurrentPermissionLevel.isOwner(user, target);
-		case EDIT -> CurrentPermissionLevel.canEdit(user, target);
+		case OWNER -> SecurityCachedAccessUtils.isOwner(user, target);
+		case EDIT -> SecurityCachedAccessUtils.canEdit(user, target);
 		// Every level includes read only, so any level in effect passes
 		case READ_ONLY -> CurrentPermissionLevel.levelIdOfOrNullOnError(user, target) != null;
 		};
