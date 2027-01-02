@@ -43,7 +43,7 @@ import prerna.algorithm.api.ITableDataFrame;
 import prerna.algorithm.api.SemossDataType;
 import prerna.ds.OwlTemporalEngineMeta;
 import prerna.ds.nativeframe.NativeFrame;
-import prerna.ds.r.RDataTable;
+import prerna.ds.py.PyUtils;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IHeadersDataRow;
 import prerna.engine.api.IRDBMSEngine;
@@ -57,13 +57,14 @@ import prerna.query.querystruct.joins.IRelation;
 import prerna.query.querystruct.selectors.IQuerySelector;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.query.querystruct.transform.QSAliasToPhysicalConverter;
+import prerna.reactor.frame.FrameFactory;
+import prerna.reactor.frame.r.util.RJavaTranslatorFactory;
 import prerna.sablecc2.om.Join;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.ConnectionUtils;
-import prerna.util.Utility;
 
 /**
  * Adds a query to a native frame. The frame holds a query on a database instead
@@ -245,8 +246,8 @@ public class NativeImporter extends AbstractImporter {
 	}
 
 	/**
-	 * Loads the rows of this frame into a new R frame, and joins the rows of the
-	 * query structure with it.
+	 * Loads the rows of this frame into a new frame with the same name, and joins
+	 * the rows of the query structure with it.
 	 *
 	 * @param joins the columns to join on, with the type of each join
 	 * @return the new frame
@@ -258,16 +259,53 @@ public class NativeImporter extends AbstractImporter {
 		SelectQueryStruct nativeQs = this.dataframe.getQueryStruct();
 		nativeQs = QSAliasToPhysicalConverter.getPhysicalQs(nativeQs, this.dataframe.getMetaData());
 		IRawSelectWrapper nativeFrameIt = this.dataframe.query(nativeQs);
-		RDataTable rFrame = null;
+		ITableDataFrame newFrame = null;
+		boolean merged = false;
 		try {
 			requireWithinLimit(FrameSizeRetrictions.sizeWithinLimit(nativeFrameIt.getNumRecords()));
-			rFrame = new RDataTable(this.in.getRJavaTranslator(classLogger), Utility.getRandomString(8));
-			new RImporter(rFrame, nativeQs, nativeFrameIt).insertData();
+			newFrame = FrameFactory.getFrame(this.in, getNewFrameType().getTypeAsString(), this.dataframe.getName());
+			ImportFactory.getImporter(newFrame, nativeQs, nativeFrameIt).insertData();
+
+			ITableDataFrame mergedFrame = mergeNewRows(newFrame, joins);
+			merged = true;
+			return mergedFrame;
 		} finally {
 			closeSource(nativeFrameIt, this.dataframe);
+			// nothing uses the new frame when the merge fails
+			if (!merged && newFrame != null) {
+				newFrame.close();
+			}
 		}
+	}
 
-		// then join the new rows with it
+	/**
+	 * Gets the type of the frame that the rows are loaded into: an R frame when
+	 * this server has R, a pandas frame when it only has Python, and a grid frame
+	 * when it has neither.
+	 *
+	 * @return the type
+	 */
+	private static DataFrameTypeEnum getNewFrameType() {
+		if (RJavaTranslatorFactory.rEnabled()) {
+			return DataFrameTypeEnum.R;
+		}
+		if (PyUtils.pyEnabled()) {
+			return DataFrameTypeEnum.PYTHON;
+		}
+		return DataFrameTypeEnum.GRID;
+	}
+
+	/**
+	 * Joins the rows of the query structure with the frame that has the rows of
+	 * this one, and closes them.
+	 *
+	 * @param newFrame the frame with the rows of this frame
+	 * @param joins    the columns to join on, with the type of each join
+	 * @return the frame with the joined rows
+	 * @throws Exception if the query fails or the rows are over the size limit of a
+	 *                   frame
+	 */
+	private ITableDataFrame mergeNewRows(ITableDataFrame newFrame, List<Join> joins) throws Exception {
 		Iterator<IHeadersDataRow> newRows = this.it;
 		if (newRows == null) {
 			try {
@@ -281,13 +319,13 @@ public class NativeImporter extends AbstractImporter {
 		}
 		try {
 			if (newRows instanceof IRawSelectWrapper newQueryRows) {
-				requireWithinLimit(FrameSizeRetrictions.importWithinLimit(rFrame, newQueryRows));
+				requireWithinLimit(FrameSizeRetrictions.importWithinLimit(newFrame, newQueryRows));
 			}
-			new RImporter(rFrame, this.qs, newRows).mergeData(getJoinsByAlias(joins, this.dataframe.getMetaData()));
+			return ImportFactory.getImporter(newFrame, this.qs, newRows)
+					.mergeData(getJoinsByAlias(joins, this.dataframe.getMetaData()));
 		} finally {
 			closeSource(newRows, this.dataframe);
 		}
-		return rFrame;
 	}
 
 	/**
