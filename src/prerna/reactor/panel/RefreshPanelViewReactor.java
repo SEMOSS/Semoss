@@ -44,7 +44,7 @@ import prerna.util.insight.InsightUtility;
 public class RefreshPanelViewReactor extends AbstractReactor {
 
 	public RefreshPanelViewReactor() {
-		this.keysToGet = new String[] {ReactorKeysEnum.PANEL.getKey()};
+		this.keysToGet = new String[] { ReactorKeysEnum.PANEL.getKey() };
 	}
 
 	@Override
@@ -53,15 +53,16 @@ public class RefreshPanelViewReactor extends AbstractReactor {
 		List<String> panelIds = getIds();
 
 		List<NounMetadata> nounList = new Vector<>();
-		
+
 		Map<String, InsightPanel> insightPanelsMap = this.insight.getInsightPanels();
-		for(String panelId : insightPanelsMap.keySet()) {
-			if(panelIds == null || panelIds.contains(panelId)) {
+		for (String panelId : insightPanelsMap.keySet()) {
+			if (panelIds == null || panelIds.contains(panelId)) {
 				InsightPanel insightPanel = insightPanelsMap.get(panelId);
-				if(!insightPanel.getPanelView().equalsIgnoreCase("text-editor")) {
+				// a panel that was never given a view has none
+				if (!"text-editor".equalsIgnoreCase(insightPanel.getPanelView())) {
 					continue;
 				}
-				
+
 				Map<String, String> returnMap = new HashMap<String, String>();
 				returnMap.put("panelId", insightPanel.getPanelId());
 				returnMap.put("view", insightPanel.getPanelView());
@@ -69,26 +70,34 @@ public class RefreshPanelViewReactor extends AbstractReactor {
 				returnMap.put("options", insightPanel.getPanelActiveViewOptions());
 				String renderedViewOptions = InsightUtility.recalculateHtmlViews(this.insight, insightPanel);
 				returnMap.put("renderedOptions", renderedViewOptions);
-				
-				NounMetadata noun = new NounMetadata(returnMap, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.PANEL_VIEW);
+
+				NounMetadata noun = new NounMetadata(returnMap, PixelDataType.CUSTOM_DATA_STRUCTURE,
+						PixelOperationType.PANEL_VIEW);
 				nounList.add(noun);
 			}
 		}
 
 		return new NounMetadata(nounList, PixelDataType.VECTOR);
 	}
-	
+
+	/**
+	 * Reads which panels to refresh, from the panel key when it is set and
+	 * otherwise from every input in the current row. A panel can be given as the
+	 * panel itself or as its id.
+	 *
+	 * @return the ids of the panels, or null for all of them when none is given
+	 */
 	private List<String> getIds() {
 		List<String> panelIds = null;
 		// try the key
 		GenRowStruct panelGrs = store.getGenRowStruct(keysToGet[0]);
-		if(panelGrs != null && !panelGrs.isEmpty()) {
+		if (panelGrs != null && !panelGrs.isEmpty()) {
 			int size = panelGrs.size();
 			panelIds = new Vector<String>(size);
-			for(int i = 0; i < size; i++) {
+			for (int i = 0; i < size; i++) {
 				NounMetadata noun = panelGrs.getNoun(i);
-				if(noun.getNounType() == PixelDataType.PANEL) {
-					panelIds.add( ((InsightPanel) noun.getValue()).getPanelId() ); 
+				if (noun.getNounType() == PixelDataType.PANEL) {
+					panelIds.add(((InsightPanel) noun.getValue()).getPanelId());
 				} else {
 					panelIds.add(noun.getValue().toString());
 				}
@@ -97,20 +106,20 @@ public class RefreshPanelViewReactor extends AbstractReactor {
 		}
 
 		// direct values
-		if(!this.curRow.isEmpty()) {
+		if (!this.curRow.isEmpty()) {
 			int size = curRow.size();
 			panelIds = new Vector<String>(size);
-			for(int i = 0; i < size; i++) {
+			for (int i = 0; i < size; i++) {
 				NounMetadata noun = curRow.getNoun(i);
-				if(noun.getNounType() == PixelDataType.PANEL) {
-					panelIds.add( ((InsightPanel) noun.getValue()).getPanelId() ); 
+				if (noun.getNounType() == PixelDataType.PANEL) {
+					panelIds.add(((InsightPanel) noun.getValue()).getPanelId());
 				} else {
 					panelIds.add(noun.getValue().toString());
 				}
 			}
 			return panelIds;
 		}
-		
+
 		return null;
 	}
 

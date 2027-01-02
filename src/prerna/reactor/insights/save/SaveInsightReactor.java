@@ -33,6 +33,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -75,6 +76,12 @@ import prerna.util.git.GitRepoUtils;
 import prerna.util.git.GitUtils;
 import prerna.util.insight.InsightUtility;
 
+/**
+ * Saves a new insight in a project, with the recipe that is passed in or else
+ * the steps of the insight the user is working in. The files of the insight go
+ * to its folder in the project, which is committed to git and pushed to cloud
+ * storage. The user has to be able to edit the project.
+ */
 public class SaveInsightReactor extends AbstractInsightReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(SaveInsightReactor.class);
@@ -93,7 +100,6 @@ public class SaveInsightReactor extends AbstractInsightReactor {
 		// get the recipe for the insight
 		// need the engine name and id that has the recipe
 		boolean savingThisInsight = false;
-		boolean optimizeRecipe = true;
 		String projectId = getProject();
 
 		User user = this.insight.getUser();
@@ -153,21 +159,14 @@ public class SaveInsightReactor extends AbstractInsightReactor {
 		// saving an empty recipe?
 		if (recipeToSave == null || recipeToSave.isEmpty()) {
 			savingThisInsight = true;
-			if (optimizeRecipe) {
-				// optimize the recipe
-				insightPixelList = PixelUtility.getOptimizedPixelList(this.insight);
-			} else {
-				// remove unnecessary pixels to start
-				insightPixelList = this.insight.getPixelList();
-			}
+			// optimize the recipe
+			insightPixelList = PixelUtility.getOptimizedPixelList(this.insight);
 
 			recipeToSave = insightPixelList.getPixelRecipe();
 			recipeIds = insightPixelList.getPixelIds();
 
 			// now add the additional pixel steps on save
 			int counter = 0;
-			// make sure we pass the correct insight pixel list
-			// for the optimized pixel or the regular one
 			additionalSteps = PixelUtility.getMetaInsightRecipeSteps(this.insight, insightPixelList);
 			for (String step : additionalSteps) {
 				recipeToSave.add(step);
@@ -179,7 +178,7 @@ public class SaveInsightReactor extends AbstractInsightReactor {
 			params = InsightUtility.getInsightParams(this.insight);
 			queriedDatabaseIds = this.insight.getQueriedDatabaseIds();
 		} else {
-			// default for recipe encoded when no key is passed is true
+			// the caller passed the recipe, so its databases are read from its pixels
 			queriedDatabaseIds = PixelUtility.getDatabaseIds(user, recipeToSave);
 		}
 
@@ -214,16 +213,14 @@ public class SaveInsightReactor extends AbstractInsightReactor {
 			}
 		}
 
-		// get an updated recipe if there are files used
-		// and save the files in the correct location
-
+		// put the parameters of the insight into the recipe
 		if (params != null && !params.isEmpty()) {
 			try {
 				recipeToSave = PixelUtility.parameterizeRecipe(this.insight, recipeToSave, recipeIds, params,
 						insightName);
 			} catch (Exception e) {
-				classLogger.error("Failed to parameterize the recipe of insight {} in project {}", insightName,
-						projectId, e);
+				classLogger.error("Failed to parameterize the recipe of insight {} in project {}",
+						Utility.cleanLogString(insightName), projectId, e);
 				throw new IllegalArgumentException(
 						"An error occurred trying to parameterize the insight recipe. The source error message is: "
 								+ e.getMessage(),
@@ -237,21 +234,24 @@ public class SaveInsightReactor extends AbstractInsightReactor {
 		int stepCounter = 1;
 		// add the recipe to the insights database
 		InsightAdministrator admin = new InsightAdministrator(project.getInsightDatabase());
-		logger.info(stepCounter + ") Add insight " + insightName + " to rdbms store...");
+		logger.info("{}) Add insight {} to rdbms store...", stepCounter, Utility.cleanLogString(insightName));
 		admin.addInsight(newInsightId, insightName, layout, recipeToSave, global, cacheable, cacheMinutes, cacheCron,
 				cachedOn, cacheEncrypt, schemaName);
-		logger.info(stepCounter + ") Done...");
+		logger.info("{}) Done...", stepCounter);
 		stepCounter++;
 
 		String description = getDescription();
 		List<String> tags = getTags();
 
-		logger.info(stepCounter + ") Regsiter insight...");
+		logger.info("{}) Register insight...", stepCounter);
 		registerInsightAndMetadata(project, newInsightId, insightName, layout, global, cacheable, cacheMinutes,
 				cacheCron, cachedOn, cacheEncrypt, recipeToSave, description, tags,
 				this.insight.getVarStore().getFrames(), queriedDatabaseIds, schemaName);
-		logger.info(stepCounter + ") Done...");
+		logger.info("{}) Done...", stepCounter);
 		stepCounter++;
+
+		// what could not be saved next to the insight itself, which the user is told
+		List<String> warnings = new ArrayList<>();
 
 		// Move assets to new insight folder
 		File tempInsightFolder = new File(this.insight.getInsightFolder());
@@ -265,10 +265,11 @@ public class SaveInsightReactor extends AbstractInsightReactor {
 			} catch (IOException e) {
 				SaveInsightReactor.classLogger.error("Failed to copy the assets of insight {} from {} to {}",
 						newInsightId, tempInsightFolder, newInsightFolder, e);
-				logger.info(stepCounter + ") Unable to move assets...");
+				logger.info("{}) Unable to move assets...", stepCounter);
+				warnings.add("The insight is saved, but its files could not be copied to it");
 			}
 		} else {
-			logger.info(stepCounter + ") No asset folder exists to move...");
+			logger.info("{}) No asset folder exists to move...", stepCounter);
 		}
 		stepCounter++;
 		// delete the cache folder for the new insight
@@ -277,25 +278,26 @@ public class SaveInsightReactor extends AbstractInsightReactor {
 		// write recipe to file
 		// force = true to delete any existing mosfet files that were pulled from asset
 		// folder
-		logger.info(stepCounter + ") Add recipe to file...");
+		logger.info("{}) Add recipe to file...", stepCounter);
 		try {
 			MosfetSyncHelper.makeMosfitFile(project.getProjectId(), project.getProjectName(), newInsightId, insightName,
 					layout, recipeToSave, global, cacheable, cacheMinutes, cacheCron, cachedOn, cacheEncrypt,
 					description, tags, schemaName, true);
+			logger.info("{}) Done...", stepCounter);
 		} catch (IOException e) {
 			SaveInsightReactor.classLogger.error("Failed to write the mosfet file of insight {} in project {}",
 					newInsightId, projectId, e);
-			logger.info(stepCounter + ") Unable to save recipe file...");
+			logger.info("{}) Unable to save recipe file...", stepCounter);
+			warnings.add("The insight is saved, but its recipe file could not be written");
 		}
-		logger.info(stepCounter + ") Done...");
 		stepCounter++;
 
 		// get file we are saving as an image
 		String imageFile = getImage();
 		if (imageFile != null && !imageFile.trim().isEmpty()) {
-			logger.info(stepCounter + ") Storing insight image...");
+			logger.info("{}) Storing insight image...", stepCounter);
 			storeImageFromFile(imageFile, newInsightId, project.getProjectId(), project.getProjectName());
-			logger.info(stepCounter + ") Done...");
+			logger.info("{}) Done...", stepCounter);
 			stepCounter++;
 		}
 
@@ -307,8 +309,7 @@ public class SaveInsightReactor extends AbstractInsightReactor {
 					.map(x -> newInsightId + DIR_SEPARATOR
 							+ newInsightFolder.toURI().relativize(new File(x.toString()).toURI()).getPath().toString())
 					.collect(Collectors.toList());
-			files.remove(""); // removing empty path
-			logger.info(stepCounter + ") Adding insight to git...");
+			logger.info("{}) Adding insight to git...", stepCounter);
 			GitRepoUtils.addSpecificFiles(projectVersion, files);
 			GitRepoUtils.commitAddedFiles(projectVersion,
 					GitUtils.getDateMessage("Saved insight '" + newInsightId + "' (" + insightName + ") on"), author,
@@ -324,11 +325,11 @@ public class SaveInsightReactor extends AbstractInsightReactor {
 					}
 				}
 			}
-			logger.info(stepCounter + ") Done...");
+			logger.info("{}) Done...", stepCounter);
 		} catch (Exception e) {
 			SaveInsightReactor.classLogger.error("Failed to add insight {} to the git history of project {}",
 					newInsightId, projectId, e);
-			logger.info(stepCounter + ") Unable to add insight to git...");
+			logger.info("{}) Unable to add insight to git...", stepCounter);
 		}
 		stepCounter++;
 
@@ -368,43 +369,50 @@ public class SaveInsightReactor extends AbstractInsightReactor {
 		returnMap.put("isPublic", global);
 		NounMetadata noun = new NounMetadata(returnMap, PixelDataType.CUSTOM_DATA_STRUCTURE,
 				PixelOperationType.SAVE_INSIGHT);
+		for (String warning : warnings) {
+			noun.addAdditionalReturn(getWarning(warning));
+		}
 		return noun;
 	}
 
 	/**
-	 * Save a new insight within security database
-	 * 
-	 * @param project
-	 * @param insightIdToSave
-	 * @param insightName
-	 * @param layout
-	 * @param global
-	 * @param cacheable
-	 * @param cacheMinutes
-	 * @param cacheCron
-	 * @param cachedOn
-	 * @param cacheEncrypt
-	 * @param recipe
-	 * @param description
-	 * @param tags
-	 * @param insightFrames
-	 * @param queriedDatabaseIds
-	 * @param schemaName
+	 * Adds a new insight to the security database, with the user as its creator,
+	 * and saves its description, tags and frames.
+	 *
+	 * @param project            the project of the insight
+	 * @param insightIdToSave    the id of the insight
+	 * @param insightName        the name of the insight
+	 * @param layout             the layout of the insight
+	 * @param global             whether the insight is public
+	 * @param cacheable          whether the insight is cached
+	 * @param cacheMinutes       how long the cache is used, in minutes
+	 * @param cacheCron          the schedule that renews the cache, or null for
+	 *                           none
+	 * @param cachedOn           when the insight was last cached, or null for never
+	 * @param cacheEncrypt       whether the cache is encrypted
+	 * @param recipe             the pixels of the insight
+	 * @param description        the description, or null for none
+	 * @param tags               the tags, or null for none
+	 * @param insightFrames      the frames of the insight, or null for none
+	 * @param queriedDatabaseIds the databases the insight reads, which are counted
+	 *                           as used
+	 * @param schemaName         the name of the schema
 	 */
 	private void registerInsightAndMetadata(IProject project, String insightIdToSave, String insightName, String layout,
 			boolean global, boolean cacheable, int cacheMinutes, String cacheCron, ZonedDateTime cachedOn,
 			boolean cacheEncrypt, List<String> recipe, String description, List<String> tags,
 			Set<ITableDataFrame> insightFrames, Set<String> queriedDatabaseIds, String schemaName) {
 		String projectId = project.getProjectId();
-		SecurityInsightUtils.addInsight(this.insight.getUser(), projectId, insightIdToSave, insightName, global, layout, cacheable,
-				cacheMinutes, cacheCron, cachedOn, cacheEncrypt, recipe, schemaName);
+		SecurityInsightUtils.addInsight(this.insight.getUser(), projectId, insightIdToSave, insightName, global, layout,
+				cacheable, cacheMinutes, cacheCron, cachedOn, cacheEncrypt, recipe, schemaName);
 		if (this.insight.getUser() != null) {
 			SecurityInsightUtils.addUserInsightCreator(this.insight.getUser(), projectId, insightIdToSave);
 		}
 		InsightAdministrator admin = new InsightAdministrator(project.getInsightDatabase());
 		if (description != null) {
 			admin.updateInsightDescription(insightIdToSave, description);
-			SecurityInsightUtils.updateInsightDescription(this.insight.getUser(), projectId, insightIdToSave, description);
+			SecurityInsightUtils.updateInsightDescription(this.insight.getUser(), projectId, insightIdToSave,
+					description);
 		}
 		if (tags != null) {
 			admin.updateInsightTags(insightIdToSave, tags);
@@ -417,10 +425,16 @@ public class SaveInsightReactor extends AbstractInsightReactor {
 		UserTrackingUtils.addEngineUsage(queriedDatabaseIds, insightIdToSave, projectId);
 	}
 
+	/**
+	 * Marks the tool as one that asks the user before it runs and shows in the
+	 * sidebar.
+	 *
+	 * @return the MCP metadata of the tool
+	 */
 	@Override
 	public Map<String, String> getMcpToolMetadata() {
 		Map<String, String> meta = new HashMap<>();
-		// default to auto execution for reactors
+		// an agent asks the user before it saves an insight
 		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
 		// sidebar to view default json for reactor input+output
 		meta.put(MCPUtility.UI_DISPLAY_LOCATION, MCPUtility.MCPDisplayOption.SIDEBAR.getValue());

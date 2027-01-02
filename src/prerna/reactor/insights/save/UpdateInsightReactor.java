@@ -251,37 +251,45 @@ public class UpdateInsightReactor extends AbstractInsightReactor {
 
 		// update recipe text file
 		logger.info(stepCounter + ") Update Mosfet file for collaboration");
+		boolean recipeFileWritten = true;
 		try {
 			MosfetSyncHelper.makeMosfitFile(projectId, project.getProjectName(), existingId, insightName, layout,
 					recipeToSave, global, cacheable, cacheMinutes, cacheCron, cachedOn, cacheEncrypt, description, tags,
 					schemaName, true);
+			logger.info(stepCounter + ") Done...");
 		} catch (IOException e) {
 			classLogger.error("Failed to write the mosfet file of insight {} in project {}", existingId, projectId, e);
 			logger.info(stepCounter + ") Unable to save recipe file...");
+			recipeFileWritten = false;
 		}
-		logger.info(stepCounter + ") Done...");
 		stepCounter++;
 
 		logger.info(stepCounter + ") Push updated mosfet to git");
-		String projectVersion = AssetUtility.getProjectVersionFolder(project.getProjectName(), projectId);
-		List<String> files = new Vector<>();
-		files.add(existingId + DIR_SEPARATOR + MosfetFile.RECIPE_FILE);
-		GitRepoUtils.addSpecificFiles(projectVersion, files);
-		GitRepoUtils.commitAddedFiles(projectVersion,
-				GitUtils.getDateMessage("Update insight '" + existingId + "' (+" + insightName + ") recipe on"), author,
-				email);
-		AuthProvider projectGitProvider = project.getGitProvider();
-		if (user != null && projectGitProvider != null && user.getAccessToken(projectGitProvider) != null) {
-			List<Map<String, String>> remotes = GitRepoUtils.listConfigRemotes(projectVersion);
-			if (remotes != null && !remotes.isEmpty()) {
-				AccessToken userToken = user.getAccessToken(projectGitProvider);
-				String token = userToken.getAccess_token();
-				for (Map<String, String> thisRemote : remotes) {
-					GitPushUtils.push(projectVersion, thisRemote.get("url"), null, token, projectGitProvider, 1);
+		try {
+			String projectVersion = AssetUtility.getProjectVersionFolder(project.getProjectName(), projectId);
+			List<String> files = new Vector<>();
+			files.add(existingId + DIR_SEPARATOR + MosfetFile.RECIPE_FILE);
+			GitRepoUtils.addSpecificFiles(projectVersion, files);
+			GitRepoUtils.commitAddedFiles(projectVersion,
+					GitUtils.getDateMessage("Update insight '" + existingId + "' (+" + insightName + ") recipe on"),
+					author, email);
+			AuthProvider projectGitProvider = project.getGitProvider();
+			if (user != null && projectGitProvider != null && user.getAccessToken(projectGitProvider) != null) {
+				List<Map<String, String>> remotes = GitRepoUtils.listConfigRemotes(projectVersion);
+				if (remotes != null && !remotes.isEmpty()) {
+					AccessToken userToken = user.getAccessToken(projectGitProvider);
+					String token = userToken.getAccess_token();
+					for (Map<String, String> thisRemote : remotes) {
+						GitPushUtils.push(projectVersion, thisRemote.get("url"), null, token, projectGitProvider, 1);
+					}
 				}
 			}
+			logger.info(stepCounter + ") Done pushing to git");
+		} catch (RuntimeException e) {
+			// the insight is already saved, so it still goes to cloud storage below
+			classLogger.error("Failed to add insight {} to the git history of project {}", existingId, projectId, e);
+			logger.info(stepCounter + ") Unable to add insight to git...");
 		}
-		logger.info(stepCounter + ") Done pushing to git");
 		stepCounter++;
 
 		// get file we are saving as an image
@@ -323,39 +331,48 @@ public class UpdateInsightReactor extends AbstractInsightReactor {
 		returnMap.put("isPublic", global);
 		NounMetadata noun = new NounMetadata(returnMap, PixelDataType.CUSTOM_DATA_STRUCTURE,
 				PixelOperationType.SAVE_INSIGHT);
+		if (!recipeFileWritten) {
+			noun.addAdditionalReturn(getWarning("The insight is saved, but its recipe file could not be written"));
+		}
 		return noun;
 	}
 
 	/**
-	 * Edit an existing insight saved within security database
-	 * 
-	 * @param project
-	 * @param existingRdbmsId
-	 * @param insightName
-	 * @param layout
-	 * @param global
-	 * @param cacheable
-	 * @param cacheableMinutes
-	 * @param cacheCron
-	 * @param cachedOn
-	 * @param cacheEncrypt
-	 * @param recipe
-	 * @param description
-	 * @param tags
-	 * @param insightFrames
-	 * @param queriedDatabaseIds
+	 * Updates an existing insight in the security database, and saves its
+	 * description, tags and frames.
+	 *
+	 * @param project            the project of the insight
+	 * @param existingRdbmsId    the id of the insight
+	 * @param insightName        the name of the insight
+	 * @param layout             the layout of the insight
+	 * @param global             whether the insight is public
+	 * @param cacheable          whether the insight is cached
+	 * @param cacheableMinutes   how long the cache is used, in minutes
+	 * @param cacheCron          the schedule that renews the cache, or null for
+	 *                           none
+	 * @param cachedOn           when the insight was last cached, or null for never
+	 * @param cacheEncrypt       whether the cache is encrypted
+	 * @param recipe             the pixels of the insight
+	 * @param description        the description, or null to keep the saved one
+	 * @param tags               the tags, or null to keep the saved ones
+	 * @param insightFrames      the frames of the insight, or null or empty to keep
+	 *                           the saved ones
+	 * @param queriedDatabaseIds the databases the insight reads, which take the
+	 *                           place of the ones counted as used before
+	 * @param schemaName         the name of the schema
 	 */
 	private void editRegisteredInsightAndMetadata(IProject project, String existingRdbmsId, String insightName,
 			String layout, boolean global, boolean cacheable, int cacheableMinutes, String cacheCron,
 			ZonedDateTime cachedOn, boolean cacheEncrypt, List<String> recipe, String description, List<String> tags,
 			Set<ITableDataFrame> insightFrames, Set<String> queriedDatabaseIds, String schemaName) {
 		String projectId = project.getProjectId();
-		SecurityInsightUtils.updateInsight(this.insight.getUser(), projectId, existingRdbmsId, insightName, global, layout, cacheable,
-				cacheableMinutes, cacheCron, cachedOn, cacheEncrypt, recipe, schemaName);
+		SecurityInsightUtils.updateInsight(this.insight.getUser(), projectId, existingRdbmsId, insightName, global,
+				layout, cacheable, cacheableMinutes, cacheCron, cachedOn, cacheEncrypt, recipe, schemaName);
 		InsightAdministrator admin = new InsightAdministrator(project.getInsightDatabase());
 		if (description != null) {
 			admin.updateInsightDescription(existingRdbmsId, description);
-			SecurityInsightUtils.updateInsightDescription(this.insight.getUser(), projectId, existingRdbmsId, description);
+			SecurityInsightUtils.updateInsightDescription(this.insight.getUser(), projectId, existingRdbmsId,
+					description);
 		}
 		if (tags != null) {
 			admin.updateInsightTags(existingRdbmsId, tags);
@@ -367,10 +384,16 @@ public class UpdateInsightReactor extends AbstractInsightReactor {
 		UserTrackingUtils.updateEngineUsage(queriedDatabaseIds, existingRdbmsId, projectId);
 	}
 
+	/**
+	 * Marks the tool as one that asks the user before it runs and shows in the
+	 * sidebar.
+	 *
+	 * @return the MCP metadata of the tool
+	 */
 	@Override
 	public Map<String, String> getMcpToolMetadata() {
 		Map<String, String> meta = new HashMap<>();
-		// default to auto execution for reactors
+		// an agent asks the user before it updates an insight
 		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
 		// sidebar to view default json for reactor input+output
 		meta.put(MCPUtility.UI_DISPLAY_LOCATION, MCPUtility.MCPDisplayOption.SIDEBAR.getValue());

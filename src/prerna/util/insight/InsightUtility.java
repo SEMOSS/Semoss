@@ -28,7 +28,6 @@
 package prerna.util.insight;
 
 import java.io.File;
-import java.io.FileFilter;
 import java.io.IOException;
 import java.io.StringWriter;
 import java.util.ArrayList;
@@ -93,12 +92,17 @@ import prerna.util.gson.InsightPanelAdapter;
 import prerna.util.gson.InsightSheetAdapter;
 import prerna.util.gson.NumberAdapter;
 
+/**
+ * Shared work on insights and their parts: setting up, clearing and closing an
+ * insight, its variables and frames, the state of its sheets and panels, tasks,
+ * dynamic variables, and refreshing panels after a filter changes.
+ */
 public class InsightUtility {
 
 	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping()
 			.registerTypeAdapter(Double.class, new NumberAdapter()).create();
 
-	protected static final Logger classLogger = LogManager.getLogger(InsightUtility.class.getName());
+	protected static final Logger classLogger = LogManager.getLogger(InsightUtility.class);
 	public static final String PANEL_VIEW_VISUALIZATION = "visualization";
 
 	public static final String OUTPUT_TYPE = "output";
@@ -110,11 +114,11 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Used to transfer important properties when creating an insight within an
-	 * insight
-	 * 
-	 * @param origInsight
-	 * @param newInsight
+	 * Gives an insight that is made inside another one the user, the base URL, the
+	 * scheduler mode and the R connection of the other one.
+	 *
+	 * @param origInsight the insight to read from, or null to change nothing
+	 * @param newInsight  the insight to set up
 	 */
 	public static void transferDefaultVars(Insight origInsight, Insight newInsight) {
 		if (origInsight == null) {
@@ -130,11 +134,11 @@ public class InsightUtility {
 	}
 
 	/**
-	 * User to transfer the insight id / saved components for identification of the
-	 * insight
-	 * 
-	 * @param origInsight
-	 * @param newInsight
+	 * Gives an insight the ids and names of another one: its insight id, its
+	 * project and its saved insight.
+	 *
+	 * @param origInsight the insight to read from
+	 * @param newInsight  the insight to set up
 	 */
 	public static void transferInsightIdentifiers(Insight origInsight, Insight newInsight) {
 		newInsight.setInsightId(origInsight.getInsightId());
@@ -145,12 +149,11 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Useful method to determine if the frame is the same using the
-	 * FrameCacheHelper class
-	 * 
-	 * @param frames
-	 * @param frame
-	 * @return
+	 * Finds the helper that stands for a frame.
+	 *
+	 * @param frames the helpers to look in
+	 * @param frame  the frame
+	 * @return the first helper of the same frame, or null when there is none
 	 */
 	public static FrameCacheHelper findSameFrame(List<FrameCacheHelper> frames, ITableDataFrame frame) {
 		int size = frames.size();
@@ -183,10 +186,11 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Set the insight panel to be a visualization
-	 * 
-	 * @param insight
-	 * @param panelId
+	 * Sets the view of a panel to visualization. Does nothing when the insight has
+	 * no such panel.
+	 *
+	 * @param insight the insight the panel is in
+	 * @param panelId the id of the panel
 	 */
 	public static void setPanelForVisualization(Insight insight, String panelId) {
 		InsightPanel insightPanel = insight.getInsightPanel(panelId);
@@ -198,10 +202,10 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Get the parameters within the insight
-	 * 
-	 * @param insight
-	 * @return
+	 * Returns the parameters that are defined in an insight.
+	 *
+	 * @param insight the insight
+	 * @return the parameters, or an empty list when there are none
 	 */
 	public static List<ParamStruct> getInsightParams(Insight insight) {
 		List<ParamStruct> params = new Vector<>();
@@ -216,10 +220,12 @@ public class InsightUtility {
 	}
 
 	/**
-	 * 
-	 * @param planner
-	 * @param key
-	 * @return
+	 * Removes a variable from the variables of a planner. See
+	 * {@link #removeVaraible(InMemStore, String)}.
+	 *
+	 * @param planner the planner that holds the variables
+	 * @param key     the name of the variable
+	 * @return a noun holding true, or false when there is no such variable
 	 */
 	public static NounMetadata removeVaraible(PixelPlanner planner, String key) {
 		InMemStore<String, NounMetadata> varStore = planner.getVarStore();
@@ -227,10 +233,12 @@ public class InsightUtility {
 	}
 
 	/**
-	 * 
-	 * @param varStore
-	 * @param key
-	 * @return
+	 * Removes a variable. A frame is closed, and every other variable that holds
+	 * the same frame is removed too. A task is closed.
+	 *
+	 * @param varStore the variables to remove it from
+	 * @param key      the name of the variable
+	 * @return a noun holding true, or false when there is no such variable
 	 */
 	public static NounMetadata removeVaraible(InMemStore<String, NounMetadata> varStore, String key) {
 		NounMetadata noun = varStore.remove(key);
@@ -272,11 +280,11 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Replaces all nouns with a specific value to point to a new noun
-	 * 
-	 * @param varStore
-	 * @param oldValue
-	 * @param newNoun
+	 * Points every variable that holds a given object to a new noun.
+	 *
+	 * @param varStore the variables to change
+	 * @param oldValue the object to look for, compared by reference
+	 * @param newNoun  the noun that takes its place
 	 */
 	public static void replaceNounValue(InMemStore<String, NounMetadata> varStore, Object oldValue,
 			NounMetadata newNoun) {
@@ -295,11 +303,13 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Will remove the variable only if the key is pointing to a frame
-	 * 
-	 * @param varStore
-	 * @param key
-	 * @return
+	 * Removes a variable only when it holds a frame, as
+	 * {@link #removeVaraible(InMemStore, String)} does.
+	 *
+	 * @param varStore the variables to remove it from
+	 * @param key      the name of the variable
+	 * @return a noun holding the name of the variable when it was removed, or false
+	 *         when it is missing or holds something else
 	 */
 	public static NounMetadata removeFrameVaraible(InMemStore<String, NounMetadata> varStore, String key) {
 		// only remove if the frame variable is in fact a frame
@@ -319,10 +329,11 @@ public class InsightUtility {
 	}
 
 	/**
-	 * 
-	 * @param insight
-	 * @param taskId
-	 * @return
+	 * Removes a task from the task store of an insight, which closes the task.
+	 *
+	 * @param insight the insight
+	 * @param taskId  the id of the task
+	 * @return the removed task, or null when there is no such task
 	 */
 	public static ITask removeTask(Insight insight, String taskId) {
 		// get the task object
@@ -334,14 +345,18 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Clear an insight
-	 * 
-	 * @param insight
-	 * @return
+	 * Clears an insight, which stays open. Its tasks, frames and variables are
+	 * dropped, together with its exported files and its variables in R and Python.
+	 * The exported files of a scheduled run are kept.
+	 *
+	 * @param insight  the insight
+	 * @param noOpType whether the front end is told to do nothing about it, such as
+	 *                 when the insight is dropped next
+	 * @return the result for the front end
 	 */
 	public static NounMetadata clearInsight(final Insight insight, boolean noOpType) {
 		synchronized (insight) {
-			classLogger.info("Start clearning insight {}", Utility.cleanLogString(insight.getInsightId()));
+			classLogger.info("Start clearing insight {}", Utility.cleanLogString(insight.getInsightId()));
 
 			// drop all the tasks that are currently running
 			TaskStore taskStore = insight.getTaskStore();
@@ -356,6 +371,8 @@ public class InsightUtility {
 					classLogger.error("Failed to close the cached filter model frame {}", key, e);
 				}
 			}
+			// a closed frame is not used again, the next filter model makes its own
+			filterCaches.clear();
 
 			// drop all the frame connections
 			VarStore varStore = insight.getVarStore();
@@ -404,7 +421,8 @@ public class InsightUtility {
 								f.delete();
 								classLogger.debug("Successfully deleted export file used in insight {}", f.getName());
 							} catch (Exception e) {
-								classLogger.error("Failed to delete the export file used in the insight", e);
+								classLogger.error("Failed to delete the export file {} used in the insight", fileKey,
+										e);
 							}
 						}
 					}
@@ -436,10 +454,13 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Used to register an insight within an insight to the insight store
-	 * 
-	 * @param parentInsight
-	 * @param newInsight
+	 * Sets up an insight that runs inside another one, with the same ids and
+	 * defaults, and adds it to the insight store and to the insights of the
+	 * session.
+	 *
+	 * @param parentInsight the insight to take the ids and defaults from
+	 * @param childInsight  the insight to set up and add
+	 * @param sessionId     the session the insight belongs to
 	 */
 	public static void registerNestedInsight(Insight parentInsight, Insight childInsight, String sessionId) {
 		transferDefaultVars(parentInsight, childInsight);
@@ -449,16 +470,19 @@ public class InsightUtility {
 	}
 
 	/**
-	 * 
-	 * @param insight
-	 * @return
+	 * Closes an insight. It is cleared, taken out of the store, and its environment
+	 * in R and Python is removed. The files that were loaded into it are deleted
+	 * when the insight was never saved.
+	 *
+	 * @param insight the insight
+	 * @return true
 	 */
 	public static NounMetadata dropInsight(final Insight insight) {
 		synchronized (insight) {
-			classLogger.info("Droping insight {}", insight.getInsightId());
+			classLogger.info("Dropping insight {}", insight.getInsightId());
 
-			// i will first grab all the files used then delete them
-			// only if this is not a saved insight + not a copied insight used for preview
+			// delete the files that were loaded into the insight, unless it is a saved
+			// insight or a copy made for a preview
 			if (insight.isDeleteFilesOnDropInsight() && !insight.isSavedInsight()) {
 				List<InsightFile> fileData = insight.getLoadInsightFiles();
 				if (fileData != null && !fileData.isEmpty()) {
@@ -475,7 +499,6 @@ public class InsightUtility {
 				}
 			}
 
-			// now i will clear
 			classLogger.info("Clear insight for drop");
 			clearInsight(insight, true);
 
@@ -525,10 +548,13 @@ public class InsightUtility {
 	// Insight State Methods
 
 	/**
-	 * Give the FE all the data needed to get to the same UI for the existing
-	 * insight
-	 * 
-	 * @param in
+	 * Gives the front end all it needs to show an existing insight in its present
+	 * state. The cached recipe runs in a copy of the insight that has copies of its
+	 * sheets and panels and uses the same variables.
+	 *
+	 * @param in the insight
+	 * @return the results of the run, which start with the headers of each frame
+	 *         and end with the insight configuration when there is one
 	 */
 	public static PixelRunner recreateInsightState(Insight in) {
 		List<String> recipe = PixelUtility.getCachedInsightRecipe(in);
@@ -584,14 +610,13 @@ public class InsightUtility {
 						classLogger.error(
 								"Failed to add the cached frame headers for variable {} while recreating the insight state",
 								k, e);
-						// ignore
 					}
 				}
 			}
 		} catch (Exception e) {
 			classLogger.error("Failed to add the cached frame headers while recreating the insight state", e);
 		}
-		// now rerun the recipe and append to the runner
+		// rerun the recipe and append to the runner
 		pixelRunner = rerunInsight.runPixel(pixelRunner, recipe);
 		NounMetadata insightConfig = in.getVarStore().get(SetInsightConfigReactor.INSIGHT_CONFIG);
 		if (insightConfig != null) {
@@ -601,11 +626,13 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Get the recipe to generate the end state of the FE UI
-	 * 
-	 * @param insight
-	 * @param outputType
-	 * @return
+	 * Returns the pixels that build the sheets and panels of an insight in the
+	 * state they are in.
+	 *
+	 * @param insight    the insight
+	 * @param outputType {@code map} to write each state as a map, or anything else
+	 *                   for JSON text
+	 * @return the pixels, sheets first
 	 */
 	public static List<String> getInsightUIStateSteps(Insight insight, String outputType) {
 		outputType = outputType.toLowerCase();
@@ -650,11 +677,12 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Get the sheet state as a JSON or String
-	 * 
-	 * @param sheet
-	 * @param outputType
-	 * @return
+	 * Returns the state of a sheet.
+	 *
+	 * @param sheet      the sheet
+	 * @param outputType {@code map} for a map, or anything else for JSON text
+	 * @return the state
+	 * @throws IllegalArgumentException when the state cannot be turned into JSON
 	 */
 	public static NounMetadata getSheetState(InsightSheet sheet, String outputType) {
 		// we will just serialize the insight sheet
@@ -665,23 +693,24 @@ public class InsightUtility {
 		} catch (JsonIOException e) {
 			classLogger.error("Failed to serialize the insight sheet state", e);
 			throw new IllegalArgumentException(
-					"Exeption occurred generate the sheet state with error: " + e.getMessage());
+					"Exception occurred generating the sheet state with error: " + e.getMessage(), e);
 		}
 
 		// turn the serialization into a Map object
 		if (MAP_OUTPUT.equals(outputType.toLowerCase())) {
-			HashMap<String, Object> json = GSON.fromJson(serialization, HashMap.class);
+			Map<String, Object> json = GSON.fromJson(serialization, HashMap.class);
 			return new NounMetadata(json, PixelDataType.MAP);
 		}
 		return new NounMetadata(serialization, PixelDataType.CONST_STRING);
 	}
 
 	/**
-	 * Get the map state as a JSON or String
-	 * 
-	 * @param panel
-	 * @param outputType
-	 * @return
+	 * Returns the state of a panel.
+	 *
+	 * @param panel      the panel
+	 * @param outputType {@code map} for a map, or anything else for JSON text
+	 * @return the state
+	 * @throws IllegalArgumentException when the state cannot be turned into JSON
 	 */
 	public static NounMetadata getPanelState(InsightPanel panel, String outputType) {
 		// we will just serialize the insight panel
@@ -692,22 +721,22 @@ public class InsightUtility {
 		} catch (JsonIOException e) {
 			classLogger.error("Failed to serialize the insight panel state", e);
 			throw new IllegalArgumentException(
-					"Exeption occurred generate the panel state with error: " + e.getMessage());
+					"Exception occurred generating the panel state with error: " + e.getMessage(), e);
 		}
 
 		// turn the serialization into a Map object
 		if (MAP_OUTPUT.equals(outputType)) {
-			HashMap<String, Object> json = GSON.fromJson(serialization, HashMap.class);
+			Map<String, Object> json = GSON.fromJson(serialization, HashMap.class);
 			return new NounMetadata(json, PixelDataType.MAP);
 		}
 		return new NounMetadata(serialization, PixelDataType.CONST_STRING);
 	}
 
 	/**
-	 * Get all the frames to their current set of headers
-	 * 
-	 * @param varStore
-	 * @return
+	 * Returns the headers of every frame.
+	 *
+	 * @param varStore the variables that hold the frames
+	 * @return the headers by the original name of the frame
 	 */
 	public static Map<String, Map<String, Object>> getAllFrameHeaders(VarStore varStore) {
 		Map<String, Map<String, Object>> retMap = new HashMap<>();
@@ -722,8 +751,8 @@ public class InsightUtility {
 					retMap.put(frame.getOriginalName(), headers);
 				}
 			} else {
-				classLogger.info(
-						"You are grabbing frame headers but the noun doesn't refer to a frame... very vey weird....");
+				classLogger.info("Skipped the headers of variable {}, which does not hold a frame",
+						Utility.cleanLogString(frameName));
 			}
 		}
 
@@ -731,11 +760,13 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Generate a task based on the QueryStruct
-	 * 
-	 * @param qs
-	 * @param insight
-	 * @return
+	 * Creates a task for a query and adds it to the task store of the insight.
+	 *
+	 * @param insight the insight the task belongs to
+	 * @param qs      the query, which is filled in by
+	 *                {@link #fillQsReferencesAndMergeOptions}
+	 * @return the task
+	 * @throws IllegalArgumentException when the query has nothing to select
 	 */
 	public static BasicIteratorTask constructTaskFromQs(Insight insight, SelectQueryStruct qs) {
 		fillQsReferencesAndMergeOptions(insight, qs);
@@ -747,12 +778,13 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Fill and move over the QS state stored in the insight via frame/panels to the
-	 * QS
-	 * 
-	 * @param qs
-	 * @param insight
-	 * @return
+	 * Fills in a query from the insight: its frame and panels, the filters of the
+	 * frame, and the pragmas.
+	 *
+	 * @param insight the insight to read from
+	 * @param qs      the query to fill in
+	 * @throws IllegalArgumentException when the query is not written by hand or
+	 *                                  read from a file, and has nothing to select
 	 */
 	public static void fillQsReferencesAndMergeOptions(Insight insight, SelectQueryStruct qs) {
 		// handle some defaults
@@ -801,10 +833,12 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Sets the reference for frames and panels in the insight if not present
-	 * 
-	 * @param insight
-	 * @param qs
+	 * Sets the frame and the panels of a query that names them but does not hold
+	 * them yet. A query with no frame gets the current frame of the insight. The
+	 * panels are set only when the insight has all of them.
+	 *
+	 * @param insight the insight to read from
+	 * @param qs      the query to fill in
 	 */
 	public static void fillQueryStructReferences(Insight insight, AbstractQueryStruct qs) {
 		// set the frame reference based on the insight state
@@ -831,8 +865,7 @@ public class InsightUtility {
 			if (pIds.size() != panels.size()) {
 				boolean insightPanelsExist = true;
 				for (String pId : pIds) {
-					// this might not exist
-					// when the insight
+					// the insight may not have this panel
 					InsightPanel panel = insight.getInsightPanel(pId);
 					if (panel == null) {
 						insightPanelsExist = false;
@@ -848,89 +881,59 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Find an image in the directory
-	 * 
-	 * @param baseDir
-	 * @return
+	 * Finds the files named image, with an image extension, in a folder.
+	 *
+	 * @param baseDir the path of the folder
+	 * @return the files, or null when the folder does not exist
 	 */
 	public static File[] findImageFile(String baseDir) {
-		FileFilter imageExtensionFilter = new FileFilter() {
-			@Override
-			public boolean accept(File pathname) {
-				String filePath = pathname.getAbsolutePath();
-				if (FilenameUtils.getBaseName(filePath).equals("image")) {
-					String ext = FilenameUtils.getExtension(filePath);
-					if (ext.equalsIgnoreCase("png") || ext.equalsIgnoreCase("jpeg") || ext.equalsIgnoreCase("jpg")
-							|| ext.equalsIgnoreCase("gif") || ext.equalsIgnoreCase("svg")) {
-						return true;
-					}
-				}
-
-				return false;
-			}
-		};
-		File baseFolder = new File(Utility.normalizePath(baseDir));
-		return baseFolder.listFiles(imageExtensionFilter);
+		return findImageFile(new File(Utility.normalizePath(baseDir)));
 	}
 
 	/**
-	 * Find an image in the directory with a given name
-	 * 
-	 * @param baseDir
-	 * @param baseName
-	 * @return
+	 * Finds the files with a given name and an image extension in a folder.
+	 *
+	 * @param baseDir  the path of the folder
+	 * @param baseName the name to look for, without its extension
+	 * @return the files, or null when the folder does not exist
 	 */
 	public static File[] findImageFile(String baseDir, String baseName) {
-		FileFilter imageExtensionFilter = new FileFilter() {
-			@Override
-			public boolean accept(File pathname) {
-				String filePath = pathname.getAbsolutePath();
-				if (FilenameUtils.getBaseName(filePath).equals(baseName)) {
-					String ext = FilenameUtils.getExtension(filePath);
-					if (ext.equalsIgnoreCase("png") || ext.equalsIgnoreCase("jpeg") || ext.equalsIgnoreCase("jpg")
-							|| ext.equalsIgnoreCase("gif") || ext.equalsIgnoreCase("svg")) {
-						return true;
-					}
-				}
-
-				return false;
-			}
-		};
-		File baseFolder = new File(baseDir);
-		return baseFolder.listFiles(imageExtensionFilter);
+		return findImageFile(new File(baseDir), baseName);
 	}
 
 	/**
-	 * Find an image in the directory
-	 * 
-	 * @param baseDir
-	 * @return
+	 * Finds the files named image, with an image extension, in a folder.
+	 *
+	 * @param baseFolder the folder
+	 * @return the files, or null when the folder does not exist
 	 */
 	public static File[] findImageFile(File baseFolder) {
-		FileFilter imageExtensionFilter = new FileFilter() {
-			@Override
-			public boolean accept(File pathname) {
-				String filePath = pathname.getAbsolutePath();
-				if (FilenameUtils.getBaseName(filePath).equals("image")) {
-					String ext = FilenameUtils.getExtension(filePath);
-					if (ext.equalsIgnoreCase("png") || ext.equalsIgnoreCase("jpeg") || ext.equalsIgnoreCase("jpg")
-							|| ext.equalsIgnoreCase("gif") || ext.equalsIgnoreCase("svg")) {
-						return true;
-					}
-				}
-
-				return false;
-			}
-		};
-		return baseFolder.listFiles(imageExtensionFilter);
+		return findImageFile(baseFolder, "image");
 	}
 
 	/**
-	 * All insight panels that have a temp filter model referencing a frame should
-	 * be reset
-	 * 
-	 * @param insight
-	 * @param frame
+	 * Finds the files with a given name and an image extension in a folder.
+	 *
+	 * @param baseFolder the folder
+	 * @param baseName   the name to look for, without its extension
+	 * @return the files, or null when the folder does not exist
+	 */
+	private static File[] findImageFile(File baseFolder, String baseName) {
+		return baseFolder.listFiles(file -> {
+			if (!FilenameUtils.getBaseName(file.getName()).equals(baseName)) {
+				return false;
+			}
+			String ext = FilenameUtils.getExtension(file.getName());
+			return ext.equalsIgnoreCase("png") || ext.equalsIgnoreCase("jpeg") || ext.equalsIgnoreCase("jpg")
+					|| ext.equalsIgnoreCase("gif") || ext.equalsIgnoreCase("svg");
+		});
+	}
+
+	/**
+	 * Clears the temporary filters of every panel that filters a given frame.
+	 *
+	 * @param insight the insight the panels are in
+	 * @param frame   the frame
 	 */
 	public static void clearPanelTempFilterModel(Insight insight, ITableDataFrame frame) {
 		Map<String, InsightPanel> insightPanels = insight.getInsightPanels();
@@ -943,161 +946,118 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Calculate and return the dynamic var values
-	 * 
-	 * @param insight
-	 * @param dynamicVarNames
-	 * @return
+	 * Calculates the values of dynamic variables. Each variable's expression runs
+	 * in Python or R on temporary copies of the frames it names, which are removed
+	 * at the end.
+	 *
+	 * @param insight         the insight the variables are in
+	 * @param dynamicVarNames the variables, each as its name or as a
+	 *                        {@link Variable}
+	 * @return the values by the name of the variable. A value from R is the text R
+	 *         prints for it
+	 * @throws IllegalArgumentException when an entry is neither a name nor a
+	 *                                  variable, or a frame cannot be copied
 	 */
 	public static Map<String, Object> calculateDynamicVars(Insight insight, List<Object> dynamicVarNames) {
-		Map<String, Object> varValue = new HashMap<>();
-
-		StringBuffer pyDeleter = new StringBuffer("del(");
-		StringBuffer rDeleter = new StringBuffer("rm(");
-
-		Map<String, String> oldNew = new HashMap<>();
-
-		// get all the frames processed first
-		for (int varIndex = 0; varIndex < dynamicVarNames.size(); varIndex++) {
-			Object val = dynamicVarNames.get(varIndex);
-			String name = null;
-			Variable var = null;
-			if (val instanceof String) {
-				name = (String) val;
-				var = insight.getVariable(name);
-			} else if (val instanceof Variable) {
-				var = (Variable) val;
-				name = ((Variable) val).getName();
-			} else {
-				throw new IllegalArgumentException("Input " + val + " is not a valid variable");
+		List<Variable> variables = new ArrayList<>();
+		for (Object input : dynamicVarNames) {
+			Variable variable = null;
+			if (input instanceof Variable) {
+				variable = (Variable) input;
+			} else if (input instanceof String) {
+				variable = insight.getVariable((String) input);
 			}
-			// get the variable
-			// get the frames
-			// get the language
-			// compare to see if the frame and language are the same
-			// TODO else we need to move it like how the pivot is
-			// get the frame from insight for frame name
-			// do a query all and create a query struct
-			// make the call to the frame to create a secondary variable
-			// string replace old frame with new
-			// run the calculation
-			// give the response
-			// List <String> frames = var.getFrames();
+			if (variable == null) {
+				throw new IllegalArgumentException("Input " + input + " is not a valid variable");
+			}
+			variables.add(variable);
+		}
 
-			// get the variable
-			// only for testing
-			/*
-			 * Variable var = new Variable(); var.
-			 * setExpression("'Sum of ages is now set to.. {}'.format(frame_d['age'].astype(int).sum())"
-			 * ); var.setName("age_sum"); var.addFrame("frame_d");
-			 * var.setLanguage(Variable.LANGUAGE.PYTHON);
-			 */
-
-			// this.insight.getVariable(name);
-
-			// get the frames
-			List<String> frameNames = var.getFrames();
-			// get the language
-			// compare to see if the frame and language are the same
-			// TODO else we need to move it like how the pivot is
-			// get the frame from insight for frame name
-
-			for (int frameIndex = 0; frameIndex < frameNames.size(); frameIndex++) {
-				String thisFrameName = frameNames.get(frameIndex);
-				ITableDataFrame frame = insight.getFrame(thisFrameName);
-
-				if (!oldNew.containsKey(thisFrameName)) // if not already processed. Generate one
-				{
-					// query the frame
-					// make the call to the frame to create a secondary variable
+		Map<String, Object> varValue = new HashMap<>();
+		// the name of the temporary copy of each frame, which the expressions read
+		Map<String, String> copyNames = new HashMap<>();
+		List<String> pyCopies = new ArrayList<>();
+		List<String> rCopies = new ArrayList<>();
+		try {
+			// TODO compare the language of the frame with the one of the variable, and
+			// move the frame when they differ, like the pivot does
+			for (Variable variable : variables) {
+				for (String frameName : variable.getFrames()) {
+					// variables that use the same frame share its copy
+					if (copyNames.containsKey(frameName)) {
+						continue;
+					}
 					try {
-						// forcing it to be pandas frame for now
-						String newName = frame.createVarFrame();
-						oldNew.put(thisFrameName, newName);
+						ITableDataFrame frame = insight.getFrame(frameName);
+						String copyName = frame.createVarFrame();
+						copyNames.put(frameName, copyName);
 						if (frame.getFrameType() == DataFrameTypeEnum.PYTHON) {
-							pyDeleter.append(newName).append(", ");
+							pyCopies.add(copyName);
 						} else if (frame.getFrameType() == DataFrameTypeEnum.R) {
-							rDeleter.append(newName).append(", ");
+							rCopies.add(copyName);
 						}
 					} catch (Exception e) {
-						classLogger.error("Failed to create the temporary var frame for frame {}", thisFrameName, e);
+						classLogger.error("Failed to create the temporary var frame for frame {}", frameName, e);
+						throw new IllegalArgumentException(
+								"Could not copy frame " + frameName + " to calculate variable " + variable.getName(),
+								e);
 					}
 				}
 			}
-		}
 
-		// replace the frames and execute
-		for (int varIndex = 0; varIndex < dynamicVarNames.size(); varIndex++) {
-			Object val = dynamicVarNames.get(varIndex);
-			String name = null;
-			Variable var = null;
-			if (val instanceof String) {
-				name = (String) val;
-				var = insight.getVariable(name);
-			} else if (val instanceof Variable) {
-				var = (Variable) val;
-				name = ((Variable) val).getName();
-			} else {
-				throw new IllegalArgumentException("Input " + val + " is not a valid variable");
+			for (Variable variable : variables) {
+				String expression = variable.getExpression();
+				// put the name of the copy in place of the name of the frame, where it is a
+				// whole name and not a part of a longer one
+				for (String frameName : variable.getFrames()) {
+					expression = expression.replaceAll("(?<!\\w)" + Pattern.quote(frameName) + "(?!\\w)",
+							Matcher.quoteReplacement(copyNames.get(frameName)));
+				}
+
+				if (variable.getLanguage() == Variable.LANGUAGE.PYTHON) {
+					varValue.put(variable.getName(), insight.getPyTranslator().runScript(expression));
+				} else if (variable.getLanguage() == Variable.LANGUAGE.R) {
+					varValue.put(variable.getName(),
+							insight.getRJavaTranslator(CalcVarReactor.class.getName()).runRAndReturnOutput(expression));
+				}
 			}
-
-			List<String> frameNames = var.getFrames();
-			String expression = var.getExpression();
-			// now that the frames are created
-			// replace and run
-			// string replace old frame with new
-			for (int frameIndex = 0; frameIndex < frameNames.size(); frameIndex++) {
-				String thisFrameName = frameNames.get(frameIndex);
-				String newName = oldNew.get(thisFrameName);
-				expression = expression.replace(thisFrameName, newName);
+		} finally {
+			// the copies are removed when a calculation fails too
+			if (!pyCopies.isEmpty()) {
+				insight.getPyTranslator().runEmptyPy("del(" + String.join(", ", pyCopies) + ")");
 			}
-
-			// calc the var
-			// run the calculation
-			// give the response
-			if (var.getLanguage() == Variable.LANGUAGE.PYTHON) {
-				Object value = insight.getPyTranslator().runScript(expression);
-				varValue.put(var.getName(), value);
+			if (!rCopies.isEmpty()) {
+				insight.getRJavaTranslator(CalcVarReactor.class.getName())
+						.executeEmptyR("rm(" + String.join(", ", rCopies) + ")");
 			}
-			if (var.getLanguage() == Variable.LANGUAGE.R) {
-				Object value = insight.getRJavaTranslator(CalcVarReactor.class.getName())
-						.runRAndReturnOutput(expression);
-				varValue.put(var.getName(), value);
-			}
-		}
-
-		// need something to delete all the interim frame variables
-		if (pyDeleter.indexOf(",") > 0) {// atleast one is filled up
-			insight.getPyTranslator().runEmptyPy(pyDeleter.substring(0, pyDeleter.length() - 2) + ")");
-		}
-
-		if (rDeleter.indexOf(",") > 0) { // atleast one is filled up
-			insight.getRJavaTranslator(CalcVarReactor.class.getName())
-					.executeEmptyR(rDeleter.substring(0, pyDeleter.length() - 2) + ")");
 		}
 
 		return varValue;
 	}
 
 	/**
-	 * Recalculate the var html view
-	 * 
-	 * @param insight
-	 * @param panel
-	 * @return
+	 * Fills the dynamic variables into the HTML of a panel, and sets the result as
+	 * the rendered view of the panel. Each {{name}} that is a dynamic variable of
+	 * the insight is replaced with its value, in the format of the variable.
+	 *
+	 * @param insight the insight the panel is in
+	 * @param panel   the panel
+	 * @return the filled in HTML, or the HTML as it is when the insight has no
+	 *         dynamic variables, or null when the view has no HTML
 	 */
 	public static String recalculateHtmlViews(Insight insight, InsightPanel panel) {
 		String html = panel.getPanelActiveViewOptions();
 
 		List<String> allDynamicVars = insight.getVarStore().getDynamicVarKeys();
-		if (allDynamicVars.isEmpty()) {
+		// a view that was set without options has no HTML
+		if (html == null || allDynamicVars.isEmpty()) {
 			panel.setRenderedViewOptions(html, new ArrayList<>());
 			return html;
 		}
 
 		List<Object> dynamicVarNames = new ArrayList<>();
 
-		String regex = "\\{\\{([A-Z|a-z])\\w+\\}\\}";
+		String regex = "\\{\\{([A-Z|a-z])\\w*\\}\\}";
 		Pattern pattern = Pattern.compile(regex, Pattern.CASE_INSENSITIVE);
 		Matcher matcher = pattern.matcher(html);
 		while (matcher.find()) {
@@ -1110,15 +1070,15 @@ public class InsightUtility {
 		}
 
 		if (!dynamicVarNames.isEmpty()) {
-			// this calculates for all vars if no names are passed
-			// so need the isEmpty check above
 			Map<String, Object> dynamicVarValues = InsightUtility.calculateDynamicVars(insight, dynamicVarNames);
 			for (String dynamicVarName : dynamicVarValues.keySet()) {
 				Object dynamicValue = dynamicVarValues.get(dynamicVarName);
 				if (dynamicValue == null) {
 					continue;
 				}
-				dynamicValue = dynamicValue.toString().substring(4);
+				String printedValue = dynamicValue.toString();
+				// R prints the position in front of a value, Python gives the value itself
+				dynamicValue = printedValue.startsWith("[1] ") ? printedValue.substring(4) : printedValue;
 				Variable variable = (Variable) insight.getVarStore().get(dynamicVarName).getValue();
 				if (variable.getFormat() != null) {
 					// Checking for Formats
@@ -1136,12 +1096,13 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Add panel refresh for panel filtering
-	 * 
-	 * @param insight
-	 * @param frame
-	 * @param filterNoun
-	 * @param logger
+	 * Refreshes a panel after its filters changed, and adds the results to the noun
+	 * the filter reactor returns.
+	 *
+	 * @param insight    the insight the panel is in
+	 * @param panel      the panel
+	 * @param filterNoun the noun to add the new data, the messages and the view to
+	 * @param logger     the log that shows the progress to the user
 	 */
 	public static void addInsightPanelRefreshFromPanelFilter(Insight insight, InsightPanel panel,
 			NounMetadata filterNoun, Logger logger) {
@@ -1154,12 +1115,13 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Add panel refresh for frame filtering
-	 * 
-	 * @param insight
-	 * @param frame
-	 * @param filterNoun
-	 * @param logger
+	 * Refreshes the panels that use a frame after the filters of the frame changed,
+	 * and adds the results to the noun the filter reactor returns.
+	 *
+	 * @param insight    the insight the panels are in
+	 * @param frame      the frame
+	 * @param filterNoun the noun to add the new data, the messages and the views to
+	 * @param logger     the log that shows the progress to the user
 	 */
 	public static void addInsightPanelRefreshFromFrameFilter(Insight insight, ITableDataFrame frame,
 			NounMetadata filterNoun, Logger logger) {
@@ -1172,13 +1134,14 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Get the updated tasks as a result of a frame filter
-	 * 
-	 * @param insight
-	 * @param frame
-	 * @param taskOutput
-	 * @param additionalMessages
-	 * @param logger
+	 * Creates new tasks for the visualization panels that use a frame, after the
+	 * filters of the frame changed.
+	 *
+	 * @param insight            the insight the panels are in
+	 * @param frame              the frame
+	 * @param taskOutput         the list the new tasks are added to
+	 * @param additionalMessages the list the warnings and errors are added to
+	 * @param logger             the log that shows the progress to the user
 	 */
 	public static void refreshInsightPanelTasksFromFrameFilter(Insight insight, ITableDataFrame frame,
 			List<NounMetadata> taskOutput, List<NounMetadata> additionalMessages, Logger logger) {
@@ -1190,11 +1153,11 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Get the insight panels that are using a specific frame for the view
-	 * 
-	 * @param insight
-	 * @param frame
-	 * @return
+	 * Finds the visualization panels with a layer that queries a frame.
+	 *
+	 * @param insight the insight to look in
+	 * @param frame   the frame, compared by reference
+	 * @return the panels, or an empty list when there are none
 	 */
 	public static List<InsightPanel> getInsightPanelsUsingFrame(Insight insight, ITableDataFrame frame) {
 		List<InsightPanel> affectedPanels = new ArrayList<>();
@@ -1202,11 +1165,15 @@ public class InsightUtility {
 		Map<String, InsightPanel> insightPanelsMap = insight.getInsightPanels();
 		for (String panelId : insightPanelsMap.keySet()) {
 			InsightPanel panel = insightPanelsMap.get(panelId);
-			if (!panel.getPanelView().equalsIgnoreCase("visualization")) {
+			// a panel that was never given a view or a task has neither of them
+			if (!PANEL_VIEW_VISUALIZATION.equalsIgnoreCase(panel.getPanelView())) {
+				continue;
+			}
+			Map<String, SelectQueryStruct> allQsOnPanel = panel.getLayerQueryStruct();
+			if (allQsOnPanel == null) {
 				continue;
 			}
 
-			Map<String, SelectQueryStruct> allQsOnPanel = panel.getLayerQueryStruct();
 			LAYER_LOOP: for (String layerId : allQsOnPanel.keySet()) {
 				SelectQueryStruct qs = allQsOnPanel.get(layerId);
 				AbstractQueryStruct.QUERY_STRUCT_TYPE qsType = qs.getQsType();
@@ -1224,14 +1191,17 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Refresh the tasks running on a panel
-	 * 
-	 * @param insight
-	 * @param panel
-	 * @param panelCollect
-	 * @param taskOutput
-	 * @param additionalMessages
-	 * @param logger
+	 * Creates a new task for each layer of a panel, with the present filters of the
+	 * panel and the frame. A layer whose query fails gets a grid of all the data of
+	 * its frame and a warning. An error is added when that fails too, or when the
+	 * frame is closed.
+	 *
+	 * @param insight            the insight the panel is in
+	 * @param panel              the panel
+	 * @param panelCollect       how many rows to collect
+	 * @param taskOutput         the list the new tasks are added to
+	 * @param additionalMessages the list the warnings and errors are added to
+	 * @param logger             the log that shows the progress to the user
 	 */
 	public static void refreshPanelTasks(Insight insight, InsightPanel panel, int panelCollect,
 			List<NounMetadata> taskOutput, List<NounMetadata> additionalMessages, Logger logger) {
@@ -1254,7 +1224,7 @@ public class InsightUtility {
 				TaskOptions taskOptions = lTaskOption.get(layerId);
 				IFormatter formatter = lFormatter.get(layerId);
 
-				if (qs != null && taskOptions != null) {
+				if (taskOptions != null) {
 					logger.info("Found task for panel = {}", Utility.cleanLogString(panelId));
 					// this will ensure we are using the latest panel and frame filters on refresh
 					BasicIteratorTask task = InsightUtility.constructTaskFromQs(insight, qs);
@@ -1266,7 +1236,7 @@ public class InsightUtility {
 						task.setNumCollect(panelCollect);
 						task.optimizeQuery(panelCollect);
 					} catch (Exception e) {
-						logger.info("Previous query on panel {} does not work", panelId);
+						logger.info("Previous query on panel {} does not work", Utility.cleanLogString(panelId));
 						InsightUtility.classLogger.error("Failed to optimize the query for panel {}", panelId, e);
 						// see if the frame at least exists
 						ITableDataFrame queryFrame = qs.getFrame();
@@ -1294,13 +1264,13 @@ public class InsightUtility {
 							task.optimizeQuery(panelCollect);
 							additionalMessages.add(warning);
 						} catch (Exception e1) {
-							// at this point - no luck :/
+							// the grid does not work either, so the user gets an error for this layer
 							InsightUtility.classLogger.error("Failed to build the fallback grid task for panel {}",
-									panelId, e);
-							additionalMessages.add(NounMetadata.getErrorNounMessage("Attemptingt to refresh panel id "
+									panelId, e1);
+							additionalMessages.add(NounMetadata.getErrorNounMessage("Attempting to refresh panel id "
 									+ panelId + " but the underlying data creating the visualization no longer exists "
 									+ " or is now incompatible with the view. Displaying a grid of the data "
-									+ " errors with the following message: " + e.getMessage()));
+									+ " errors with the following message: " + e1.getMessage()));
 							continue LAYER_LOOP;
 						}
 					}
@@ -1327,16 +1297,19 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Add panel view refresh for panel filtering
-	 * 
-	 * @param insight
-	 * @param frame
-	 * @param filterNoun
-	 * @param logger
+	 * Renders a text editor panel again after its filters changed, and adds the
+	 * view to the noun the filter reactor returns. Does nothing for any other view,
+	 * or when the panel uses no dynamic variables.
+	 *
+	 * @param insight    the insight the panel is in
+	 * @param panel      the panel
+	 * @param filterNoun the noun to add the view to
+	 * @param logger     not used
 	 */
 	public static void refreshViewFromPanelFilter(Insight insight, InsightPanel panel, NounMetadata filterNoun,
 			Logger logger) {
-		if (!panel.getPanelView().equalsIgnoreCase("text-editor") || panel.getDynamicVars().isEmpty()) {
+		List<String> dynamicVars = panel.getDynamicVars();
+		if (!"text-editor".equalsIgnoreCase(panel.getPanelView()) || dynamicVars == null || dynamicVars.isEmpty()) {
 			return;
 		}
 
@@ -1353,12 +1326,14 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Add panel view refresh for frame filtering
-	 * 
-	 * @param insight
-	 * @param frame
-	 * @param filterNoun
-	 * @param logger
+	 * Renders the text editor panels again whose dynamic variables use a frame,
+	 * after the filters of the frame changed, and adds the views to the noun the
+	 * filter reactor returns.
+	 *
+	 * @param insight    the insight the panels are in
+	 * @param frame      the frame
+	 * @param filterNoun the noun to add the views to
+	 * @param logger     the log that shows the progress to the user
 	 */
 	public static void refreshViewFromFrameFilter(Insight insight, ITableDataFrame frame, NounMetadata filterNoun,
 			Logger logger) {
@@ -1367,22 +1342,23 @@ public class InsightUtility {
 		Map<String, InsightPanel> insightPanelsMap = insight.getInsightPanels();
 		for (String panelId : insightPanelsMap.keySet()) {
 			InsightPanel panel = insightPanelsMap.get(panelId);
-			if (!panel.getPanelView().equalsIgnoreCase("text-editor") || panel.getDynamicVars().isEmpty()) {
+			List<String> dynamicVars = panel.getDynamicVars();
+			if (!"text-editor".equalsIgnoreCase(panel.getPanelView()) || dynamicVars == null) {
 				continue;
 			}
 
-			if (!Collections.disjoint(panel.getDynamicVars(), affectedVars)) {
+			if (!Collections.disjoint(dynamicVars, affectedVars)) {
 				InsightUtility.refreshViewFromPanelFilter(insight, panel, filterNoun, logger);
 			}
 		}
 	}
 
 	/**
-	 * Get the variable names that are utilizing a specific frame
-	 * 
-	 * @param insight
-	 * @param frame
-	 * @return
+	 * Finds the dynamic variables that use a frame.
+	 *
+	 * @param insight the insight to look in
+	 * @param frame   the frame, matched by its name
+	 * @return the names of the variables, or an empty list when there are none
 	 */
 	public static List<String> getDynamicVarsUsingFrame(Insight insight, ITableDataFrame frame) {
 		List<String> affectedVars = new ArrayList<>();
@@ -1399,12 +1375,12 @@ public class InsightUtility {
 	}
 
 	/**
-	 * Get the QS for the frame with frame filters applied. If panel is not null
-	 * then add in the panel filters as well.
-	 * 
-	 * @param frame
-	 * @param panel
-	 * @return
+	 * Creates a query for all the data of a frame with the filters of the frame,
+	 * and those of a panel, applied.
+	 *
+	 * @param frame the frame
+	 * @param panel the panel whose filters are added, or null for none
+	 * @return the query
 	 */
 	public static SelectQueryStruct getFilteredQsForFrame(ITableDataFrame frame, InsightPanel panel) {
 		SelectQueryStruct allDataQs = frame.getMetaData().getFlatTableQs(true);
