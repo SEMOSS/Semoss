@@ -101,22 +101,23 @@ public class RCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		stepCounter++;
 
 		logger.info("{}. Start generating database metadata", stepCounter);
-		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
+		try (WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL()) {
 
-		// table name is the file name
-		String tableName = RDBMSEngineCreationHelper.cleanTableName(fileName).toUpperCase();
-		// add the table
-		owlEngine.addConcept(tableName, null, null);
-		// add the props
-		for (int i = 0; i < headers.length; i++) {
-			owlEngine.addProp(tableName, headers[i], types[i].toString(), additionalTypes[i]);
+			// table name is the file name
+			String tableName = RDBMSEngineCreationHelper.cleanTableName(fileName).toUpperCase();
+			// add the table
+			owlEngine.addConcept(tableName, null, null);
+			// add the props
+			for (int i = 0; i < headers.length; i++) {
+				owlEngine.addProp(tableName, headers[i], types[i].toString(), additionalTypes[i]);
+			}
+			// add descriptions and logical names
+			UploadUtilities.insertFlatOwlMetadata(owlEngine, tableName, headers,
+					UploadInputUtility.getCsvDescriptions(this.store),
+					UploadInputUtility.getCsvLogicalNames(this.store));
+			owlEngine.commit();
+			owlEngine.export();
 		}
-		// add descriptions and logical names
-		UploadUtilities.insertFlatOwlMetadata(owlEngine, tableName, headers,
-				UploadInputUtility.getCsvDescriptions(this.store), UploadInputUtility.getCsvLogicalNames(this.store));
-		owlEngine.commit();
-		owlEngine.export();
-		owlEngine.close();
 		logger.info("{}. Complete", stepCounter);
 		stepCounter++;
 
@@ -134,8 +135,7 @@ public class RCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 
 	@Override
 	public void addToExistingDatabase(String filePath) throws Exception {
-		// TODO Auto-generated method stub
-
+		throw new UnsupportedOperationException("A CSV file can only create a new R database");
 	}
 
 	@Override

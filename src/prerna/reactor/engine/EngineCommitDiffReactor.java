@@ -178,8 +178,8 @@ public class EngineCommitDiffReactor extends AbstractReactor {
 						}
 
 						if (filePath != null) {
-							try (ByteArrayOutputStream diffStream = new ByteArrayOutputStream()) {
-								DiffFormatter fullFormatter = new DiffFormatter(diffStream);
+							try (ByteArrayOutputStream diffStream = new ByteArrayOutputStream();
+									DiffFormatter fullFormatter = new DiffFormatter(diffStream)) {
 								fullFormatter.setRepository(repo);
 								fullFormatter.setDetectRenames(true);
 								fullFormatter.format(diff);
@@ -206,7 +206,6 @@ public class EngineCommitDiffReactor extends AbstractReactor {
 								fileChange.put("diff", cleanDiff);
 								fileChange.put("isBinary", isBinary);
 								fileChange.put("isTruncated", isTruncated);
-								fullFormatter.close();
 							}
 						}
 

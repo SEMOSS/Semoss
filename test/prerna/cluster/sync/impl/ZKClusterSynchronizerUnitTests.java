@@ -30,6 +30,7 @@ package prerna.cluster.sync.impl;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -40,9 +41,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import java.io.ByteArrayInputStream;
-import java.io.ObjectInputStream;
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 import org.apache.curator.framework.CuratorFramework;
@@ -50,6 +50,8 @@ import org.apache.zookeeper.data.Stat;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+
+import com.google.gson.JsonParseException;
 
 import prerna.cluster.sync.IClusterSynchronizer;
 import prerna.cluster.util.ClusterSyncMethod;
@@ -180,8 +182,7 @@ class ZKClusterSynchronizerUnitTests {
 			});
 			instance.publishEngineChange("eng1", ClusterSyncMethod.PULL_OWL, "p1");
 			assertNotNull(captured[0]);
-			ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(captured[0]));
-			ClusterSyncEvent syncEvent = (ClusterSyncEvent) ois.readObject();
+			ClusterSyncEvent syncEvent = ClusterSyncEvent.fromJson(new String(captured[0], StandardCharsets.UTF_8));
 			// nodeId is sourced from the shared CONTAINER_IP resolved by
 			// AppCloudClientProperties
 			assertEquals(IClusterSynchronizer.CONTAINER_IP, syncEvent.getNodeId());
@@ -202,8 +203,7 @@ class ZKClusterSynchronizerUnitTests {
 			});
 			instance.publishProjectChange("proj1", ClusterSyncMethod.PULL_INSIGHTS_DB, "x", "y");
 			assertNotNull(captured[0]);
-			ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(captured[0]));
-			ClusterSyncEvent syncEvent = (ClusterSyncEvent) ois.readObject();
+			ClusterSyncEvent syncEvent = ClusterSyncEvent.fromJson(new String(captured[0], StandardCharsets.UTF_8));
 			assertEquals(IClusterSynchronizer.CONTAINER_IP, syncEvent.getNodeId());
 			assertEquals("/sync/project/proj1", syncEvent.getPath());
 			assertEquals("pullInsightsDB", syncEvent.getMethodName());
@@ -222,9 +222,33 @@ class ZKClusterSynchronizerUnitTests {
 				return new Stat();
 			});
 			instance.publishEngineChange("eng1", ClusterSyncMethod.PULL_OWL);
-			ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(captured[0]));
-			ClusterSyncEvent syncEvent = (ClusterSyncEvent) ois.readObject();
+			ClusterSyncEvent syncEvent = ClusterSyncEvent.fromJson(new String(captured[0], StandardCharsets.UTF_8));
 			assertTrue(syncEvent.getParams().isEmpty());
+		}
+
+		@Test
+		void aPublishedEventIsReadByItsPeers() throws Exception {
+			when(mockClient.checkExists().forPath(anyString())).thenReturn(new Stat());
+			final byte[][] captured = new byte[1][];
+			when(mockClient.setData().forPath(anyString(), any(byte[].class))).thenAnswer(inv -> {
+				captured[0] = inv.getArgument(1);
+				return new Stat();
+			});
+			instance.publishEngineChange("eng1", ClusterSyncMethod.PULL_ENGINE_FOLDER, "eng1",
+					"/db/Ventes \u00e9t\u00e9__eng1/assets", "assets");
+
+			ClusterSyncEvent syncEvent = ClusterSyncEvent.fromJson(new String(captured[0], StandardCharsets.UTF_8));
+
+			assertEquals("/sync/engine/eng1", syncEvent.getPath());
+			assertEquals("pullEngineFolder", syncEvent.getMethodName());
+			assertEquals(List.of("eng1", "/db/Ventes \u00e9t\u00e9__eng1/assets", "assets"), syncEvent.getParams());
+		}
+
+		@Test
+		void dataThatIsNotAnEventIsRefused() {
+			assertThrows(JsonParseException.class, () -> ClusterSyncEvent.fromJson(""));
+			assertThrows(JsonParseException.class, () -> ClusterSyncEvent.fromJson("[\"pullOwl\"]"));
+			assertThrows(JsonParseException.class, () -> ClusterSyncEvent.fromJson("not an event"));
 		}
 	}
 }

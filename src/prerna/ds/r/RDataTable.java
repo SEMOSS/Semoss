@@ -65,33 +65,36 @@ import prerna.reactor.imports.ImportUtility;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.util.Utility;
 
+/**
+ * A frame that is held in R as a data table. {@link RFrameBuilder} runs its
+ * scripts.
+ */
 public class RDataTable extends AbstractTableDataFrame {
 
 	private static final Logger classLogger = LogManager.getLogger(RDataTable.class);
 
 	private RFrameBuilder builder;
+	/** The Java class of a column by the name of its type in R. */
 	private Map<String, Class<?>> rJMap = null;
 
-	// THIS CONSTRUCTOR IS USED FOR TESTING
-	// public RDataTable(String name) {
-	// this.frameName = name;
-	// this.originalName = name;
-	// }
-	//
-	// public RDataTable() {
-	// AbstractRJavaTranslator rJavaTranslator =
-	// RJavaTranslatorFactory.getRJavaTranslator(new Insight(), this.logger);
-	// this.builder = new RFrameBuilder(rJavaTranslator);
-	// this.frameName = getName();
-	// this.originalName = this.frameName;
-	// }
-
+	/**
+	 * Creates a frame for the table {@code datatable}.
+	 *
+	 * @param rJavaTranslator runs the scripts of the frame in R
+	 */
 	public RDataTable(AbstractRJavaTranslator rJavaTranslator) {
 		this.builder = new RFrameBuilder(rJavaTranslator);
 		this.frameName = getName();
 		this.originalName = this.frameName;
 	}
 
+	/**
+	 * Creates a frame.
+	 *
+	 * @param rJavaTranslator runs the scripts of the frame in R
+	 * @param rTableVarName   the name of the frame, which is also its variable in
+	 *                        R, or blank for {@code datatable}
+	 */
 	public RDataTable(AbstractRJavaTranslator rJavaTranslator, String rTableVarName) {
 		if (rTableVarName != null && !rTableVarName.isEmpty()) {
 			this.builder = new RFrameBuilder(rJavaTranslator, rTableVarName);
@@ -121,9 +124,9 @@ public class RDataTable extends AbstractTableDataFrame {
 	}
 
 	/**
-	 * Get the table name for the current frame
-	 * 
-	 * @return
+	 * Gets the name of the frame, which is also its variable in R.
+	 *
+	 * @return the name
 	 */
 	@Override
 	public String getName() {
@@ -133,16 +136,16 @@ public class RDataTable extends AbstractTableDataFrame {
 		return this.builder.getTableName();
 	}
 
-	//////////////////////////////////////////////////////////////////
-	//////////////////////////////////////////////////////////////////
-	//////////////////////////////////////////////////////////////////
-	//////////////////////////////////////////////////////////////////
-
+	/**
+	 * Loads the rows of an iterator into this frame, and closes the iterator. The
+	 * types of the columns come from the metadata.
+	 *
+	 * @param it the rows to load
+	 */
 	public void addRowsViaIterator(Iterator<IHeadersDataRow> it) {
-		// we really need another way to get the data types....
 		Map<String, SemossDataType> rawDataTypeMap = this.metaData.getHeaderToTypeMap();
 
-		// TODO: this is annoying, need to get the frame on the same page as the meta
+		// the metadata has the names as table__column, and the frame only the column
 		Map<String, SemossDataType> dataTypeMap = new HashMap<String, SemossDataType>();
 		for (String rawHeader : rawDataTypeMap.keySet()) {
 			dataTypeMap.put(rawHeader.split("__")[1], rawDataTypeMap.get(rawHeader));
@@ -150,6 +153,13 @@ public class RDataTable extends AbstractTableDataFrame {
 		this.addRowsViaIterator(it, this.getName(), dataTypeMap);
 	}
 
+	/**
+	 * Loads the rows of an iterator into a table in R, and closes the iterator.
+	 *
+	 * @param it          the rows to load
+	 * @param tableName   the name of the table in R
+	 * @param dataTypeMap the data type of each column
+	 */
 	public void addRowsViaIterator(Iterator<IHeadersDataRow> it, String tableName,
 			Map<String, SemossDataType> dataTypeMap) {
 		this.builder.createTableViaIterator(tableName, it, dataTypeMap);
@@ -164,8 +174,13 @@ public class RDataTable extends AbstractTableDataFrame {
 		return this.builder.getBulkDataRow(rScript, headerOrdering);
 	}
 
+	/**
+	 * Runs a script in R without reading its output. A script with a backslash
+	 * between double quotes is refused, because a wrong one could crash R.
+	 *
+	 * @param rScript the script
+	 */
 	public void executeRScript(String rScript) {
-		// Validate user input won't break R and crash JVM
 		RregexValidator reg = new RregexValidator();
 		reg.Validate(rScript);
 
@@ -198,10 +213,8 @@ public class RDataTable extends AbstractTableDataFrame {
 
 	@Override
 	public IRawSelectWrapper query(SelectQueryStruct qs) {
-		// R does not support relations in general
-		// so we are going to remove any that may have been added
-		// this is important for when the BE changes the frame without
-		// the FE knowing and that frame was native and had joins
+		// the frame is one table, so it has no relations. A query that was made while
+		// this was a native frame can still have some.
 		qs.getRelations().clear();
 
 		qs = QSAliasToPhysicalConverter.getPhysicalQs(qs, this.metaData);
@@ -209,14 +222,13 @@ public class RDataTable extends AbstractTableDataFrame {
 		interp.setQueryStruct(qs);
 		interp.setDataTableName(this.getName());
 		interp.setColDataTypes(this.metaData.getHeaderToTypeMap());
-		// interp.setAdditionalTypes(this.metaData.getHeaderToAdtlTypeMap());
 		interp.setLogger(this.logger);
-		// need to do this for subqueries where we flush the values into a filter
+		// the values of a subquery are read from the frame and go into a filter
 		interp.setRDataTable(this);
 
 		boolean cache = true;
 		if (qs.getPragmap() != null && qs.getPragmap().containsKey("xCache")) {
-			cache = ((String) qs.getPragmap().get("xCache")).equalsIgnoreCase("True") ? true : false;
+			cache = ((String) qs.getPragmap().get("xCache")).equalsIgnoreCase("True");
 		}
 
 		logger.info("Generating R Data Table query...");
@@ -226,13 +238,13 @@ public class RDataTable extends AbstractTableDataFrame {
 
 		RawRSelectWrapper it = null;
 		IRawSelectWrapper retWrapper = null;
+		// the main query has no limit and offset, so they are part of the key
 		String looker = interp.getMainQuery();
 		looker = looker + qs.getLimit() + qs.getOffset();
-		// sets the frame builder
 		if (!queryCache.containsKey(looker) || !cache) {
 			logger.info("Executing query...");
 			RIterator output = new RIterator(this.builder, query, qs);
-			// add the random var used from the insight
+			// the query also keeps its rows in a variable of its own
 			output.addVarForCleanup(interp.getTempVarName());
 			output.setConvertedDates(convertedDates);
 			output.setQuery(looker);
@@ -261,10 +273,15 @@ public class RDataTable extends AbstractTableDataFrame {
 		return interp;
 	}
 
+	/**
+	 * Gets the columns that have an index.
+	 *
+	 * @return the names of the columns
+	 */
 	public Set<String> getColumnsWithIndexes() {
 		Set<String> cols = new HashSet<String>();
 		for (String s : this.builder.columnIndexSet) {
-			// table name and col name are appended together with +++
+			// an index is kept as table+++column
 			cols.add(s.split("\\+\\+\\+")[1]);
 		}
 		return cols;
@@ -322,7 +339,6 @@ public class RDataTable extends AbstractTableDataFrame {
 
 	@Override
 	public Double[] getColumnAsNumeric(String columnHeader) {
-		// TODO Auto-generated method stub
 		return null;
 	}
 
@@ -333,29 +349,26 @@ public class RDataTable extends AbstractTableDataFrame {
 		String frameName = this.getName();
 		cf.setFrameName(frameName);
 
-		// save frame
 		try {
-			// this throws an exception if the library doesn't exist
+			// this throws an exception when R does not have the package
 			this.builder.rJavaTranslator.checkPackages(new String[] { "fst" });
 			String frameFilePath = folderDir + DIR_SEPARATOR + frameName + ".fst";
 			cf.setFrameCacheLocation(frameFilePath);
 			this.builder.saveFst(frameFilePath, frameName);
 		} catch (Exception e) {
+			// without the fst package, the frame is saved in the format of R itself
 			String frameFilePath = folderDir + DIR_SEPARATOR + frameName + ".rda";
 			cf.setFrameCacheLocation(frameFilePath);
 			this.builder.saveRda(frameFilePath, frameName);
 		}
 
-		// also save the meta details
 		this.saveMeta(cf, folderDir, frameName, cipher);
 		return cf;
 	}
 
 	@Override
 	public void open(CachePropFileFrameObject cf, Cipher cipher) {
-		// set the frame name
 		this.builder.dataTableName = cf.getFrameName();
-		// load the environment
 		String filePath = cf.getFrameCacheLocation();
 		if (filePath.endsWith(".fst")) {
 			this.builder.openFst(cf.getFrameCacheLocation(), cf.getFrameName());
@@ -364,16 +377,12 @@ public class RDataTable extends AbstractTableDataFrame {
 		} else {
 			throw new SemossPixelException("Unknown R cache format");
 		}
-		// open the meta details
 		this.openCacheMeta(cf, cipher);
 	}
 
 	@Override
 	protected Boolean calculateIsUnqiueColumn(String columnName) {
-		// we override this method because it is faster to get the unique count
-		// using the below syntax which works for only a single column
-		// than it is using the syntax in the interpreter
-
+		// for one column, these scripts are faster than the ones of the interpreter
 		String tableName = getName();
 		String[] cleanCols = new String[1];
 		if (columnName.contains("__")) {
@@ -386,19 +395,21 @@ public class RDataTable extends AbstractTableDataFrame {
 		String rQuery = tableName + "[, " + RSyntaxHelper.createStringRColVec(cleanCols) + "]";
 		int val1 = getNumRows(rQuery);
 		long end = System.currentTimeMillis();
-		logger.info("R duplicates query1 time = " + (end - start) + "ms");
+		logger.info("R duplicates query1 time = {}ms", end - start);
 
 		start = System.currentTimeMillis();
 		String distinctQuery = "unique(" + tableName + "[, " + RSyntaxHelper.createStringRColVec(cleanCols) + "])";
 		int val2 = getNumRows(distinctQuery);
 		end = System.currentTimeMillis();
-		logger.info("R duplicates query2 time = " + (end - start) + "ms");
+		logger.info("R duplicates query2 time = {}ms", end - start);
 
 		boolean isUnique = (long) val1 == (long) val2;
 		return isUnique;
 	}
 
-	// generates a row id and binds it
+	/**
+	 * Adds the column {@code PRIM_KEY_PLACEHOLDER} with the number of each row.
+	 */
 	public void generateRowIdWithName() {
 		this.builder.genRowId(getName(), "PRIM_KEY_PLACEHOLDER");
 	}
@@ -414,51 +425,34 @@ public class RDataTable extends AbstractTableDataFrame {
 		closeConnection();
 	}
 
+	/**
+	 * Does nothing. All R frames share one connection, so a single frame does not
+	 * close it.
+	 */
 	public void closeConnection() {
-		// now we only hold 1 connection
-		// do not do this...
-		// if(this.builder.getConnection() != null) {
-		// try {
-		// this.builder.getConnection().shutdown();
-		// } catch (RserveException e) {
-		// logger.info("R Connection is already closed...");
-		// }
-		// }
+		// the connection stays open for the other frames
 	}
 
 	/**
-	 * Recreate the metadata for this existing frame
+	 * Reads the columns and types from R again and makes new metadata from them.
+	 * The sources and the additional types of the columns are kept.
 	 */
 	public void recreateMeta() {
 		String[] colNames = this.builder.getColumnNames();
 		String[] colTypes = this.builder.getColumnTypes();
-		// clean headers
 		HeadersException headerChecker = HeadersException.getInstance();
 		colNames = headerChecker.getCleanHeaders(colNames);
-		// update frame header names in R
-		String rColNames = "";
-		for (int i = 0; i < colNames.length; i++) {
-			rColNames += "\"" + colNames[i] + "\"";
-			if (i < colNames.length - 1) {
-				rColNames += ", ";
-			}
-		}
-		String script = "colnames(" + getName() + ") <- c(" + rColNames + ")";
-		this.builder.evalR(script);
+		this.builder.evalR("colnames(" + getName() + ") <- " + RSyntaxHelper.createStringRColVec(colNames));
 
-		// grab the existing metadata from the frame
+		// keep what R does not know about the columns
 		Map<String, String> additionalDataTypes = this.metaData.getHeaderToAdtlTypeMap();
 		Map<String, List<String>> sources = this.metaData.getHeaderToSources();
 		Map<String, String[]> complexSelectors = this.metaData.getComplexSelectorsMap();
-		// close existing meta
-		// make a new one
-		// load into it
 		this.metaData.close();
 		this.metaData = new OwlTemporalEngineMeta();
 		ImportUtility.parseTableColumnsAndTypesToFlatTable(this.metaData, colNames, colTypes, getName(),
 				additionalDataTypes, sources, complexSelectors);
 
-		// clear the cached info
 		this.clearCachedMetrics();
 		this.clearQueryCache();
 	}
@@ -468,16 +462,19 @@ public class RDataTable extends AbstractTableDataFrame {
 		return DataFrameTypeEnum.R;
 	}
 
+	/**
+	 * Runs SQL on the frame, or runs other text as R commands, one for each line.
+	 *
+	 * @param sql the SQL or the commands
+	 * @return a map with the columns, their types and the data
+	 */
 	@Override
 	public Object querySQL(String sql) {
-		// columns
-		// types
-		// data
+		Map<String, Object> retMap = new HashMap<>();
 		if (sql.trim().toUpperCase().startsWith("SELECT")) {
-			Map<String, Object> retMap = new HashMap<>();
 
 			String tempFrameName = Utility.getRandomString(5);
-			String makeNewFrame = tempFrameName + " <- as.data.table(sqldf(\"" + sql.replace("\"", "\\\"") + "\"));";
+			String makeNewFrame = tempFrameName + " <- as.data.table(sqldf(" + RSyntaxHelper.quote(sql) + "));";
 			String deleteAll = "rm(" + tempFrameName + ")";
 
 			this.builder.getRJavaTranslator().executeEmptyR("library(sqldf);");
@@ -486,37 +483,21 @@ public class RDataTable extends AbstractTableDataFrame {
 			String[] columns = getColumnNames(tempFrameName);
 			String[] types = getColumnTypes(tempFrameName);
 
-			// (frameName + "_dict"); get the dictionary back
 			List<Object[]> retObject = getBulkDataRow(tempFrameName, columns);
-			// will delete later
 			this.builder.getRJavaTranslator().executeEmptyR(deleteAll);
 			Object[] convertedTypeArray = new Object[columns.length];
-			// https://www.tutorialspoint.com/r/r_data_types.htm
 			Map<String, Class<?>> rJMap = getRJMap();
 			for (int columnIndex = 0; columnIndex < columns.length; columnIndex++) {
-				String thisColumn = columns[columnIndex];
-				String thisType = types[columnIndex];
-
-				// convert this to type array
-				// for now will just move this all to string
-				Class<?> javaType = rJMap.get(thisType);
-				if (javaType != null) {
-					convertedTypeArray[columnIndex] = javaType;
-				} else {
-					convertedTypeArray[columnIndex] = java.lang.String.class;
-				}
+				// a column of another type is given as text
+				convertedTypeArray[columnIndex] = rJMap.getOrDefault(types[columnIndex], java.lang.String.class);
 			}
 
 			retMap.put("columns", columns);
 			retMap.put("types", convertedTypeArray);
 			retMap.put("dataArray", retObject);
 
-			return retMap;
 		} else {
-			Map retMap = new HashMap();
-
 			String[] commands = sql.split("\\R");
-			// execute each command and drop the result
 			String[] columns = new String[] { "Command", "Output" };
 			Object[] types = new Object[] { java.lang.String.class, java.lang.String.class };
 
@@ -529,133 +510,93 @@ public class RDataTable extends AbstractTableDataFrame {
 
 				row.add(thisCommand);
 				row.add(output);
-
 				data.add(row);
 			}
 
 			retMap.put("data", data);
 			retMap.put("types", types);
 			retMap.put("columns", columns);
-
-			return retMap;
 		}
+
+		return retMap;
 	}
 
+	/**
+	 * Runs SQL on the frame and writes the rows to a CSV file, or runs other text
+	 * as R commands and writes the output of each one.
+	 *
+	 * @param sql the SQL or the commands
+	 * @return the file
+	 */
 	@Override
 	public Object queryCSV(String sql) {
-		// columns
-		// types
-		// data
 		if (sql.toUpperCase().startsWith("SELECT")) {
-			Map retMap = new HashMap();
-
-			String loadsqlDF = "library(sqldf);";
-			String frameName = Utility.getRandomString(5);
-			File fileName = new File(Utility.getInsightCacheDir(), frameName + ".csv");
-
-			String fileNameStr = fileName.getAbsolutePath().replace("\\", "/");
-
-			String newFrame = "write.csv(sqldf('" + sql + "'), '" + fileNameStr + "')";
-
-			this.builder.getRJavaTranslator().executeEmptyR(loadsqlDF);
-			this.builder.getRJavaTranslator().executeEmptyR(newFrame);
-
-			return fileName;
-		} else {
-			String frameName = Utility.getRandomString(5);
-			File fileName = new File(Utility.getInsightCacheDir(), frameName + ".csv");
-
-			try {
-				PrintWriter bw = new PrintWriter(new FileWriter(fileName));
-				bw.write("Command, Output");
-				bw.println();
-
-				String[] commands = sql.split("\\R");
-				// execute each command and drop the result
-				String[] columns = new String[] { "Command", "Output" };
-				Object[] types = new Object[] { java.lang.String.class, java.lang.String.class };
-
-				List<List<Object>> data = new ArrayList<List<Object>>();
-
-				for (int commandIndex = 0; commandIndex < commands.length; commandIndex++) {
-					List<Object> row = new ArrayList<Object>();
-					String thisCommand = commands[commandIndex];
-					Object output = this.builder.getRJavaTranslator().runRAndReturnOutput(thisCommand);
-
-					bw.write(thisCommand);
-					bw.print(", ");
-					bw.print(output);
-
-					bw.println();
-				}
-				bw.flush();
-				bw.close();
-			} catch (IOException e) {
-				// TODO Auto-generated catch block
-				classLogger.error("Failed to write command output to CSV file {}", fileName, e);
-			}
-
-			return fileName;
+			return writeQuery(sql, "library(sqldf);", "write.csv");
 		}
+		return writeCommandOutput(sql);
 	}
 
+	/**
+	 * Runs SQL on the frame and writes the rows to a file as JSON, or runs other
+	 * text as R commands and writes the output of each one.
+	 *
+	 * @param sql the SQL or the commands
+	 * @return the file
+	 */
 	@Override
 	public Object queryJSON(String sql) {
-		// columns
-		// types
-		// data
 		if (sql.toUpperCase().startsWith("SELECT")) {
-			Map retMap = new HashMap();
-
-			String loadsqlDF = "library(sqldf);library(jsonlite);";
-			String frameName = Utility.getRandomString(5);
-			File fileName = new File(Utility.getInsightCacheDir(), frameName + ".csv");
-
-			String fileNameStr = fileName.getAbsolutePath().replace("\\", "/");
-
-			String newFrame = "write_json(sqldf('" + sql + "'), '" + fileNameStr + "')";
-
-			this.builder.getRJavaTranslator().executeEmptyR(loadsqlDF);
-			this.builder.getRJavaTranslator().executeEmptyR(newFrame);
-
-			return fileName;
-		} else {
-			String frameName = Utility.getRandomString(5);
-			File fileName = new File(Utility.getInsightCacheDir(), frameName + ".csv");
-
-			try {
-				PrintWriter bw = new PrintWriter(new FileWriter(fileName));
-				bw.write("Command, Output");
-				bw.println();
-
-				String[] commands = sql.split("\\R");
-				// execute each command and drop the result
-				String[] columns = new String[] { "Command", "Output" };
-				Object[] types = new Object[] { java.lang.String.class, java.lang.String.class };
-
-				List<List<Object>> data = new ArrayList<List<Object>>();
-
-				for (int commandIndex = 0; commandIndex < commands.length; commandIndex++) {
-					List<Object> row = new ArrayList<Object>();
-					String thisCommand = commands[commandIndex];
-					Object output = this.builder.getRJavaTranslator().runRAndReturnOutput(thisCommand);
-
-					bw.write(thisCommand);
-					bw.print(", ");
-					bw.print(output);
-
-					bw.println();
-				}
-				bw.flush();
-				bw.close();
-			} catch (IOException e) {
-				classLogger.error("Failed to write command output to JSON file {}", fileName, e);
-			}
-
-			return fileName;
+			return writeQuery(sql, "library(sqldf);library(jsonlite);", "write_json");
 		}
+		return writeCommandOutput(sql);
 	}
 
+	/**
+	 * Runs SQL on the frame and lets R write the rows to a file in the insight
+	 * cache.
+	 *
+	 * @param sql       the SQL
+	 * @param libraries the script that loads the packages
+	 * @param function  the function of R that writes the file
+	 * @return the file
+	 */
+	private File writeQuery(String sql, String libraries, String function) {
+		File file = new File(Utility.getInsightCacheDir(), Utility.getRandomString(5) + ".csv");
+		String script = function + "(sqldf(" + RSyntaxHelper.quote(sql) + "), "
+				+ RSyntaxHelper.quotePath(file.getAbsolutePath()) + ")";
+
+		this.builder.getRJavaTranslator().executeEmptyR(libraries);
+		this.builder.getRJavaTranslator().executeEmptyR(script);
+		return file;
+	}
+
+	/**
+	 * Runs each line of a text as an R command and writes the commands with their
+	 * output to a file in the insight cache.
+	 *
+	 * @param commands the commands
+	 * @return the file
+	 */
+	private File writeCommandOutput(String commands) {
+		File file = new File(Utility.getInsightCacheDir(), Utility.getRandomString(5) + ".csv");
+		try (PrintWriter writer = new PrintWriter(new FileWriter(file))) {
+			writer.println("Command, Output");
+			for (String command : commands.split("\\R")) {
+				writer.print(command);
+				writer.print(", ");
+				writer.println(this.builder.getRJavaTranslator().runRAndReturnOutput(command));
+			}
+		} catch (IOException e) {
+			classLogger.error("Failed to write the output of the R commands to {}", file, e);
+		}
+		return file;
+	}
+
+	/**
+	 * Gets the Java classes of the types in R.
+	 *
+	 * @return the Java class by the name of the type in R
+	 */
 	private Map<String, Class<?>> getRJMap() {
 		if (this.rJMap == null) {
 			rJMap = new HashMap<>();
@@ -668,26 +609,27 @@ public class RDataTable extends AbstractTableDataFrame {
 		return rJMap;
 	}
 
+	/**
+	 * Creates a table in R with the rows that the filters of this frame keep.
+	 *
+	 * @return the variable of the table
+	 */
 	@Override
 	public String createVarFrame() {
 		RInterpreter interp = new RInterpreter();
 		SelectQueryStruct qs = getMetaData().getFlatTableQs(true);
-		// add all the frame filter
 		qs.setExplicitFilters(this.grf.copy());
-		// convert to physical
 		qs = QSAliasToPhysicalConverter.getPhysicalQs(qs, this.metaData);
 		interp.setQueryStruct(qs);
 		interp.setDataTableName(this.getName());
 		interp.setColDataTypes(this.metaData.getHeaderToTypeMap());
-		// interp.setAdditionalTypes(this.metaData.getHeaderToAdtlTypeMap());
 		interp.setLogger(this.logger);
-		// need to do this for subqueries where we flush the values into a filter
+		// the values of a subquery are read from the frame and go into a filter
 		interp.setRDataTable(this);
 
 		String query = interp.composeQuery();
 		String newFrame = Utility.getRandomString(6);
 		String command = newFrame + " = " + query;
-		// create the frame
 		builder.getRJavaTranslator().executeEmptyR(command);
 		return newFrame;
 	}
@@ -695,7 +637,6 @@ public class RDataTable extends AbstractTableDataFrame {
 	@Override
 	@Deprecated
 	public void addRow(Object[] cleanCells, String[] headers) {
-		// TODO Auto-generated method stub
-
+		// rows cannot be added one at a time
 	}
 }

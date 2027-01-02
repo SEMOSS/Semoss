@@ -132,7 +132,7 @@ public class RSyntaxHelper {
 	 * @param path the path
 	 * @return the R string
 	 */
-	private static String quotePath(String path) {
+	static String quotePath(String path) {
 		return quote(path.replace("\\", "/"));
 	}
 
@@ -423,7 +423,7 @@ public class RSyntaxHelper {
 		// update frame header names in R
 		String rColNames = "";
 		for (int i = 0; i < colNames.length; i++) {
-			rColNames += "\"" + colNames[i] + "\"";
+			rColNames += quote(colNames[i]);
 			if (i < colNames.length - 1) {
 				rColNames += ", ";
 			}
@@ -443,8 +443,8 @@ public class RSyntaxHelper {
 	 */
 	public static String alterColumnName(String tableName, String oldHeader, String newHeader) {
 		StringBuilder str = new StringBuilder();
-		str.append("colnames(" + tableName + ")[which(names(" + tableName + ") == \"" + oldHeader + "\")] <- \""
-				+ newHeader + "\";");
+		str.append("colnames(" + tableName + ")[which(names(" + tableName + ") == " + quote(oldHeader) + ")] <- "
+				+ quote(newHeader) + ";");
 		return str.toString();
 	}
 
@@ -985,7 +985,7 @@ public class RSyntaxHelper {
 			int counter = 0;
 			int numCols = tableCols.size();
 			for (String colName : tableCols) {
-				builder.append("\"").append(colName).append("\"");
+				builder.append(quote(colName));
 				if (counter + 1 != numCols) {
 					builder.append(",");
 				}

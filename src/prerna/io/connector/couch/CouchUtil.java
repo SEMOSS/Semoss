@@ -29,6 +29,7 @@ package prerna.io.connector.couch;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UnsupportedEncodingException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -43,7 +44,6 @@ import org.apache.commons.codec.binary.Base64;
 import org.apache.commons.fileupload2.core.FileItem;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
-import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.http.Header;
 import org.apache.http.HttpEntity;
@@ -89,6 +89,12 @@ import prerna.util.insight.InsightUtility;
  * databases, projects, and insights. One should verify that CouchDB is enabled
  * before using this class via the
  * <a href="#{@link}">{@link CouchUtil#COUCH_ENABLED}</a> flag.
+ * <p>
+ * The database has to exist already. It is created as a partitioned database
+ * ({@code PUT /<name>?partitioned=true}) with three partitioned JSON indexes
+ * ({@code POST /<name>/_index}): {@code database-index} on {@code database},
+ * {@code project-index} on {@code project}, and {@code insight-index} on
+ * {@code project} and {@code insight}.
  */
 public class CouchUtil {
 
@@ -344,8 +350,11 @@ public class CouchUtil {
 			}
 
 			String attachmentName = "image." + imageFile.getContentType().split("/")[1];
-			updateDocument(documentId, revisionId, docJson, attachmentName, imageFile.getContentType(),
-					IOUtils.toByteArray(imageFile.getInputStream()), true);
+			byte[] image;
+			try (InputStream imageStream = imageFile.getInputStream()) {
+				image = imageStream.readAllBytes();
+			}
+			updateDocument(documentId, revisionId, docJson, attachmentName, imageFile.getContentType(), image, true);
 		} catch (IOException e) {
 			classLogger.error("Failed to upload image content to Couch partition '{}'.", partitionId, e);
 			throw new CouchException("Error processing upload");
@@ -832,58 +841,4 @@ public class CouchUtil {
 					String.format("Error during CouchDB request. Request URI: %s", request.getURI().toString()));
 		}
 	}
-
-	/*
-	 * Run this to init a new database in couch: public static void main(String[]
-	 * args) throws Exception { // (re-)initialize a DB on localhost
-	 * 
-	 * String couchEndpoint = "http://localhost:5984/"; String dbName = "userfiles";
-	 * String creds = "Basic " + new
-	 * String(Base64.encodeBase64("admin:admin".getBytes(StandardCharsets.ISO_8859_1
-	 * )));
-	 * 
-	 * // strong arm the credentials into the class Field field =
-	 * CouchUtil.class.getDeclaredField("COUCH_AUTH"); Field modifiers =
-	 * Field.class.getDeclaredField("modifiers"); boolean modifiersAccessible =
-	 * modifiers.isAccessible(); modifiers.setAccessible(true);
-	 * modifiers.setInt(field, field.getModifiers() & ~Modifier.FINAL);
-	 * field.setAccessible(true); field.set(null, creds);
-	 * field.setAccessible(false); modifiers.setAccessible(modifiersAccessible);
-	 * 
-	 * // delete if exists HttpDelete dbDelete = new HttpDelete(couchEndpoint +
-	 * dbName); try { executeRequest(dbDelete);
-	 * System.out.println("Successfully deleted database " + dbName); } catch
-	 * (CouchException e) { if(e.getStatusCode() != HttpStatus.SC_NOT_FOUND) {
-	 * System.out.println("Failed to delete database: " + e); throw e; }
-	 * System.out.println("Database doesn't exist to delete"); }
-	 * 
-	 * // create a partitioned DB HttpPut dbCreate = new HttpPut(couchEndpoint +
-	 * dbName + "?partitioned=true"); try { executeRequest(dbCreate);
-	 * System.out.println("Successfully created database " + dbName); } catch
-	 * (CouchException e) { System.out.println("Failed to create database: " + e);
-	 * throw e; }
-	 * 
-	 * // add indexes for database, project, and insight & project field selectors
-	 * String indexEndpoint = couchEndpoint + dbName + "/_index"; String
-	 * indexBodyTemplate =
-	 * "{\"index\": {\"fields\": [%s]}, \"name\": \"%s-index\", \"type\": \"json\", \"partitioned\": true}"
-	 * ; try { HttpPost indexCreate = new HttpPost(indexEndpoint);
-	 * indexCreate.addHeader("Content-Type", "application/json");
-	 * 
-	 * indexCreate.setEntity(new StringEntity(String.format(indexBodyTemplate,
-	 * "\"database\"", "database"))); executeRequest(indexCreate);
-	 * System.out.println("Successfully created database index");
-	 * 
-	 * indexCreate.setEntity(new StringEntity(String.format(indexBodyTemplate,
-	 * "\"project\"", "project"))); executeRequest(indexCreate);
-	 * System.out.println("Successfully created project index");
-	 * 
-	 * indexCreate.setEntity(new StringEntity(String.format(indexBodyTemplate,
-	 * "\"project\", \"insight\"", "insight"))); executeRequest(indexCreate);
-	 * System.out.println("Successfully created insight index"); } catch
-	 * (CouchException e) { System.out.println("Failed to create all indexes: "+ e);
-	 * throw e; }
-	 * 
-	 * }
-	 */
 }

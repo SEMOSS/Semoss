@@ -42,7 +42,6 @@ import org.apache.logging.log4j.Logger;
 import prerna.algorithm.api.SemossDataType;
 import prerna.auth.User;
 import prerna.date.SemossDate;
-import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IDatabaseEngine.ACTION_TYPE;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
@@ -57,6 +56,7 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.ConnectionUtils;
 import prerna.util.UploadInputUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
@@ -130,9 +130,6 @@ public class RdbmsUploadTableDataReactor extends AbstractDatabaseUploadFileReact
 		} else {
 			tableName = RDBMSEngineCreationHelper.cleanTableName(tableName).toUpperCase();
 		}
-		// TODO: if not defined and filename is used, just clean it up...
-		// TODO: if not defined and filename is used, just clean it up...
-		// TODO: if not defined and filename is used, just clean it up...
 
 		// make sure tablename is valid
 		if (!Utility.validateName(tableName)) {
@@ -193,25 +190,26 @@ public class RdbmsUploadTableDataReactor extends AbstractDatabaseUploadFileReact
 			sqlTypes = RdbmsUploadReactorUtility.createNewTable((IRDBMSEngine) this.database, tableName, uniqueRowId,
 					headers, types, replace);
 		} catch (Exception e) {
-			classLogger.error("Error occurred while creating new RDBMS table during CSV upload: {}", e.getMessage(), e);
+			classLogger.error("Failed to create table {} for the CSV file", Utility.cleanLogString(tableName), e);
 			throw new SemossPixelException(new NounMetadata("Error occurred during upload", PixelDataType.CONST_STRING,
 					PixelOperationType.ERROR));
 		}
 		logger.info("Done create table");
-		bulkInsertFile(this.database, this.helper, tableName, headers, types, additionalTypes, clean);
+		bulkInsertFile((IRDBMSEngine) this.database, this.helper, tableName, headers, types, additionalTypes, clean);
 		RdbmsUploadReactorUtility.addIndex((IRDBMSEngine) this.database, tableName, uniqueRowId);
 		logger.info("{}. Complete", stepCounter);
 		stepCounter++;
 
 		logger.info("{}. Start generating database metadata", stepCounter);
-		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
-		RdbmsUploadReactorUtility.generateTableMetadata(owlEngine, tableName, uniqueRowId, headers, sqlTypes,
-				additionalTypes);
-		UploadUtilities.insertFlatOwlMetadata(owlEngine, tableName, headers,
-				UploadInputUtility.getCsvDescriptions(this.store), UploadInputUtility.getCsvLogicalNames(this.store));
-		owlEngine.commit();
-		owlEngine.export();
-		owlEngine.close();
+		try (WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL()) {
+			RdbmsUploadReactorUtility.generateTableMetadata(owlEngine, tableName, uniqueRowId, headers, sqlTypes,
+					additionalTypes);
+			UploadUtilities.insertFlatOwlMetadata(owlEngine, tableName, headers,
+					UploadInputUtility.getCsvDescriptions(this.store),
+					UploadInputUtility.getCsvLogicalNames(this.store));
+			owlEngine.commit();
+			owlEngine.export();
+		}
 		logger.info("{}. Complete", stepCounter);
 		stepCounter++;
 	}
@@ -273,34 +271,36 @@ public class RdbmsUploadTableDataReactor extends AbstractDatabaseUploadFileReact
 				sqlTypes = RdbmsUploadReactorUtility.createNewTable((IRDBMSEngine) this.database, tableToInsertInto,
 						uniqueRowId, headers, types, replace);
 			} catch (Exception e) {
-				classLogger.error("Error occurred while creating new RDBMS table when adding to existing database: {}",
-						e.getMessage(), e);
+				classLogger.error("Failed to create table {} in the existing database",
+						Utility.cleanLogString(tableToInsertInto), e);
 				throw new SemossPixelException(new NounMetadata("Error occurred during upload",
 						PixelDataType.CONST_STRING, PixelOperationType.ERROR));
 			}
 			logger.info("Done create table");
-			bulkInsertFile(this.database, this.helper, tableToInsertInto, headers, types, additionalTypes, clean);
+			bulkInsertFile((IRDBMSEngine) this.database, this.helper, tableToInsertInto, headers, types,
+					additionalTypes, clean);
 			RdbmsUploadReactorUtility.addIndex((IRDBMSEngine) this.database, tableToInsertInto, uniqueRowId);
 			logger.info("{}. Complete", stepCounter);
 			stepCounter++;
 
 			logger.info("{}. Start generating database metadata...", stepCounter);
-			WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
-			RdbmsUploadReactorUtility.generateTableMetadata(owlEngine, tableToInsertInto, uniqueRowId, headers,
-					sqlTypes, additionalTypes);
-			UploadUtilities.insertFlatOwlMetadata(owlEngine, tableToInsertInto, headers,
-					UploadInputUtility.getCsvDescriptions(this.store),
-					UploadInputUtility.getCsvLogicalNames(this.store));
-			owlEngine.commit();
-			owlEngine.export();
-			owlEngine.close();
+			try (WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL()) {
+				RdbmsUploadReactorUtility.generateTableMetadata(owlEngine, tableToInsertInto, uniqueRowId, headers,
+						sqlTypes, additionalTypes);
+				UploadUtilities.insertFlatOwlMetadata(owlEngine, tableToInsertInto, headers,
+						UploadInputUtility.getCsvDescriptions(this.store),
+						UploadInputUtility.getCsvLogicalNames(this.store));
+				owlEngine.commit();
+				owlEngine.export();
+			}
 			logger.info("{}. Complete", stepCounter);
 			stepCounter++;
 
 		} else {
 			logger.info("Found table {} that holds similar data! Will insert into this table",
 					Utility.cleanLogString(tableToInsertInto));
-			bulkInsertFile(this.database, this.helper, tableToInsertInto, headers, types, additionalTypes, clean);
+			bulkInsertFile((IRDBMSEngine) this.database, this.helper, tableToInsertInto, headers, types,
+					additionalTypes, clean);
 		}
 	}
 
@@ -336,8 +336,8 @@ public class RdbmsUploadTableDataReactor extends AbstractDatabaseUploadFileReact
 	 * @param classLogger
 	 * @throws IOException
 	 */
-	private void bulkInsertFile(IDatabaseEngine database, CSVFileHelper helper, final String TABLE_NAME,
-			String[] headers, SemossDataType[] types, String[] additionalTypes, boolean clean) throws IOException {
+	private void bulkInsertFile(IRDBMSEngine database, CSVFileHelper helper, final String TABLE_NAME, String[] headers,
+			SemossDataType[] types, String[] additionalTypes, boolean clean) throws IOException {
 
 		// now we need to loop through the csv data and cast to the appropriate type and
 		// insert
@@ -476,10 +476,13 @@ public class RdbmsUploadTableDataReactor extends AbstractDatabaseUploadFileReact
 			ps.executeBatch(); // insert any remaining records
 			logger.info("Finished");
 			logger.info("Completed {} number of rows", count);
-			ps.close();
+			// a connection from a pool is given back below, so its rows are committed here
+			if (database.isConnectionPooling() && !ps.getConnection().getAutoCommit()) {
+				ps.getConnection().commit();
+			}
 		} catch (SQLException e) {
-			classLogger.error("Error occurred while bulk inserting CSV data into table '{}': {}", TABLE_NAME,
-					e.getMessage(), e);
+			classLogger.error("Failed to insert the rows of the CSV file into table {}",
+					Utility.cleanLogString(TABLE_NAME), e);
 			String errorMessage = "";
 			if (nextRow == null) {
 				errorMessage = "Error occurred while performing insert on csv row number = " + count;
@@ -488,6 +491,8 @@ public class RdbmsUploadTableDataReactor extends AbstractDatabaseUploadFileReact
 						+ Arrays.toString(nextRow);
 			}
 			throw new IOException(errorMessage);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(database, ps);
 		}
 	}
 
@@ -546,46 +551,4 @@ public class RdbmsUploadTableDataReactor extends AbstractDatabaseUploadFileReact
 		return existingTableNameToInsert;
 	}
 
-	///////////////////////////////////////////////////////////////////
-	///////////////////////////////////////////////////////////////////
-	///////////////////////////////////////////////////////////////////
-	///////////////////////////////////////////////////////////////////
-
-//	public static void main(String[] args) throws Exception {
-//		TestUtilityMethods.loadDIHelper("C:\\workspace\\Semoss_Dev\\RDF_Map.prop");
-//		String databaseProp = "C:\\workspace\\Semoss_Dev\\db\\LocalMasterDatabase.smss";
-//		IDatabase coreDatabase = new RDBMSNativeEngine();
-//		coreDatabase.setEngineId("LocalMasterDatabase");
-//		coreDatabase.open(engineProp);
-//		coreDatabase.setEngineId("LocalMasterDatabase");
-//		DIHelper.getInstance().setLocalProperty("LocalMasterDatabase", coreDatabase);
-//
-//		String filePath = "C:/Users/SEMOSS/Desktop/Movie Data.csv";
-//
-//		Insight in = new Insight();
-//		PixelPlanner planner = new PixelPlanner();
-//		planner.setVarStore(in.getVarStore());
-//		in.getVarStore().put("$JOB_ID", new NounMetadata("test", PixelDataType.CONST_STRING));
-//		in.getVarStore().put("$INSIGHT_ID", new NounMetadata("test", PixelDataType.CONST_STRING));
-//
-//		RdbmsUploadTableReactor reactor = new RdbmsUploadTableReactor();
-//		reactor.setInsight(in);
-//		reactor.setPixelPlanner(planner);
-//		NounStore nStore = reactor.getNounStore();
-//		// database name struct
-//		{
-//			GenRowStruct struct = new GenRowStruct();
-//			struct.add(new NounMetadata("ztest" + Utility.getRandomString(6), PixelDataType.CONST_STRING));
-//			nStore.addNoun(ReactorKeysEnum.DATABASE.getKey(), struct);
-//		}
-//		// file path
-//		{
-//			GenRowStruct struct = new GenRowStruct();
-//			struct.add(new NounMetadata(filePath, PixelDataType.CONST_STRING));
-//			nStore.addNoun(ReactorKeysEnum.FILE_PATH.getKey(), struct);
-//		}
-//
-//		reactor.In();
-//		reactor.execute();
-//	}
 }

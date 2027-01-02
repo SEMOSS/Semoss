@@ -66,8 +66,7 @@ public class EncodeColumnReactor extends AbstractFrameReactor {
 		columns.toArray(columnsToUpdate);
 
 		String frameName = frame.getName();
-		PreparedStatement statement = frame.getBuilder().hashColumn(frameName, columnsToUpdate);
-		try {
+		try (PreparedStatement statement = frame.getBuilder().hashColumn(frameName, columnsToUpdate)) {
 			for (int i = 0; i < columns.size(); i++) {
 				String col = columns.get(i);
 				String query = frame.getQueryUtil().modColumnType(frameName, col, "VARCHAR");

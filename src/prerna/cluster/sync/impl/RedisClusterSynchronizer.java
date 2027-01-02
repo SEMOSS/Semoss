@@ -32,9 +32,6 @@ import java.util.List;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-
 import prerna.cluster.sync.IClusterSynchronizer;
 import prerna.cluster.util.ClusterSyncMethod;
 import prerna.redis.RedisConnectionConfig;
@@ -56,7 +53,6 @@ public class RedisClusterSynchronizer implements IClusterSynchronizer {
 	private static final long RESUBSCRIBE_BACKOFF_MS = 5000L;
 
 	private UnifiedJedis client;
-	private Gson gson = new GsonBuilder().disableHtmlEscaping().create();
 
 	/**
 	 * Creates a synchronizer and immediately initializes Redis connectivity
@@ -124,7 +120,7 @@ public class RedisClusterSynchronizer implements IClusterSynchronizer {
 								// does not collide with the blocking subscriber connection
 								{
 									String json = client.get(channel + "/" + message);
-									ClusterSyncEvent syncEvent = gson.fromJson(json, ClusterSyncEvent.class);
+									ClusterSyncEvent syncEvent = ClusterSyncEvent.fromJson(json);
 									String updatedByNodeId = syncEvent.getNodeId();
 									// double check this host is not the one that pushed the message
 									if (CONTAINER_IP.equals(updatedByNodeId)) {
@@ -190,7 +186,7 @@ public class RedisClusterSynchronizer implements IClusterSynchronizer {
 	private void performWrite(String channel, String engineId, ClusterSyncMethod method, Object... params) {
 		String key = channel + "/" + engineId;
 		ClusterSyncEvent syncEvent = new ClusterSyncEvent(CONTAINER_IP, key, method.getWireName(), params);
-		client.set(key, gson.toJson(syncEvent));
+		client.set(key, syncEvent.toJson());
 		client.publish(channel, engineId);
 	}
 

@@ -27,13 +27,20 @@
  *******************************************************************************/
 package prerna.reactor.imports;
 
+import java.io.Closeable;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.apache.commons.io.IOUtils;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import prerna.algorithm.api.ITableDataFrame;
+import prerna.ds.OwlTemporalEngineMeta;
 import prerna.engine.api.IHeadersDataRow;
 import prerna.om.Insight;
 import prerna.query.querystruct.SelectQueryStruct;
@@ -41,71 +48,118 @@ import prerna.query.querystruct.selectors.IQuerySelector;
 import prerna.sablecc2.om.Join;
 import prerna.util.ArrayUtilityMethods;
 
+/**
+ * Holds what the importers of the different types of frames share: the insight,
+ * closing the rows, and the handling of column names when rows are joined with
+ * a frame. In a join, the left table is the frame and the right table has the
+ * new rows.
+ */
 public abstract class AbstractImporter implements IImporter {
 
+	private static final Logger classLogger = LogManager.getLogger(AbstractImporter.class);
+
 	protected Insight in = null;
-	
+
 	@Override
 	public void setInsight(Insight in) {
 		this.in = in;
 	}
-	
+
 	/**
-	 * Perform to see if the string v is contained within the set taking into consideration an ignore set
-	 * @param v
-	 * @param set
-	 * @param ignoreSet
-	 * @return
+	 * Closes the rows of an import. An import that fails, or that refuses the rows,
+	 * stops before the last row, so they can still be open.
+	 *
+	 * @param rows  the rows
+	 * @param frame the frame that the rows are for
+	 */
+	protected static void closeSource(Iterator<IHeadersDataRow> rows, ITableDataFrame frame) {
+		if (rows instanceof Closeable source) {
+			IOUtils.closeQuietly(source,
+					e -> classLogger.error("Failed to close the source of frame {}", frame.getName(), e));
+		}
+	}
+
+	/**
+	 * Finds a name in a set without looking at upper and lower case.
+	 *
+	 * @param v         the name to find
+	 * @param set       the names to search
+	 * @param ignoreSet the names of the set to skip
+	 * @return the name as the set has it, or null when it is not there
 	 */
 	protected static String setIgnoreCaseMatch(String v, Set<String> set, Set<String> ignoreSet) {
-		for(String s : set) {
-			if(ignoreSet.contains(s)) {
+		for (String s : set) {
+			if (ignoreSet.contains(s)) {
 				continue;
 			}
-			if(s.equalsIgnoreCase(v)) {
+			if (s.equalsIgnoreCase(v)) {
 				return s;
 			}
 		}
 		return null;
 	}
-	
+
 	/**
-	 * Get the set of join columns we are using on the new table that is generated
-	 * @param joins
-	 * @return
+	 * Names the frame column of each join by its alias, which is its name in the
+	 * rows that the frame returns.
+	 *
+	 * @param joins the joins, which have the unique name of the column
+	 * @param meta  the metadata of the frame
+	 * @return the joins with the alias. A column that the metadata has no alias for
+	 *         keeps its name.
+	 */
+	protected static List<Join> getJoinsByAlias(List<Join> joins, OwlTemporalEngineMeta meta) {
+		List<Join> aliasJoins = new ArrayList<>();
+		for (Join join : joins) {
+			String alias = meta.getAliasFromUniqueName(join.getLColumn());
+			aliasJoins.add(alias == null ? join
+					: new Join(alias, join.getJoinType(), join.getRColumn(), join.getComparator(),
+							join.getJoinRelName()));
+		}
+		return aliasJoins;
+	}
+
+	/**
+	 * Gets the columns of the new rows that the joins use.
+	 *
+	 * @param joins the joins
+	 * @return the names of the columns, without the name of their table
 	 */
 	protected static Set<String> getRightJoinColumns(List<Join> joins) {
 		Set<String> rightTableJoinCols = new HashSet<String>();
 		int numJoins = joins.size();
-		for(int jIdx = 0; jIdx < numJoins; jIdx++) {
+		for (int jIdx = 0; jIdx < numJoins; jIdx++) {
 			Join j = joins.get(jIdx);
 			String rightTableJoinCol = j.getRColumn();
-			if(rightTableJoinCol.contains("__")) {
+			if (rightTableJoinCol.contains("__")) {
 				rightTableJoinCol = rightTableJoinCol.split("__")[1];
 			}
-			
-			// keep track of join columns on the right table
 			rightTableJoinCols.add(rightTableJoinCol);
 		}
 		return rightTableJoinCols;
 	}
-	
+
 	/**
-	 * Update the frame meta based on a 
-	 * @param dataframe
-	 * @param qs
-	 * @param it
-	 * @param joins
-	 * @param rightTableAlias
+	 * Adds the new columns to the metadata of a frame after a join. A column that
+	 * got another name in the join also gets that name in the query structure.
+	 *
+	 * @param dataframe       the frame that has the joined rows
+	 * @param qs              the query structure of the new rows
+	 * @param it              the iterator of the new rows, which only gives the
+	 *                        names and types of the columns here and can be closed
+	 * @param joins           the joins
+	 * @param rightTableAlias the name in the frame for each new column that was
+	 *                        renamed, by its name in the query structure
 	 */
-	protected static void updateMetaWithAlias(ITableDataFrame dataframe, SelectQueryStruct qs, Iterator<IHeadersDataRow> it, List<Join> joins, Map<String, String> rightTableAlias) {
-		for(String rightCol : rightTableAlias.keySet()) {
+	protected static void updateMetaWithAlias(ITableDataFrame dataframe, SelectQueryStruct qs,
+			Iterator<IHeadersDataRow> it, List<Join> joins, Map<String, String> rightTableAlias) {
+		for (String rightCol : rightTableAlias.keySet()) {
 			List<IQuerySelector> selectors = qs.getSelectors();
 			int numSelectors = selectors.size();
-			for(int i = 0; i < numSelectors; i++) {
+			for (int i = 0; i < numSelectors; i++) {
 				IQuerySelector selector = selectors.get(i);
-				String alias =  selector.getAlias();
-				if(alias.equals(rightCol)) {
+				String alias = selector.getAlias();
+				if (alias.equals(rightCol)) {
 					selector.setAlias(rightTableAlias.get(rightCol));
 				}
 			}
@@ -113,39 +167,29 @@ public abstract class AbstractImporter implements IImporter {
 		ImportUtility.parseQueryStructToFlatTableWithJoin(dataframe, qs, dataframe.getName(), it, joins);
 		dataframe.syncHeaders();
 	}
-	
+
 	/**
-	 * Determine if all the headers are taken into consideration within the iterator
-	 * This helps to determine if we need to perform an insert vs. an update query to fill the frame
-	 * @param headers1				The original set of headers in the frame
-	 * @param headers2				The new set of headers from the iterator
-	 * @param joins					Needs to take into consideration the joins since we can join on 
-	 * 								columns that do not have the same names
-	 * @return
+	 * Checks whether a frame has all of the new columns already. The new rows can
+	 * then update the rows of the frame instead of adding columns to them. A column
+	 * that the frame does not have only counts when every join is on that column,
+	 * because the two columns of a join can have different names.
+	 *
+	 * @param startHeaders the columns of the frame
+	 * @param newHeaders   the columns of the new rows
+	 * @param joins        the joins
+	 * @return true if no column has to be added
 	 */
 	protected static boolean allHeadersAccounted(String[] startHeaders, String[] newHeaders, List<Join> joins) {
 		int newHeadersSize = newHeaders.length;
-		for(int i = 0; i <  newHeadersSize; i++) {
-			// need each of the new headers to be included in the start headers
-			if(!ArrayUtilityMethods.arrayContainsValue(startHeaders, newHeaders[i])) {
-				// need to account for join 
-				for(Join join : joins) {
-					String startNode = join.getLColumn();
-					if(startNode.contains("__")) {
-						startNode = startNode.split("__")[1];
-					}
-					String endNode = join.getRColumn();
-					if(newHeaders[i].equalsIgnoreCase(endNode)) {
-						continue;
-					} else {
+		for (int i = 0; i < newHeadersSize; i++) {
+			if (!ArrayUtilityMethods.arrayContainsValue(startHeaders, newHeaders[i])) {
+				for (Join join : joins) {
+					if (!newHeaders[i].equalsIgnoreCase(join.getRColumn())) {
 						return false;
 					}
 				}
 			}
 		}
-		// we were able to iterate through all the new headers
-		// and each one exists in the starting headers
-		// so all of them are taking into consideration
 		return true;
 	}
 

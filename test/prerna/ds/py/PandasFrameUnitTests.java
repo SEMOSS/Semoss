@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.ds.py;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -35,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -42,6 +44,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -66,13 +69,16 @@ import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 
 import prerna.algorithm.api.DataFrameTypeEnum;
 import prerna.algorithm.api.SemossDataType;
 import prerna.cache.CachePropFileFrameObject;
+import prerna.ds.util.flatfile.CsvFileIterator;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.query.interpreters.PandasInterpreter;
+import prerna.query.querystruct.CsvQueryStruct;
 import prerna.util.Utility;
 
 class PandasFrameUnitTests {
@@ -1453,7 +1459,7 @@ class PandasFrameUnitTests {
 				frame.querySQL("SELECT * FROM data");
 
 				// Verify the py commands were executed
-				verify(mockTranslator).runEmptyPy(eq(""), contains("pd.read_sql"), contains("dtypes.to_dict"),
+				verify(mockTranslator).runEmptyPy(contains("pd.read_sql"), contains("dtypes.to_dict"),
 						contains("to_dict('split')"), contains("_dict['types']"));
 				// Verify cleanup
 				verify(mockTranslator).runEmptyPy(startsWith("del tf"));
@@ -1479,7 +1485,7 @@ class PandasFrameUnitTests {
 				frame.querySQL("SELECT * FROM t WHERE x &gt; 5");
 
 				// The SQL that gets built should have unescaped HTML
-				verify(mockTranslator).runEmptyPy(anyString(), contains("> 5"), anyString(), anyString(), anyString());
+				verify(mockTranslator).runEmptyPy(contains("> 5"), anyString(), anyString(), anyString());
 			}
 		}
 	}
@@ -1689,6 +1695,125 @@ class PandasFrameUnitTests {
 			// Even if openCacheMeta fails, verify the frame name was set
 			// (openCacheMeta sets frameName before loading OWL)
 			assertEquals("loadedFrame", frame.getName());
+		}
+	}
+
+	@Nested
+	class AddRowsTests {
+
+		private final Map<String, SemossDataType> types = Map.of("a", SemossDataType.STRING);
+
+		@TempDir
+		Path cacheDir;
+
+		private CsvFileIterator csvIterator(Map<String, String> newHeaders, String... headers) {
+			CsvQueryStruct qs = new CsvQueryStruct();
+			qs.setNewHeaderNames(newHeaders);
+			qs.setColumnTypes(new HashMap<>());
+			CsvFileIterator it = mock(CsvFileIterator.class);
+			when(it.getQs()).thenReturn(qs);
+			when(it.getFileLocation()).thenReturn("data.csv");
+			when(it.getHeaders()).thenReturn(headers);
+			return it;
+		}
+
+		private IRawSelectWrapper queryIterator() {
+			IRawSelectWrapper it = mock(IRawSelectWrapper.class);
+			when(it.getHeaders()).thenReturn(new String[] { "a" });
+			when(it.getTypes()).thenReturn(new SemossDataType[] { SemossDataType.STRING });
+			return it;
+		}
+
+		private MockedStatic<Utility> utilityWithCacheDir() {
+			MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS);
+			utilMock.when(Utility::getInsightCacheDir).thenReturn(cacheDir.toString());
+			utilMock.when(() -> Utility.getDIHelperProperty(any())).thenReturn(null);
+			return utilMock;
+		}
+
+		@Test
+		void loadingACsvFileClosesItsIterator() throws Exception {
+			CsvFileIterator it = csvIterator(null, "a");
+			when(mockTranslator.getColumns("tmp")).thenReturn(new String[] { "a" });
+
+			try (MockedStatic<Utility> utilMock = utilityWithCacheDir()) {
+				new PandasFrame("myFrame", mockTranslator).addRowsViaIterator(it, "tmp", types);
+			}
+
+			verify(it).close();
+		}
+
+		@Test
+		void aLoadThatFailsClosesItsIterator() throws Exception {
+			CsvFileIterator it = csvIterator(null, "a");
+			when(mockTranslator.getColumns("tmp")).thenThrow(new IllegalStateException("Python error"));
+			PandasFrame frame = new PandasFrame("myFrame", mockTranslator);
+
+			try (MockedStatic<Utility> utilMock = utilityWithCacheDir()) {
+				assertThrows(IllegalStateException.class, () -> frame.addRowsViaIterator(it, "tmp", types));
+			}
+
+			verify(it).close();
+		}
+
+		@Test
+		void aRenamedCsvColumnGetsItsNewName() {
+			CsvFileIterator it = csvIterator(Map.of("NewName", "OldName"), "NewName", "b");
+			when(mockTranslator.getColumns("tmp")).thenReturn(new String[] { "OldName", "b" });
+
+			try (MockedStatic<Utility> utilMock = utilityWithCacheDir()) {
+				new PandasFrame("myFrame", mockTranslator).addRowsViaIterator(it, "tmp", types);
+			}
+
+			verify(mockTranslator).runEmptyPy(contains("'OldName', 'b'"), eq("tmp.columns=['NewName','b']"),
+					anyString());
+			assertArrayEquals(new String[] { "NewName", "b" }, it.getHeaders());
+		}
+
+		@Test
+		void aQueryWithoutRowsMakesAnEmptyTableAndLeavesTheFrame() throws Exception {
+			IRawSelectWrapper it = queryIterator();
+			when(mockTranslator.getLong("tmp.shape[0]")).thenReturn(0L);
+
+			try (MockedStatic<Utility> utilMock = utilityWithCacheDir()) {
+				new PandasFrame("myFrame", mockTranslator).addRowsViaIterator(it, "tmp", types);
+			}
+
+			verify(mockTranslator).runScript("tmp = pd.DataFrame(columns = ['a'])");
+			verify(mockTranslator, never()).runScript(startsWith("myFrame = "));
+			verify(it).close();
+		}
+
+		@Test
+		void theFileThatPythonReadsIsDeletedWhenTheLoadFails() throws Exception {
+			IRawSelectWrapper it = queryIterator();
+			when(mockTranslator.getLong("tmp.shape[0]")).thenThrow(new IllegalStateException("Python error"));
+			PandasFrame frame = new PandasFrame("myFrame", mockTranslator);
+
+			try (MockedStatic<Utility> utilMock = utilityWithCacheDir()) {
+				assertThrows(IllegalStateException.class, () -> frame.addRowsViaIterator(it, "tmp", types));
+			}
+
+			assertEquals(0, cacheDir.toFile().list().length);
+			verify(it).close();
+		}
+	}
+
+	@Nested
+	class SqlQuotingTests {
+
+		@Test
+		void sqlWithQuotesAndSeveralLinesIsOneTextInPython() {
+			PandasFrame frame = new PandasFrame("myFrame", mockTranslator);
+			frame.sqliteConnectionName = "test_conn";
+			when(mockTranslator.runScript(anyString()))
+					.thenReturn(new HashMap<>(Map.of("types", new HashMap<>(), "columns", new ArrayList<>())));
+
+			String sql = "SELECT \"a\" FROM myFrame\nWHERE a = 'x\\y'";
+			frame.querySQL(sql);
+
+			verify(mockTranslator).runEmptyPy(contains("pd.read_sql(" + PyUtils.pyQuote(sql) + ", test_conn)"),
+					anyString(), anyString(), anyString());
 		}
 	}
 }

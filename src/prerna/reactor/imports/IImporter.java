@@ -31,30 +31,63 @@ import java.util.List;
 
 import prerna.algorithm.api.ITableDataFrame;
 import prerna.ds.OwlTemporalEngineMeta;
+import prerna.ds.nativeframe.NativeFrame;
 import prerna.om.Insight;
 import prerna.sablecc2.om.Join;
 
+/**
+ * Loads rows into a frame. Each type of frame has its own importer, and
+ * {@link ImportFactory} picks the one for a frame.
+ *
+ * <p>
+ * An importer is created with the frame, the query structure that describes the
+ * columns, and the iterator that gives the rows. Without an iterator, the
+ * importer runs the query structure to get the rows. The rows are read once and
+ * their iterator is closed afterwards, so each import needs an importer of its
+ * own.
+ *
+ * <p>
+ * A {@link NativeFrame} holds a query instead of rows. Its importer adds the
+ * query structure to that query, and neither reads nor closes the iterator.
+ */
 public interface IImporter {
 
 	/**
-	 * Insert new data into the frame
+	 * Adds the rows to the frame. The names and types of the columns come from the
+	 * query structure.
+	 *
+	 * @throws Exception if the rows cannot be loaded
 	 */
 	void insertData() throws Exception;
-	
+
 	/**
-	 * Insert new data with the given meta
+	 * Adds the rows to the frame, with metadata that describes the columns already.
+	 * A copy of a frame uses this to keep the metadata of the frame it is made
+	 * from.
+	 *
+	 * @param metaData the columns of the frame with their types and relationships,
+	 *                 which replaces the metadata that the frame has
+	 * @throws Exception if the rows cannot be loaded
 	 */
 	void insertData(OwlTemporalEngineMeta metaData) throws Exception;
-	
+
 	/**
-	 * Merge new data with existing frame data
+	 * Joins the rows with the rows that the frame has already.
+	 *
+	 * @param joins the columns to join on, with the type of each join
+	 * @return the frame with the joined rows. This is the same frame, except when a
+	 *         native frame is merged with data from outside its database. The
+	 *         joined rows are then in a new R frame.
+	 * @throws Exception if the rows cannot be loaded or joined
 	 */
 	ITableDataFrame mergeData(List<Join> joins) throws Exception;
 
 	/**
-	 * Set the insight for the importer
-	 * @param in
+	 * Sets the insight that the frame belongs to. The importer of a native frame
+	 * needs it to create an R frame in {@link #mergeData(List)}.
+	 *
+	 * @param in the insight
 	 */
 	void setInsight(Insight in);
-	
+
 }

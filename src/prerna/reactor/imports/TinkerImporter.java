@@ -59,6 +59,11 @@ import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
 
+/**
+ * Loads rows into a graph frame. The values of a row become nodes, and the edge
+ * map gives the columns whose nodes are connected: for each column, the columns
+ * that its node points to.
+ */
 public class TinkerImporter extends AbstractImporter {
 
 	private static final Logger classLogger = LogManager.getLogger(TinkerImporter.class);
@@ -67,29 +72,32 @@ public class TinkerImporter extends AbstractImporter {
 	private SelectQueryStruct qs;
 	private Iterator<IHeadersDataRow> it;
 
+	/**
+	 * Creates an importer that runs the query structure to get its rows.
+	 *
+	 * @param dataframe the frame to load the rows into
+	 * @param qs        the query structure of the rows
+	 */
 	public TinkerImporter(TinkerFrame dataframe, SelectQueryStruct qs) {
-		this.dataframe = dataframe;
-		this.qs = qs;
-		// generate the iterator
-		try {
-			this.it = ImportUtility.generateIterator(this.qs, this.dataframe);
-		} catch (Exception e) {
-			classLogger.error("Error occurred executing query before loading into frame", e);
-			throw new SemossPixelException(new NounMetadata("Error occurred executing query before loading into frame",
-					PixelDataType.CONST_STRING, PixelOperationType.ERROR));
-		}
+		this(dataframe, qs, null);
 	}
 
+	/**
+	 * Creates an importer for the rows of an iterator.
+	 *
+	 * @param dataframe the frame to load the rows into
+	 * @param qs        the query structure of the rows
+	 * @param it        the rows, or null to run the query structure for them
+	 */
 	public TinkerImporter(TinkerFrame dataframe, SelectQueryStruct qs, Iterator<IHeadersDataRow> it) {
 		this.dataframe = dataframe;
 		this.qs = qs;
-		// generate the iterator
 		this.it = it;
 		if (this.it == null) {
 			try {
 				this.it = ImportUtility.generateIterator(this.qs, this.dataframe);
 			} catch (Exception e) {
-				classLogger.error("Error occurred executing query before loading into frame", e);
+				classLogger.error("Failed to run the query for frame {}", dataframe.getName(), e);
 				throw new SemossPixelException(
 						new NounMetadata("Error occurred executing query before loading into frame",
 								PixelDataType.CONST_STRING, PixelOperationType.ERROR));
@@ -99,41 +107,43 @@ public class TinkerImporter extends AbstractImporter {
 
 	@Override
 	public void insertData() {
-		if (this.qs instanceof AbstractFileQueryStruct) {
-			Map<String, Set<String>> edgeHash = genFileEdgeHash((AbstractFileQueryStruct) qs);
-			// create the metadata
-			ImportUtility.parseFileQueryStructAsGraph(this.dataframe, this.qs, edgeHash);
-			// add the data
-			processFileImport(edgeHash, ((AbstractFileQueryStruct) qs).getNewHeaderNames(),
-					edgeHash.keySet().iterator().next());
-		} else {
-			boolean processFlat = processAsFlat(this.qs);
-			Map<String, Set<String>> edgeHash = getEdgeMap(this.qs, processFlat);
-			if (processFlat) {
-				ImportUtility.parseFlatEdgeHashAsGraph(this.dataframe, this.qs, edgeHash);
+		try {
+			if (this.qs instanceof AbstractFileQueryStruct) {
+				Map<String, Set<String>> edgeHash = genFileEdgeHash((AbstractFileQueryStruct) qs);
+				ImportUtility.parseFileQueryStructAsGraph(this.dataframe, this.qs, edgeHash);
+				processFileImport(edgeHash, ((AbstractFileQueryStruct) qs).getNewHeaderNames(),
+						edgeHash.keySet().iterator().next());
 			} else {
-				ImportUtility.parseQueryStructAsGraph(this.dataframe, this.qs, edgeHash);
+				boolean processFlat = processAsFlat(this.qs);
+				Map<String, Set<String>> edgeHash = getEdgeMap(this.qs, processFlat);
+				if (processFlat) {
+					ImportUtility.parseFlatEdgeHashAsGraph(this.dataframe, this.qs, edgeHash);
+				} else {
+					ImportUtility.parseQueryStructAsGraph(this.dataframe, this.qs, edgeHash);
+				}
+				processImport(edgeHash, null);
 			}
-
-			// add the data
-			processImport(edgeHash, null);
+		} finally {
+			closeSource(this.it, this.dataframe);
 		}
 	}
 
 	@Override
 	public void insertData(OwlTemporalEngineMeta metaData) {
-		this.dataframe.setMetaData(metaData);
-		// get the edge hash so we know how to add data connections
-		Map<String, Set<String>> edgeHash = getEdgeMap(this.qs);
-		// add the data
-		processImport(edgeHash, null);
+		try {
+			this.dataframe.setMetaData(metaData);
+			processImport(getEdgeMap(this.qs), null);
+		} finally {
+			closeSource(this.it, this.dataframe);
+		}
 	}
 
 	/**
-	 * Flush out the iterator into the tinker frame using the specified edge
-	 * relationships
-	 * 
-	 * @param edgeHash
+	 * Adds the rows to the graph.
+	 *
+	 * @param edgeHash    the edge map
+	 * @param headerAlias the name in the frame for each column that has another
+	 *                    name in the rows, or null
 	 */
 	private void processImport(Map<String, Set<String>> edgeHash, Map<String, String> headerAlias) {
 		Map<Integer, Set<Integer>> cardinality = null;
@@ -142,8 +152,7 @@ public class TinkerImporter extends AbstractImporter {
 			IHeadersDataRow row = it.next();
 			if (cardinality == null) {
 				headers = row.getHeaders();
-				// update the headers with the join info
-				// so we create the vertices correctly
+				// a node has the name that its column has in the frame
 				if (headerAlias != null && !headerAlias.isEmpty()) {
 					for (int i = 0; i < headers.length; i++) {
 						if (headerAlias.containsKey(headers[i])) {
@@ -152,7 +161,7 @@ public class TinkerImporter extends AbstractImporter {
 						}
 					}
 				}
-				// get the cardinality with the new headers since the edge hash is also modified
+				// the edge map has the new names too
 				cardinality = Utility.getCardinalityOfValues(headers, edgeHash);
 			}
 			dataframe.addRelationship(headers, row.getValues(), cardinality);
@@ -160,10 +169,13 @@ public class TinkerImporter extends AbstractImporter {
 	}
 
 	/**
-	 * Flush out the iterator into the tinker frame using the specified edge
-	 * relationships
-	 * 
-	 * @param edgeHash
+	 * Adds the rows of a file to the graph. Each row also gets a node with its
+	 * number, which connects its values.
+	 *
+	 * @param edgeHash    the edge map
+	 * @param headerAlias the name in the frame for each column that has another
+	 *                    name in the rows, or null
+	 * @param autoRowIdx  the name of the column with the number of the row
 	 */
 	private void processFileImport(Map<String, Set<String>> edgeHash, Map<String, String> headerAlias,
 			String autoRowIdx) {
@@ -178,8 +190,7 @@ public class TinkerImporter extends AbstractImporter {
 				newHeaders[0] = autoRowIdx;
 				System.arraycopy(headers, 0, newHeaders, 1, headers.length);
 				headers = newHeaders;
-				// update the headers with the join info
-				// so we create the vertices correctly
+				// a node has the name that its column has in the frame
 				if (headerAlias != null && !headerAlias.isEmpty()) {
 					for (int i = 0; i < headers.length; i++) {
 						if (headerAlias.containsKey(headers[i])) {
@@ -188,7 +199,7 @@ public class TinkerImporter extends AbstractImporter {
 						}
 					}
 				}
-				// get the cardinality with the new headers since the edge hash is also modified
+				// the edge map has the new names too
 				cardinality = Utility.getCardinalityOfValues(headers, edgeHash);
 			}
 
@@ -202,55 +213,49 @@ public class TinkerImporter extends AbstractImporter {
 
 	@Override
 	public ITableDataFrame mergeData(List<Join> joins) {
-		List<String[]> existingRels = this.dataframe.getMetaData().getAllRelationships();
-		// get the edge hash so we know how to add data connections
-		// this edge hash will be used as part of the cardinality
-		Map<String, String> joinMods = qsJoinMod(joins);
-		if (!joinMods.isEmpty()) {
-			modifyQsSelectorAlias(joinMods);
-		}
+		try {
+			List<String[]> existingRels = this.dataframe.getMetaData().getAllRelationships();
+			Map<String, String> joinMods = qsJoinMod(joins);
+			if (!joinMods.isEmpty()) {
+				modifyQsSelectorAlias(joinMods);
+			}
 
-		// get the edge hash so we know how to add data connections
-		Map<String, Set<String>> edgeHash = getEdgeMap(this.qs);
-		processEdgeHash(edgeHash, joins);
-		// determine if there are loops
-		List<String[]> loopRels = getLoopRels(edgeHash, existingRels);
-		if (loopRels.isEmpty()) {
-			return processMerge(edgeHash, joinMods);
-		} else {
-			return processLoop(loopRels, joinMods, joins);
+			Map<String, Set<String>> edgeHash = getEdgeMap(this.qs);
+			processEdgeHash(edgeHash, joins);
+			List<String[]> loopRels = getLoopRels(edgeHash, existingRels);
+			if (loopRels.isEmpty()) {
+				return processMerge(edgeHash, joinMods);
+			} else {
+				return processLoop(loopRels, joinMods, joins);
+			}
+		} finally {
+			closeSource(this.it, this.dataframe);
 		}
 	}
 
 	/**
-	 * When we try to join via properties and never add a concept The edge hash will
-	 * be incomplete
-	 * 
-	 * @param edgeHash
-	 * @param joins
+	 * Connects the joined columns when the edge map has no edges. That happens when
+	 * the query only has properties and no concept.
+	 *
+	 * @param edgeHash the edge map, which gets the new edges
+	 * @param joins    the joins
 	 */
 	private void processEdgeHash(Map<String, Set<String>> edgeHash, List<Join> joins) {
 		Set<String> availableKeys = new HashSet<String>();
 		for (String k : edgeHash.keySet()) {
 			if (!edgeHash.get(k).isEmpty()) {
-				// we have a valid edge hash
-				// just return
 				return;
 			}
 			availableKeys.add(k);
 		}
 
-		// if we got to this point
-		// the edge hash needs to be readjsuted
 		for (Join j : joins) {
 			String frameValue = j.getLColumn();
 			String newValue = j.getRColumn();
 			if (newValue.contains("__")) {
 				newValue = newValue.split("__")[1];
 			}
-			// if both values are returned
-			// set them up as a relationship
-			// from frame to new
+			// the column of the frame points to all the others
 			if (availableKeys.contains(frameValue) && availableKeys.contains(newValue)) {
 				edgeHash.get(frameValue)
 						.addAll(availableKeys.stream().filter(p -> !p.equals(frameValue)).collect(Collectors.toList()));
@@ -259,37 +264,39 @@ public class TinkerImporter extends AbstractImporter {
 	}
 
 	/**
-	 * This is the default method to merge data into the frame
-	 * 
-	 * @param edgeHash
-	 * @param joinMods
-	 * @return
+	 * Adds rows that do not point back to a column of the frame.
+	 *
+	 * @param edgeHash the edge map
+	 * @param joinMods the name in the frame for each join column of the query
+	 * @return the frame
 	 */
 	private ITableDataFrame processMerge(Map<String, Set<String>> edgeHash, Map<String, String> joinMods) {
-		// create the metadata
-		// note this has the updated qs based on the join mods already
 		ImportUtility.parseQueryStructAsGraph(this.dataframe, this.qs, edgeHash);
 		processImport(edgeHash, joinMods);
 		return this.dataframe;
 	}
 
+	/**
+	 * Adds rows with an edge that goes the other way than one of the frame, such as
+	 * b to a when the frame has a to b. The second a then is a column of its own,
+	 * with {@code _2} after its name, that uses the same nodes.
+	 *
+	 * @param loopRels the edges that go the other way
+	 * @param joinMods the name in the frame for each join column of the query
+	 * @param joins    the joins
+	 * @return the frame
+	 */
 	private ITableDataFrame processLoop(List<String[]> loopRels, Map<String, String> joinMods, List<Join> joins) {
 		Map<String, Set<String>> originalEdgeHash = getEdgeMap(this.qs);
-		// so we have a -> b -> a
-		// but i need the last a to be a_1
-		// so my loop node is going the be the second index the the loopRels
-		// all i need to do is go through, and assign the alias everywhere, and then i'm
-		// golden
 
 		Set<String> joinCols = new HashSet<String>();
 		for (Join j : joins) {
 			joinCols.add(j.getRColumn());
 		}
-		// update qs selectors with new alias
 		Map<String, String> oldAliasToNew = new HashMap<String, String>();
 		for (IQuerySelector selector : this.qs.getSelectors()) {
 			String curAlias = selector.getAlias();
-			// we do not want to do this for the join column!
+			// the join column is in the frame already, so it keeps its name
 			if (joinCols.contains(curAlias)) {
 				continue;
 			}
@@ -307,26 +314,25 @@ public class TinkerImporter extends AbstractImporter {
 		}
 
 		Map<String, Set<String>> updatedEdgeHash = getEdgeMap(this.qs);
-		// we need to define something to say
-		// that we are actually adding these with a different type
-		// remember: on tinker, we want to reuse the same node
 		ImportUtility.parseQueryStructAsGraph(this.dataframe, this.qs, updatedEdgeHash);
 		OwlTemporalEngineMeta meta = this.dataframe.getMetaData();
 		for (String oldAlias : oldAliasToNew.keySet()) {
+			// the new column uses the nodes of the old one
 			meta.setPhysicalNameToVertex(oldAliasToNew.get(oldAlias), oldAlias);
 		}
 
-		// note, we use the original edge hash since the headers from the iterator
-		// do not know that we have modified the meta
+		// the rows still have the old names, so they need the edge map with those
 		processImport(originalEdgeHash, joinMods, oldAliasToNew);
 		return this.dataframe;
 	}
 
 	/**
-	 * Flush out the iterator into the tinker frame using the specified edge
-	 * relationships
-	 * 
-	 * @param edgeHash
+	 * Adds the rows to the graph, with other names for some of the columns.
+	 *
+	 * @param edgeHash      the edge map, with the old names
+	 * @param headerAlias   the name in the frame for each column that has another
+	 *                      name in the rows, or null
+	 * @param oldAliasToNew the new name for each column that gets one
 	 */
 	private void processImport(Map<String, Set<String>> edgeHash, Map<String, String> headerAlias,
 			Map<String, String> oldAliasToNew) {
@@ -336,8 +342,7 @@ public class TinkerImporter extends AbstractImporter {
 			IHeadersDataRow row = it.next();
 			if (cardinality == null) {
 				headers = row.getHeaders();
-				// update the headers with the join info
-				// so we create the vertices correctly
+				// a node has the name that its column has in the frame
 				if (headerAlias != null && !headerAlias.isEmpty()) {
 					for (int i = 0; i < headers.length; i++) {
 						if (headerAlias.containsKey(headers[i])) {
@@ -346,50 +351,45 @@ public class TinkerImporter extends AbstractImporter {
 						}
 					}
 				}
-				// get the cardinality with the new headers since the edge hash is also modified
+				// the edge map has the new names too
 				cardinality = Utility.getCardinalityOfValues(headers, edgeHash);
 			}
 			dataframe.addRelationship(headers, row.getValues(), cardinality, oldAliasToNew);
 		}
 	}
 
-	/*
-	 * Utility methods
+	/**
+	 * Finds the new edges that go the other way than an edge of the frame, such as
+	 * b to a when the frame has a to b. Longer loops are not looked for.
+	 *
+	 * @param edgeHash     the edge map of the new rows
+	 * @param existingRels the edges of the frame
+	 * @return the new edges, each as the column it starts at and the column it
+	 *         points to
 	 */
-
 	private List<String[]> getLoopRels(Map<String, Set<String>> edgeHash, List<String[]> existingRels) {
-		// we are only searching for a simple loop
-		// i.e. a -> b -> a
 		List<String[]> loopRels = new Vector<String[]>();
 		for (String[] relArray : existingRels) {
-			// so we just need to do a comparison
-			// if we already have a -> b
-			// is there b -> a in the edge hash
 			String upNode = relArray[0];
 			String downNode = relArray[1];
 
-			// if the edge hash doesn't have downNode as a key
-			// just continue
-			if (edgeHash.containsKey(downNode)) {
-				// we found it, lets go and see if it goes back to the up node
-				if (edgeHash.get(downNode).contains(upNode)) {
-					// we have a loop!
-					loopRels.add(new String[] { downNode, upNode });
-				}
+			if (edgeHash.containsKey(downNode) && edgeHash.get(downNode).contains(upNode)) {
+				loopRels.add(new String[] { downNode, upNode });
 			}
 		}
 		return loopRels;
 	}
 
+	/**
+	 * Gives the join columns of the query the name that they have in the frame.
+	 *
+	 * @param joinMods the name in the frame for each join column of the query
+	 */
 	private void modifyQsSelectorAlias(Map<String, String> joinMods) {
 		for (String valToFind : joinMods.keySet()) {
 			String newValue = joinMods.get(valToFind);
-			// loop through the selectors
-			// and see if one of them has the alias we are looking for
 			for (IQuerySelector selector : this.qs.getSelectors()) {
 				if (selector.getAlias().equals(valToFind)) {
-					// alright, set the alias to be the same as the join one
-					// so we can easily update the metadata
 					selector.setAlias(newValue);
 					break;
 				}
@@ -397,6 +397,12 @@ public class TinkerImporter extends AbstractImporter {
 		}
 	}
 
+	/**
+	 * Finds the joins whose columns have different names.
+	 *
+	 * @param joins the joins
+	 * @return the name in the frame for each of those columns of the query
+	 */
 	private Map<String, String> qsJoinMod(List<Join> joins) {
 		Map<String, String> joinMap = new HashMap<String, String>();
 		for (Join j : joins) {
@@ -404,7 +410,6 @@ public class TinkerImporter extends AbstractImporter {
 			String s = j.getLColumn();
 			// q is the query name
 			String q = j.getRColumn();
-			// if they are not equal, we need to replace q with s
 			if (!s.equals(q)) {
 				joinMap.put(q, s);
 			}
@@ -412,10 +417,17 @@ public class TinkerImporter extends AbstractImporter {
 		return joinMap;
 	}
 
+	/**
+	 * Makes the edge map of a file, where a column with the number of the row
+	 * points to every column of the file.
+	 *
+	 * @param qs the query structure of the file
+	 * @return the edge map
+	 */
 	private Map<String, Set<String>> genFileEdgeHash(AbstractFileQueryStruct qs) {
 		String autoRowIdx = qs.getFilePath();
 		autoRowIdx = FilenameUtils.getBaseName(autoRowIdx);
-		// remove the ugly stuff we add to make this unique
+		// an upload adds this to the name of the file to make it unique
 		if (autoRowIdx.contains("_____UNIQUE")) {
 			autoRowIdx = autoRowIdx.substring(0, autoRowIdx.indexOf("_____UNIQUE"));
 		}
@@ -432,14 +444,26 @@ public class TinkerImporter extends AbstractImporter {
 		return edgeMap;
 	}
 
+	/**
+	 * Gets the edge map of a query structure.
+	 *
+	 * @param qs the query structure
+	 * @return the edge map
+	 */
 	private Map<String, Set<String>> getEdgeMap(SelectQueryStruct qs) {
 		return getEdgeMap(qs, processAsFlat(qs));
 	}
 
+	/**
+	 * Gets the edge map of a query structure.
+	 *
+	 * @param qs            the query structure
+	 * @param processAsFlat whether the rows come from tables and not from a graph
+	 * @return the edge map
+	 */
 	private Map<String, Set<String>> getEdgeMap(SelectQueryStruct qs, boolean processAsFlat) {
 		Map<String, Set<String>> edgeHash = null;
 		if (processAsFlat) {
-			// if relational engine / other table structure
 			edgeHash = ImportUtility.getFlatEngineEdgeHash(this.qs);
 		} else {
 			edgeHash = ImportUtility.getGraphEdgeHash(qs);
@@ -448,9 +472,11 @@ public class TinkerImporter extends AbstractImporter {
 	}
 
 	/**
-	 * Need to use different logic if merging data from flat engine source
-	 * 
-	 * @return
+	 * Checks whether the rows come from tables, such as those of a relational
+	 * database, and not from a graph.
+	 *
+	 * @param qs the query structure
+	 * @return true for a database that is not a graph or RDF database
 	 */
 	private boolean processAsFlat(SelectQueryStruct qs) {
 		IDatabaseEngine engine = qs.getEngine();

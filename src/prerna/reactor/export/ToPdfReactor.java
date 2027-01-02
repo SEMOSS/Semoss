@@ -55,7 +55,6 @@ import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.pdfbox.Loader;
-import org.apache.pdfbox.io.RandomAccessReadBufferedFile;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -796,7 +795,7 @@ public class ToPdfReactor extends AbstractReactor {
 			return outputPdfPath;
 		}
 
-		try (PDDocument document = Loader.loadPDF(new RandomAccessReadBufferedFile(inputPdfPath))) {
+		try (PDDocument document = Loader.loadPDF(new File(inputPdfPath))) {
 			addPageNumbering(document);
 			document.save(outputPdfPath);
 		}

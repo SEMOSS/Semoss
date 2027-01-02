@@ -182,10 +182,10 @@ public class JsonAPIEngine extends AbstractDatabaseEngine {
 		try {
 			if (this.smssProp.containsKey(INPUT_TYPE)
 					&& ((String) this.smssProp.get(INPUT_TYPE)).equalsIgnoreCase("file")) {
-				this.document = Configuration.defaultConfiguration().jsonProvider()
-						.parse(new FileInputStream(
-								this.baseFolder + "/" + Utility.normalizePath(this.smssProp.getProperty(INPUT_URL))),
-								"utf-8");
+				String inputFile = this.baseFolder + "/" + Utility.normalizePath(this.smssProp.getProperty(INPUT_URL));
+				try (InputStream input = new FileInputStream(inputFile)) {
+					this.document = Configuration.defaultConfiguration().jsonProvider().parse(input, "utf-8");
+				}
 			}
 		} catch (IOException ioe) {
 			classLogger.error("Failed to load the JSON file of engine {}",
@@ -213,7 +213,6 @@ public class JsonAPIEngine extends AbstractDatabaseEngine {
 		// a file is in memory since the engine opened, and a web service gives null
 		// here
 		Object curDoc = getDocument(null);
-		// JSONArray [] data = new JSONArray[jsonPaths.length];
 
 		if (pathParts.length == 2) {
 			jsonPaths = pathParts[0].split(";");

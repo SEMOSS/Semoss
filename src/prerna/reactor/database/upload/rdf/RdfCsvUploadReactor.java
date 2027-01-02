@@ -164,32 +164,33 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		this.helper = UploadUtilities.getHelper(filePath, delimiter, dataTypesMap,
 				(Map<String, String>) metamodelProps.get(UploadInputUtility.NEW_HEADERS));
 
-		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
-		// Keep the base URI in the OWL, so that a query can build the URIs of the
-		// loaded data
-		owlEngine.addCustomBaseURI(baseUri);
-		// The result has three arrays that match by index: the headers, their types and
-		// their additional types
-		Object[] headerTypesArr = UploadUtilities.getHeadersAndTypes(this.helper, dataTypesMap,
-				(Map<String, String>) metamodelProps.get(UploadInputUtility.ADDITIONAL_DATA_TYPES));
-		String[] headers = (String[]) headerTypesArr[0];
-		SemossDataType[] types = (SemossDataType[]) headerTypesArr[1];
-		String[] additionalTypes = (String[]) headerTypesArr[2];
-		processRelationships(this.database, owlEngine, this.helper, Arrays.asList(headers), types, metamodelProps);
-		logger.info("{}. Complete", stepCounter);
-		stepCounter++;
+		try (WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL()) {
+			// Keep the base URI in the OWL, so that a query can build the URIs of the
+			// loaded data
+			owlEngine.addCustomBaseURI(baseUri);
+			// The result has three arrays that match by index: the headers, their types and
+			// their additional types
+			Object[] headerTypesArr = UploadUtilities.getHeadersAndTypes(this.helper, dataTypesMap,
+					(Map<String, String>) metamodelProps.get(UploadInputUtility.ADDITIONAL_DATA_TYPES));
+			String[] headers = (String[]) headerTypesArr[0];
+			SemossDataType[] types = (SemossDataType[]) headerTypesArr[1];
+			String[] additionalTypes = (String[]) headerTypesArr[2];
+			processRelationships(this.database, owlEngine, this.helper, Arrays.asList(headers), types, metamodelProps);
+			logger.info("{}. Complete", stepCounter);
+			stepCounter++;
 
-		logger.info("{}. Commit database metadata...", stepCounter);
-		// Also store the concepts, relationships and properties of the OWL in the
-		// database itself
-		RdfUploadReactorUtility.loadMetadataIntoEngine((IRDFDatabase) this.database, owlEngine);
-		// add the owl metadata
-		UploadUtilities.insertOwlMetadataToGraphicalEngine(owlEngine,
-				(Map<String, List<String>>) metamodelProps.get(Constants.NODE_PROP),
-				UploadInputUtility.getCsvDescriptions(this.store), UploadInputUtility.getCsvLogicalNames(this.store));
-		owlEngine.commit();
-		owlEngine.export();
-		owlEngine.close();
+			logger.info("{}. Commit database metadata...", stepCounter);
+			// Also store the concepts, relationships and properties of the OWL in the
+			// database itself
+			RdfUploadReactorUtility.loadMetadataIntoEngine((IRDFDatabase) this.database, owlEngine);
+			// add the owl metadata
+			UploadUtilities.insertOwlMetadataToGraphicalEngine(owlEngine,
+					(Map<String, List<String>>) metamodelProps.get(Constants.NODE_PROP),
+					UploadInputUtility.getCsvDescriptions(this.store),
+					UploadInputUtility.getCsvLogicalNames(this.store));
+			owlEngine.commit();
+			owlEngine.export();
+		}
 
 		logger.info("Applying inferencing");
 		((IRDFDatabase) this.database).infer();
@@ -246,22 +247,23 @@ public class RdfCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 
 		logger.info("{}. Start loading data..", stepCounter);
 
-		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
-		processRelationships(this.database, owlEngine, this.helper, Arrays.asList(headers), types, metamodelProps);
-		logger.info("{}. Complete", stepCounter);
-		stepCounter++;
+		try (WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL()) {
+			processRelationships(this.database, owlEngine, this.helper, Arrays.asList(headers), types, metamodelProps);
+			logger.info("{}. Complete", stepCounter);
+			stepCounter++;
 
-		logger.warn("{}. Committing database metadata....", stepCounter);
-		// Also store the concepts, relationships and properties of the OWL in the
-		// database itself
-		RdfUploadReactorUtility.loadMetadataIntoEngine((IRDFDatabase) this.database, owlEngine);
-		// add the owl metadata
-		UploadUtilities.insertOwlMetadataToGraphicalEngine(owlEngine,
-				(Map<String, List<String>>) metamodelProps.get(Constants.NODE_PROP),
-				UploadInputUtility.getCsvDescriptions(this.store), UploadInputUtility.getCsvLogicalNames(this.store));
-		owlEngine.commit();
-		owlEngine.export();
-		owlEngine.close();
+			logger.warn("{}. Committing database metadata....", stepCounter);
+			// Also store the concepts, relationships and properties of the OWL in the
+			// database itself
+			RdfUploadReactorUtility.loadMetadataIntoEngine((IRDFDatabase) this.database, owlEngine);
+			// add the owl metadata
+			UploadUtilities.insertOwlMetadataToGraphicalEngine(owlEngine,
+					(Map<String, List<String>>) metamodelProps.get(Constants.NODE_PROP),
+					UploadInputUtility.getCsvDescriptions(this.store),
+					UploadInputUtility.getCsvLogicalNames(this.store));
+			owlEngine.commit();
+			owlEngine.export();
+		}
 
 		logger.info("Applying inferencing");
 		((IRDFDatabase) this.database).infer();

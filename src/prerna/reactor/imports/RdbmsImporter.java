@@ -54,10 +54,13 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
+/**
+ * Loads rows into a frame that is held in a relational database, such as H2 or
+ * SQLite.
+ */
 public class RdbmsImporter extends AbstractImporter {
 
 	private static final Logger classLogger = LogManager.getLogger(RdbmsImporter.class);
@@ -67,30 +70,33 @@ public class RdbmsImporter extends AbstractImporter {
 	private SelectQueryStruct qs;
 	private Iterator<IHeadersDataRow> it;
 
+	/**
+	 * Creates an importer that runs the query structure to get its rows.
+	 *
+	 * @param dataframe the frame to load the rows into
+	 * @param qs        the query structure of the rows
+	 */
 	public RdbmsImporter(AbstractRdbmsFrame dataframe, SelectQueryStruct qs) {
-		this.dataframe = dataframe;
-		this.queryUtil = dataframe.getQueryUtil();
-		this.qs = qs;
-		try {
-			this.it = ImportUtility.generateIterator(this.qs, this.dataframe);
-		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
-			throw new SemossPixelException(new NounMetadata("Error occurred executing query before loading into frame",
-					PixelDataType.CONST_STRING, PixelOperationType.ERROR));
-		}
+		this(dataframe, qs, null);
 	}
 
+	/**
+	 * Creates an importer for the rows of an iterator.
+	 *
+	 * @param dataframe the frame to load the rows into
+	 * @param qs        the query structure of the rows
+	 * @param it        the rows, or null to run the query structure for them
+	 */
 	public RdbmsImporter(AbstractRdbmsFrame dataframe, SelectQueryStruct qs, Iterator<IHeadersDataRow> it) {
 		this.dataframe = dataframe;
 		this.queryUtil = dataframe.getQueryUtil();
 		this.qs = qs;
 		this.it = it;
-		// generate the iterator
 		if (this.it == null) {
 			try {
 				this.it = ImportUtility.generateIterator(this.qs, this.dataframe);
 			} catch (Exception e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to run the query for frame {}", dataframe.getName(), e);
 				throw new SemossPixelException(
 						new NounMetadata("Error occurred executing query before loading into frame",
 								PixelDataType.CONST_STRING, PixelOperationType.ERROR));
@@ -111,27 +117,24 @@ public class RdbmsImporter extends AbstractImporter {
 	}
 
 	/**
-	 * Based on the metadata that was set (either through QS processing or directly
-	 * passed in) Insert data from the iterator that the QS contains
+	 * Adds the rows to the frame, whose metadata has the columns by now. When that
+	 * fails, the failure is logged and the frame still gets the columns.
 	 */
 	private void processInsertData() {
-		// get the meta information from the new metadata
 		Map<String, SemossDataType> rawDataTypeMap = this.dataframe.getMetaData().getHeaderToTypeMap();
 
-		// TODO: this is annoying, need to get the frame on the same page as the meta
+		// the metadata has the names as table__column, and the frame only the column
 		Map<String, SemossDataType> dataTypeMap = new HashMap<String, SemossDataType>();
 		for (String rawHeader : rawDataTypeMap.keySet()) {
 			dataTypeMap.put(rawHeader.split("__")[1], rawDataTypeMap.get(rawHeader));
 		}
 
-		// use the base table name
 		String tableName = this.dataframe.getName();
 		try {
 			this.dataframe.addRowsViaIterator(this.it, tableName, dataTypeMap);
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
-			// if we have an error
-			// just make sure the headers are all there
+			classLogger.error("Failed to add the rows to frame {}", tableName, e);
+			// the metadata lists the columns, so the table must have them too
 			int size = dataTypeMap.size();
 			String[] newHeaders = new String[size];
 			String[] newTypes = new String[size];
@@ -144,16 +147,18 @@ public class RdbmsImporter extends AbstractImporter {
 			try {
 				this.dataframe.getBuilder().alterTableNewColumns(tableName, newHeaders, newTypes);
 			} catch (Exception ex) {
-				classLogger.error(Constants.STACKTRACE, ex);
+				classLogger.error("Failed to add the columns to frame {}", tableName, ex);
 			}
 		}
 	}
 
+	/**
+	 * Joins the rows with the rows of the frame. When the frame has all of their
+	 * columns already, the rows update the rows of the frame with the same values
+	 * in the join columns, and the others are added.
+	 */
 	@Override
 	public ITableDataFrame mergeData(List<Join> joins) {
-		// need to determine if we will do a
-		// merge vs. a join on the frame
-		// we will do this based on
 		String[] origHeaders = this.dataframe.getColumnHeaders();
 		List<IQuerySelector> newSelectors = getSelectors();
 		int numNew = newSelectors.size();
@@ -169,10 +174,14 @@ public class RdbmsImporter extends AbstractImporter {
 		}
 	}
 
+	/**
+	 * Gets the columns of the new rows. A query that is written by hand has no
+	 * selectors, so its columns come from its result.
+	 *
+	 * @return a selector for each column
+	 */
 	private List<IQuerySelector> getSelectors() {
 		if (this.qs instanceof HardSelectQueryStruct) {
-			// we are querying a frame or engine
-			// it is a raw select wrapper
 			String[] headers = ((IRawSelectWrapper) this.it).getHeaders();
 			List<IQuerySelector> selectors = new Vector<IQuerySelector>();
 			for (int i = 0; i < headers.length; i++) {
@@ -184,39 +193,34 @@ public class RdbmsImporter extends AbstractImporter {
 		}
 	}
 
+	/**
+	 * Updates the rows of the frame with the new rows, and adds the ones that the
+	 * frame does not have.
+	 *
+	 * @param joins       the columns to match the rows on
+	 * @param origHeaders the columns of the frame
+	 * @param newHeaders  the columns of the new rows
+	 * @return the frame
+	 */
 	private ITableDataFrame performMerge(List<Join> joins, String[] origHeaders, String[] newHeaders) {
-		// need to know the starting headers
-		// we will lose this once we synchronize the frame with the new header info
 		String leftTableName = this.dataframe.getName();
-//		testGridData("select * from " + leftTableName);
 		Map<String, SemossDataType> leftTableTypes = this.dataframe.getMetaData().getHeaderToTypeMap();
 
-		// define a new temporary table with a random name
-		// we will flush out the iterator into this table
+		// the new rows go into a table of their own, which is merged into the frame
 		String rightTableName = Utility.getRandomString(6);
 		Map<String, SemossDataType> rightTableTypes = ImportUtility.getTypesFromQs(this.qs, this.it);
 		this.dataframe.addRowsViaIterator(this.it, rightTableName, rightTableTypes);
 
 		String mergeTable = rightTableName;
 
-		// flag added since createNewTableFromJoiningTables function is called for merge
-		// and join, added a default flag here as well
-		boolean rightJoinFlag = false;
-
-		// if the size is not the same
-		// we need to do a join to ensure that what we merge
-		// we get the new headers that are required
+		// the merge needs every column of the frame, so a join with the frame adds the
+		// ones that the new rows do not have
 		if (origHeaders.length != newHeaders.length) {
-			// now, i will make another temp table
-			// where i do an inner join between the current table and the above new table
-			// but we want to remove any of the duplicate headers not present in the join
 			String innerJoinTable = Utility.getRandomString(6);
 			Set<String> removeHeaders = new HashSet<String>();
 			MAIN_LOOP: for (String rightTableHeader : rightTableTypes.keySet()) {
 				for (Join join : joins) {
 					if (rightTableHeader.equals(join.getRColumn())) {
-						// this is a join column
-						// do not remove it
 						continue MAIN_LOOP;
 					}
 				}
@@ -226,8 +230,7 @@ public class RdbmsImporter extends AbstractImporter {
 						leftTableAlias = leftTableHeader.split("__")[1];
 					}
 					if (leftTableAlias.equals(rightTableHeader)) {
-						// we found a match that isn't in the join
-						// remove it
+						// both tables have the column, and the value of the new row is used
 						removeHeaders.add(leftTableHeader);
 					}
 				}
@@ -235,24 +238,17 @@ public class RdbmsImporter extends AbstractImporter {
 			leftTableTypes.keySet().removeAll(removeHeaders);
 			String joinQuery = queryUtil.createNewTableFromJoiningTables(innerJoinTable, leftTableName, leftTableTypes,
 					rightTableName, rightTableTypes, joins, new HashMap<String, String>(),
-					new HashMap<String, String>(), rightJoinFlag);
+					new HashMap<String, String>(), false);
 			try {
 				this.dataframe.getBuilder().runQuery(joinQuery);
 			} catch (Exception e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to join the new rows with frame {}", leftTableName, e);
 			}
-//			testGridData("select * from " + innerJoinTable);
 			mergeTable = innerJoinTable;
 
-			// now drop the right table since we will only be using the innerJoinTable now
-			try {
-				this.dataframe.getBuilder().runQuery(queryUtil.dropTable(rightTableName));
-			} catch (Exception e) {
-				classLogger.error(Constants.STACKTRACE, e);
-			}
+			dropTemporaryTable(rightTableName);
 		}
-		// now we merge the 2 tables together
-		// need to get this in the right order
+		// the merge needs the columns in the order of the table
 		origHeaders = this.dataframe.getBuilder().getHeaders(leftTableName);
 		String[] keyColumns = new String[leftTableTypes.keySet().size()];
 		int counter = 0;
@@ -261,7 +257,7 @@ public class RdbmsImporter extends AbstractImporter {
 			counter++;
 		}
 		try {
-			// the new headers are the keys for the merge
+			// the names are part of the SQL, so they can only have letters, digits, _ and $
 			String safeLeftTable = leftTableName.replaceAll("[^A-Za-z0-9_$]", "");
 			String safeMergeTable = mergeTable.replaceAll("[^A-Za-z0-9_$]", "");
 			if (!safeLeftTable.equals(leftTableName) || !safeMergeTable.equals(mergeTable)
@@ -283,193 +279,106 @@ public class RdbmsImporter extends AbstractImporter {
 					throw new IllegalArgumentException("Invalid frame column");
 				}
 			}
-			this.dataframe.getBuilder()
-					.runQuery(RdbmsQueryBuilder.makeMergeIntoQuery(safeLeftTable, safeMergeTable, safeKeys, safeHeaders));
+			this.dataframe.getBuilder().runQuery(
+					RdbmsQueryBuilder.makeMergeIntoQuery(safeLeftTable, safeMergeTable, safeKeys, safeHeaders));
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to merge the new rows into frame {}", leftTableName, e);
 		}
-//		testGridData("select * from " + leftTableName);
-
-		// now drop the merge table
-		try {
-			this.dataframe.getBuilder().runQuery(this.dataframe.getQueryUtil().dropTable(mergeTable));
-		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
-		}
+		dropTemporaryTable(mergeTable);
 
 		return this.dataframe;
 	}
 
+	/**
+	 * Joins the new rows with the frame, and replaces the table of the frame with
+	 * the result.
+	 *
+	 * @param joins the columns to join on, with the type of each join
+	 * @return the frame
+	 */
 	private AbstractRdbmsFrame performJoin(List<Join> joins) {
-		// need to know the starting headers
-		// we will lose this once we synchronize the frame with the new header info
 		Map<String, SemossDataType> leftTableTypes = this.dataframe.getMetaData().getHeaderToTypeMap();
 
-		// get the columns and types of the new columns we are about to add
 		Map<String, SemossDataType> rightTableTypes = ImportUtility.getTypesFromQs(this.qs, this.it);
 
-		// these will only be used if we have an outer join!
+		// the tables for the two halves of an outer join
 		String leftJoinReturnTableName = null;
 		String rightJoinReturnTableName = null;
 
-		// we will also figure out if there are columns that are repeated
-		// but are not join columns
-		// so we need to alias them
+		// a new column with the name of a frame column gets another name, unless the
+		// tables are joined on it. The columns of the frame keep their names.
 		Set<String> leftTableHeaders = leftTableTypes.keySet();
 		Set<String> rightTableHeaders = rightTableTypes.keySet();
 		Set<String> rightTableJoinCols = getRightJoinColumns(joins);
 		Map<String, String> rightTableAlias = new HashMap<String, String>();
-		// note, we are not going to modify the existing headers
-		// even though the query builder code allows for it
 		Map<String, String> leftTableAlias = new HashMap<String, String>();
 		for (String leftTableHeader : leftTableHeaders) {
 			if (leftTableHeader.contains("__")) {
 				leftTableHeader = leftTableHeader.split("__")[1];
 			}
-			// instead of making the method return a boolean and then having to perform
-			// another ignore case match later on
-			// we return the match and do a null check
 			String dupRightTableHeader = setIgnoreCaseMatch(leftTableHeader, rightTableHeaders, rightTableJoinCols);
 			if (dupRightTableHeader != null) {
 				rightTableAlias.put(dupRightTableHeader, leftTableHeader + "_1");
 			}
 		}
 
-		// we will also create a random table name as the return of this operation
-		// dont worry, we will override this back to normal once we are done
+		// the result has its own table until it replaces the table of the frame
 		String returnTableName = Utility.getRandomString(6);
 		String leftTableName = this.dataframe.getName();
-		// we will make the right table from the iterator
-		// this will happen in the try catch
 		String rightTableName = Utility.getRandomString(6);
 
-		boolean successfullyAddedData = true;
-
-		// flag added to check for right join , default is false and if its right join
-		// this is updated to true.
-		// this flag is to make sure the outer join has no issues
-		boolean rightJoinFlag = false;
-
 		try {
-			// now, flush the iterator into the right table
 			this.dataframe.addRowsViaIterator(this.it, rightTableName, rightTableTypes);
 
-			// improve performance
 			generateIndicesOnJoinColumns(leftTableName, rightTableName, joins);
 
-			// merge the two tables together
 			if (joins.get(0).getJoinType().equals("outer.join")) {
-				// h2 does not support full outer join
-				// so we will do a left outer join
-				// and then a right outer join
-				// and then union them together
+				// H2 has no full outer join, so a left and a right outer join give the two
+				// halves and a union puts them together
 				joins.get(0).setJoinType("left.outer.join");
 				leftJoinReturnTableName = Utility.getRandomString(6);
 				String leftOuterJoin = queryUtil.createNewTableFromJoiningTables(leftJoinReturnTableName, leftTableName,
-						leftTableTypes, rightTableName, rightTableTypes, joins, leftTableAlias, rightTableAlias,
-						rightJoinFlag);
+						leftTableTypes, rightTableName, rightTableTypes, joins, leftTableAlias, rightTableAlias, false);
 				this.dataframe.getBuilder().runQuery(leftOuterJoin);
 
 				joins.get(0).setJoinType("right.outer.join");
 				rightJoinReturnTableName = Utility.getRandomString(6);
 				String rightOuterJoin = queryUtil.createNewTableFromJoiningTables(rightJoinReturnTableName,
 						leftTableName, leftTableTypes, rightTableName, rightTableTypes, joins, leftTableAlias,
-						rightTableAlias, rightJoinFlag);
+						rightTableAlias, false);
 				this.dataframe.getBuilder().runQuery(rightOuterJoin);
 
-				// run a union between the 2 tables
 				String unionQuery = "CREATE TABLE " + returnTableName + " AS (SELECT * FROM " + leftJoinReturnTableName
 						+ " UNION " + " SELECT * FROM " + rightJoinReturnTableName + ")";
 				this.dataframe.getBuilder().runQuery(unionQuery);
 			} else {
-				// this is the normal case
-				// we just need to make a basic join query
-				rightJoinFlag = true;
 				String joinQuery = queryUtil.createNewTableFromJoiningTables(returnTableName, leftTableName,
-						leftTableTypes, rightTableName, rightTableTypes, joins, leftTableAlias, rightTableAlias,
-						rightJoinFlag);
+						leftTableTypes, rightTableName, rightTableTypes, joins, leftTableAlias, rightTableAlias, true);
 				this.dataframe.getBuilder().runQuery(joinQuery);
 			}
-//		} catch(EmptyIteratorException e) {
-//			// no data was returned from iterator
-//			// so the right table wasn't created
-//			successfullyAddedData = false;
-//			// if we have a non-inner join
-//			// add the columns into the frame
-//			if(!joins.get(0).getJoinType().equals("inner.join")) {
-//				// add columns onto the frame
-//				String alterQuery = RdbmsQueryBuilder.alterMissingColumns(leftTableName, rightTableTypes, joins, rightTableAlias, this.dataframe.getQueryUtil());
-//				try {
-//					this.dataframe.getBuilder().runQuery(alterQuery);
-//				} catch (Exception ex) {
-//					// if this messes up... not sure what to do now 
-//					classLogger.error(Constants.STACKTRACE, ex);
-//				}
-//			} else {
-//				// continue the message up
-//				// if we have an inner join and no data
-//				// result will be null and we dont want that
-//				throw new EmptyIteratorException("Query returned no data. Cannot add new data with existing grid");
-//			}
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
-			throw new IllegalArgumentException(e.getMessage());
+			classLogger.error("Failed to join the new rows with frame {}", leftTableName, e);
+			throw new IllegalArgumentException(e.getMessage(), e);
 		} finally {
-			// now drop the 2 join tables if we used an outer join
 			if (leftJoinReturnTableName != null) {
-				try {
-					this.dataframe.getBuilder().runQuery(queryUtil.dropTable(leftJoinReturnTableName));
-				} catch (Exception e) {
-					classLogger.error(Constants.STACKTRACE, e);
-				}
+				dropTemporaryTable(leftJoinReturnTableName);
 			}
 			if (rightJoinReturnTableName != null) {
-				try {
-					this.dataframe.getBuilder().runQuery(queryUtil.dropTable(rightJoinReturnTableName));
-				} catch (Exception e) {
-					classLogger.error(Constants.STACKTRACE, e);
-				}
+				dropTemporaryTable(rightJoinReturnTableName);
 			}
-
-			// also, drop the temporary right table we created
-			if (successfullyAddedData) {
-				try {
-					this.dataframe.getBuilder().runQuery(queryUtil.dropTable(rightTableName));
-				} catch (Exception e) {
-					classLogger.error(Constants.STACKTRACE, e);
-				}
-			}
+			dropTemporaryTable(rightTableName);
 		}
 
-		// if we can here without any errors
-		// then the sql join was sucessful
-		// drop the left table and the right table
-		// then rename the return table to be the left table name
-		if (successfullyAddedData) {
-			try {
-				this.dataframe.getBuilder().runQuery(queryUtil.dropTable(leftTableName));
-			} catch (Exception e) {
-				classLogger.error(Constants.STACKTRACE, e);
-			}
-			try {
-				this.dataframe.getBuilder().runQuery(queryUtil.alterTableName(returnTableName, leftTableName));
-			} catch (Exception e) {
-				classLogger.error(Constants.STACKTRACE, e);
-			}
+		// the joined table takes the place and the name of the table of the frame
+		try {
+			this.dataframe.getBuilder().runQuery(queryUtil.dropTable(leftTableName));
+		} catch (Exception e) {
+			classLogger.error("Failed to drop the table of frame {} before its replacement", leftTableName, e);
 		}
-
-		// merge the QS so it is accurate
-		// but we need to consider if there were headers that have been modified
-		for (String rightCol : rightTableAlias.keySet()) {
-			List<IQuerySelector> selectors = this.qs.getSelectors();
-			int numSelectors = selectors.size();
-			for (int i = 0; i < numSelectors; i++) {
-				IQuerySelector selector = selectors.get(i);
-				String alias = selector.getAlias();
-				if (alias.equals(rightCol)) {
-					selector.setAlias(rightTableAlias.get(rightCol));
-				}
-			}
+		try {
+			this.dataframe.getBuilder().runQuery(queryUtil.alterTableName(returnTableName, leftTableName));
+		} catch (Exception e) {
+			classLogger.error("Failed to rename table {} to frame {}", returnTableName, leftTableName, e);
 		}
 
 		updateMetaWithAlias(this.dataframe, this.qs, this.it, joins, rightTableAlias);
@@ -477,11 +386,26 @@ public class RdbmsImporter extends AbstractImporter {
 	}
 
 	/**
-	 * Improve performance by adding indices on the join columns between 2 tables
-	 * 
-	 * @param leftTable
-	 * @param rightTable
-	 * @param joins
+	 * Drops a table that only held rows during a merge. A failure is logged,
+	 * because the frame does not use the table.
+	 *
+	 * @param tableName the name of the table
+	 */
+	private void dropTemporaryTable(String tableName) {
+		try {
+			this.dataframe.getBuilder().runQuery(queryUtil.dropTable(tableName));
+		} catch (Exception e) {
+			classLogger.error("Failed to drop temporary table {}", tableName, e);
+		}
+	}
+
+	/**
+	 * Adds an index on the join columns of both tables, which makes the join
+	 * faster.
+	 *
+	 * @param leftTable  the table of the frame
+	 * @param rightTable the table of the new rows
+	 * @param joins      the joins
 	 */
 	private void generateIndicesOnJoinColumns(String leftTable, String rightTable, List<Join> joins) {
 		for (Join j : joins) {
@@ -498,46 +422,19 @@ public class RdbmsImporter extends AbstractImporter {
 		}
 	}
 
+	/**
+	 * Adds an index on a column. A failure is logged, because the join also works
+	 * without the index.
+	 *
+	 * @param tableName  the name of the table
+	 * @param columnName the name of the column
+	 */
 	private void generateIndices(String tableName, String columnName) {
 		try {
 			this.dataframe.getBuilder().addColumnIndex(tableName, columnName);
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to add an index on column {} of table {}", columnName, tableName, e);
 		}
 	}
-
-//	private void testGridData(String query) {
-//		// print out this new table for testing
-//		System.out.println(query);
-//		System.out.println(query);
-//		System.out.println(query);
-//		System.out.println(query);
-//		ResultSet rs = this.dataframe.execQuery(query);
-//		
-//		try {
-//			ResultSetMetaData rsmd = rs.getMetaData();
-//			int numCols = rsmd.getColumnCount();
-//			String[] columns = new String[numCols];
-//			for(int i = 0; i < numCols; i++) {
-//				columns[i] = rsmd.getColumnName(i+1);
-//			}
-//			System.out.println(Arrays.toString(columns));
-//			while(rs.next()) {
-//				Object[] data = new Object[numCols];
-//				for(int i = 0; i < numCols; i++) {
-//					data[i] = rs.getObject(i+1);
-//				}
-//				System.out.println(Arrays.toString(data));
-//			}
-//		} catch (SQLException e) {
-//			logger.error(Constants.STACKTRACE, e);
-//		} finally {
-//			try {
-//				rs.close();
-//			} catch (SQLException e) {
-//				logger.error(Constants.STACKTRACE, e);
-//			}
-//		}
-//	}
 
 }

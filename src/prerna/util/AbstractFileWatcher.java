@@ -129,35 +129,31 @@ public abstract class AbstractFileWatcher implements Runnable, FilenameFilter {
 			loadFirst();
 		}
 
-		WatchService watcher = null;
-		try {
-			watcher = FileSystems.getDefault().newWatchService();
+		try (WatchService watcher = FileSystems.getDefault().newWatchService()) {
+			watchForNewFiles(watcher);
 		} catch (IOException e) {
-			classLogger.error("Failed to create WatchService for folder {}", this.folderToWatch, e);
-			return;
+			classLogger.error("Failed to watch folder {} for new files", this.folderToWatch, e);
 		}
+	}
 
-		WatchKey key = null;
+	/**
+	 * Processes every file that is added to the folder, until the thread is
+	 * interrupted.
+	 *
+	 * @param watcher the service that reports the new files, which the caller
+	 *                closes
+	 * @throws IOException if the folder cannot be watched
+	 */
+	private void watchForNewFiles(WatchService watcher) throws IOException {
 		Path dir = (new File(this.folderToWatch)).toPath();
-		try {
-			key = dir.register(watcher, StandardWatchEventKinds.ENTRY_CREATE);
-		} catch (IOException e) {
-			classLogger.error("Failed to register watch key for directory {}", this.folderToWatch, e);
-			return;
-		}
+		dir.register(watcher, StandardWatchEventKinds.ENTRY_CREATE);
 
 		while (!Thread.currentThread().isInterrupted()) {
+			WatchKey key = null;
 			try {
 				key = watcher.take();
 			} catch (InterruptedException x) {
 				classLogger.error("Watcher thread interrupted while waiting for events in {}", this.folderToWatch, x);
-				if (watcher != null) {
-					try {
-						watcher.close();
-					} catch (IOException e) {
-						classLogger.error("Failed to close WatchService after thread interruption", e);
-					}
-				}
 				return;
 			}
 
@@ -199,18 +195,6 @@ public abstract class AbstractFileWatcher implements Runnable, FilenameFilter {
 			// Reset the key
 			// required to receive further watch events
 			key.reset();
-		}
-
-		// close streams
-		if (key != null) {
-			key.cancel();
-		}
-		if (watcher != null) {
-			try {
-				watcher.close();
-			} catch (IOException e) {
-				classLogger.error("Failed to close WatchService on shutdown", e);
-			}
 		}
 	}
 

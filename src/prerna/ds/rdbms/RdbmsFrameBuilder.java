@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.ds.rdbms;
 
+import java.io.Closeable;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -44,6 +45,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.Vector;
 
+import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -55,7 +57,6 @@ import prerna.engine.api.IRawSelectWrapper;
 import prerna.om.HeadersException;
 import prerna.sablecc2.om.task.BasicIteratorTask;
 import prerna.util.ConnectionUtils;
-import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
@@ -108,7 +109,7 @@ public class RdbmsFrameBuilder {
 				runQuery(createTable);
 			}
 		} catch (Exception ex) {
-			classLogger.error(Constants.STACKTRACE, ex);
+			classLogger.error("Failed to create table {}", Utility.cleanLogString(tableName), ex);
 			create = false;
 		}
 
@@ -119,19 +120,41 @@ public class RdbmsFrameBuilder {
 				runQuery(insert);
 			}
 		} catch (Exception ex) {
-			classLogger.error(Constants.STACKTRACE, ex);
+			classLogger.error("Failed to add a row to table {}", Utility.cleanLogString(tableName), ex);
 		}
 	}
 
 	/**
-	 * Add rows into a table based on an iterator This will create the table / alter
-	 * the table to have the column names of the iterator if not currently present
-	 * 
-	 * @param iterator
-	 * @param tableName
-	 * @param typesMap
+	 * Adds the rows of an iterator to a table, and closes the iterator. The table
+	 * is created when it does not exist, and it gets the columns of the iterator
+	 * that it does not have yet.
+	 *
+	 * @param iterator  the rows to add
+	 * @param tableName the name of the table
+	 * @param typesMap  the data type of each column
 	 */
 	public void addRowsViaIterator(Iterator<IHeadersDataRow> iterator, String tableName,
+			Map<String, SemossDataType> typesMap) {
+		try {
+			insertRows(iterator, tableName, typesMap);
+		} finally {
+			// an insert that fails stops before the last row, so the iterator is still open
+			if (iterator instanceof Closeable source) {
+				IOUtils.closeQuietly(source, e -> classLogger.error("Failed to close the source of table {}",
+						Utility.cleanLogString(tableName), e));
+			}
+		}
+	}
+
+	/**
+	 * Inserts the rows of an iterator into a table in batches. A failed insert is
+	 * logged, and the table keeps the batches before it.
+	 *
+	 * @param iterator  the rows to add
+	 * @param tableName the name of the table
+	 * @param typesMap  the data type of each column
+	 */
+	private void insertRows(Iterator<IHeadersDataRow> iterator, String tableName,
 			Map<String, SemossDataType> typesMap) {
 		// keep a batch size so we dont get heapspace
 		final int batchSize = 5000;
@@ -307,22 +330,22 @@ public class RdbmsFrameBuilder {
 
 				// batch commit based on size
 				if (++count % batchSize == 0) {
-					classLogger.info("Executing batch .... row num = " + count);
+					classLogger.info("Executing batch .... row num = {}", count);
 					ps.executeBatch();
 				}
 			}
 
 			if (ps == null) {
-//				throw new EmptyIteratorException("Query returned no data");
 				classLogger.info("No data was found to import");
 			} else {
 				// well, we are done looping through now
-				classLogger.info("Executing final batch .... row num = " + count);
+				classLogger.info("Executing final batch .... row num = {}", count);
 				ps.executeBatch(); // insert any remaining records
-				ps.close();
 			}
 		} catch (SQLException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to add rows to table {}", Utility.cleanLogString(tableName), e);
+		} finally {
+			ConnectionUtils.closeStatement(ps);
 		}
 	}
 
@@ -341,7 +364,7 @@ public class RdbmsFrameBuilder {
 			// create the prepared statement using the sql query defined
 			ps = this.conn.prepareStatement(sql);
 		} catch (SQLException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to prepare the insert into table {}", Utility.cleanLogString(TABLE_NAME), e);
 		}
 
 		return ps;
@@ -365,7 +388,7 @@ public class RdbmsFrameBuilder {
 			// create the prepared statement using the sql query defined
 			ps = this.conn.prepareStatement(sql);
 		} catch (SQLException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to prepare the update of table {}", Utility.cleanLogString(TABLE_NAME), e);
 		}
 
 		return ps;
@@ -377,7 +400,8 @@ public class RdbmsFrameBuilder {
 		try {
 			ps = this.conn.prepareStatement(sql);
 		} catch (SQLException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to prepare the encoding of columns {} in table {}",
+					Utility.cleanLogString(String.join(", ", columns)), Utility.cleanLogString(tableName), e);
 		}
 		return ps;
 	}
@@ -428,17 +452,17 @@ public class RdbmsFrameBuilder {
 						String alterQuery = this.queryUtil.alterTableAddColumns(tableName,
 								newHeaders.toArray(new String[newHeaders.size()]),
 								newTypes.toArray(new String[newTypes.size()]));
-						classLogger.debug("ALTERING TABLE: " + alterQuery);
+						classLogger.debug("Altering table: {}", alterQuery);
 						runQuery(alterQuery);
-						classLogger.debug("DONE ALTER TABLE");
+						classLogger.debug("Done altering table");
 					} else {
 						// must look through all the headers + types
 						for (int i = 0; i < newHeaders.size(); i++) {
 							String alterQuery = this.queryUtil.alterTableAddColumn(tableName, newHeaders.get(i),
 									newTypes.get(i));
-							classLogger.debug("ALTERING TABLE: " + alterQuery);
+							classLogger.debug("Altering table: {}", alterQuery);
 							runQuery(alterQuery);
-							classLogger.debug("DONE ALTER TABLE");
+							classLogger.debug("Done altering table");
 						}
 					}
 					for (String[] tableColIndex : indicesToAdd) {
@@ -449,12 +473,12 @@ public class RdbmsFrameBuilder {
 				// if table doesn't exist then create one with headers and types
 				String createTable = queryUtil.createTable(tableName, headers, types);
 				classLogger.info("Generating SQL table");
-				classLogger.debug("CREATING TABLE: " + createTable);
+				classLogger.debug("Creating table: {}", createTable);
 				runQuery(createTable);
 				classLogger.info("Finished generating SQL table");
 			}
 		} catch (Exception e1) {
-			classLogger.error(Constants.STACKTRACE, e1);
+			classLogger.error("Failed to add the new columns to table {}", Utility.cleanLogString(tableName), e1);
 		}
 	}
 
@@ -471,23 +495,22 @@ public class RdbmsFrameBuilder {
 		if (!columnIndexMap.containsKey(tableName + "+++" + colName)) {
 			long start = System.currentTimeMillis();
 
-			String indexSql = null;
-			classLogger.info("Generating index on SQL Table on column = " + Utility.cleanLogString(colName));
-			classLogger.debug("CREATING INDEX ON TABLE = " + tableName + " ON COLUMN = " + colName);
+			classLogger.info("Generating index on SQL Table on column = {}", Utility.cleanLogString(colName));
+			classLogger.debug("Creating index on table {} and column {}", tableName, colName);
 			try {
 				String indexName = colName + "_INDEX_" + getRandomValues();
-				indexSql = queryUtil.createIndex(indexName, tableName, colName);
+				String indexSql = queryUtil.createIndex(indexName, tableName, colName);
 				runQuery(indexSql);
 				columnIndexMap.put(tableName + "+++" + colName, indexName);
 
 				long end = System.currentTimeMillis();
 
-				classLogger.debug("TIME FOR INDEX CREATION = " + (end - start) + " ms");
-				classLogger.info(
-						"Finished generating indices on SQL Table on column = " + Utility.cleanLogString(colName));
+				classLogger.debug("Time for index creation = {} ms", end - start);
+				classLogger.info("Finished generating indices on SQL Table on column = {}",
+						Utility.cleanLogString(colName));
 			} catch (Exception e) {
-				classLogger.debug("ERROR WITH INDEX !!! " + indexSql);
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to create an index on table {} and column {}",
+						Utility.cleanLogString(tableName), Utility.cleanLogString(colName), e);
 			}
 		}
 	}
@@ -495,8 +518,9 @@ public class RdbmsFrameBuilder {
 	public void addColumnIndex(String tableName, String[] colNames) {
 		String multiColIndexName = StringUtils.join(colNames, "__");
 		if (!multiColumnIndexMap.containsKey(tableName + "+++" + multiColIndexName)) {
-			classLogger.info("Generating index on SQL Table columns = " + StringUtils.join(colNames, ", "));
-			classLogger.debug("CREATING INDEX ON TABLE = " + tableName + " ON COLUMNS = " + multiColIndexName);
+			String columnNames = Utility.cleanLogString(StringUtils.join(colNames, ", "));
+			classLogger.info("Generating index on SQL Table columns = {}", columnNames);
+			classLogger.debug("Creating index on table {} and columns {}", tableName, columnNames);
 			try {
 				long start = System.currentTimeMillis();
 				String indexName = multiColIndexName + "_INDEX_" + getRandomValues();
@@ -504,25 +528,25 @@ public class RdbmsFrameBuilder {
 				runQuery(indexSql);
 				multiColumnIndexMap.put(tableName + "+++" + multiColIndexName, indexName);
 				long end = System.currentTimeMillis();
-				classLogger.debug("TIME FOR INDEX CREATION = " + (end - start) + " ms");
-				classLogger.info(
-						"Finished generating indices on SQL Table on columns = " + StringUtils.join(colNames, ", "));
+				classLogger.debug("Time for index creation = {} ms", end - start);
+				classLogger.info("Finished generating indices on SQL Table on columns = {}", columnNames);
 			} catch (Exception e) {
-				classLogger.debug("ERROR WITH INDEX !!! " + multiColIndexName);
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to create an index on table {} and columns {}",
+						Utility.cleanLogString(tableName), columnNames, e);
 			}
 		}
 	}
 
 	protected void removeColumnIndex(String tableName, String colName) {
 		if (columnIndexMap.containsKey(tableName + "+++" + colName)) {
-			classLogger.info("Removing index on SQL Table column = " + Utility.cleanLogString(colName));
-			classLogger.debug("DROPPING INDEX ON TABLE = " + tableName + " ON COLUMN = " + colName);
+			classLogger.info("Removing index on SQL Table column = {}", Utility.cleanLogString(colName));
+			classLogger.debug("Dropping index on table {} and column {}", tableName, colName);
 			String indexName = columnIndexMap.remove(tableName + "+++" + colName);
 			try {
 				runQuery(queryUtil.dropIndex(indexName, tableName));
 			} catch (Exception e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to drop the index on table {} and column {}",
+						Utility.cleanLogString(tableName), Utility.cleanLogString(colName), e);
 			}
 		}
 	}
@@ -530,13 +554,14 @@ public class RdbmsFrameBuilder {
 	public void removeColumnIndex(String tableName, String[] colNames) {
 		String multiColIndexName = StringUtils.join(colNames, "__");
 		if (multiColumnIndexMap.containsKey(tableName + "+++" + multiColIndexName)) {
-			classLogger.info("DROPPING INDEX ON TABLE = " + Utility.cleanLogString(tableName) + " ON COLUMNS = "
-					+ multiColIndexName);
+			String columnNames = Utility.cleanLogString(StringUtils.join(colNames, ", "));
+			classLogger.info("Removing index on SQL Table columns = {}", columnNames);
 			String indexName = multiColumnIndexMap.remove(tableName + "+++" + multiColIndexName);
 			try {
 				runQuery(queryUtil.dropIndex(indexName, tableName));
 			} catch (Exception e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to drop the index on table {} and columns {}",
+						Utility.cleanLogString(tableName), columnNames, e);
 			}
 		}
 	}
@@ -545,12 +570,17 @@ public class RdbmsFrameBuilder {
 		return columnIndexMap.containsKey(tableName + "+++" + colName);
 	}
 
+	/**
+	 * Drops every index that was added to the tables of the frame.
+	 */
 	public void removeAllIndexes() {
-		for (String key : columnIndexMap.keySet()) {
+		// each index that is dropped also leaves its map, so the loops use a copy of
+		// the keys
+		for (String key : new HashSet<>(columnIndexMap.keySet())) {
 			String[] split = key.split("\\+\\+\\+");
 			this.removeColumnIndex(split[0], split[1]);
 		}
-		for (String key : multiColumnIndexMap.keySet()) {
+		for (String key : new HashSet<>(multiColumnIndexMap.keySet())) {
 			String[] split = key.split("\\+\\+\\+");
 			this.removeColumnIndex(split[0], split[1].split("__"));
 		}
@@ -573,24 +603,24 @@ public class RdbmsFrameBuilder {
 	 */
 	public void runQuery(String query) throws Exception {
 		long start = System.currentTimeMillis();
-		classLogger.debug("Running frame query : " + query);
+		classLogger.debug("Running frame query: {}", query);
 		if (query.startsWith("CREATE") && !(query.startsWith("CREATE DATABASE"))) {
 			try (Statement statement = this.conn.createStatement()) {
 				statement.executeUpdate(query);
 			} catch (SQLException e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to run a query on the frame", e);
 				throw e;
 			}
 		} else {
 			try (PreparedStatement statement = this.conn.prepareStatement(query)) {
 				statement.execute();
 			} catch (SQLException e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to run a query on the frame", e);
 				throw e;
 			}
 		}
 		long end = System.currentTimeMillis();
-		classLogger.debug("Time to execute = " + (end - start) + "ms");
+		classLogger.debug("Time to execute = {}ms", end - start);
 	}
 
 	/**
@@ -624,7 +654,7 @@ public class RdbmsFrameBuilder {
 					return false;
 				}
 			} catch (SQLException e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to check if table {} is empty", Utility.cleanLogString(tableName), e);
 			} finally {
 				ConnectionUtils.closeAllConnections(stmt, rs);
 			}
@@ -645,7 +675,7 @@ public class RdbmsFrameBuilder {
 				return rs.getLong(1);
 			}
 		} catch (SQLException e) {
-			classLogger.error("Failed to count the rows of table {}", tableName, e);
+			classLogger.error("Failed to count the rows of table {}", Utility.cleanLogString(tableName), e);
 		}
 		return 0;
 	}

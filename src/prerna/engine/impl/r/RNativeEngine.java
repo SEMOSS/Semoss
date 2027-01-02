@@ -156,11 +156,11 @@ public class RNativeEngine extends AbstractDatabaseEngine {
 		cqs.setColumnTypes(this.columnToType);
 		cqs.setAdditionalTypes(this.additionalDataType);
 		cqs.setNewHeaderNames(this.newHeaders);
-		CsvFileIterator iterator = new CsvFileIterator(cqs);
-
-		this.dt = new RDataTable(rJavaTranslator, this.dtName);
-		RImporter importer = new RImporter(dt, cqs, iterator);
-		importer.insertData();
+		try (CsvFileIterator iterator = new CsvFileIterator(cqs)) {
+			this.dt = new RDataTable(rJavaTranslator, this.dtName);
+			RImporter importer = new RImporter(dt, cqs, iterator);
+			importer.insertData();
+		}
 
 		// store the data types
 		this.columnTypes = this.dt.getMetaData().getHeaderToTypeMap();
@@ -290,7 +290,6 @@ public class RNativeEngine extends AbstractDatabaseEngine {
 		RInterpreter retInterp = new RInterpreter();
 		retInterp.setDataTableName(this.dtName);
 		retInterp.setColDataTypes(this.columnTypes);
-//		retInterp.setAdditionalTypes(this.additionalDataType);
 		return retInterp;
 	}
 
@@ -298,19 +297,21 @@ public class RNativeEngine extends AbstractDatabaseEngine {
 	 * Loads the data file again into the same R data table, for example after the
 	 * file was replaced. The OWL and the types of the columns are not read again,
 	 * so the new file needs the same columns.
+	 *
+	 * @throws IOException if the file cannot be closed
 	 */
-	public void reloadFile() {
+	public void reloadFile() throws IOException {
 		CsvQueryStruct cqs = new CsvQueryStruct();
 		cqs.setFilePath(this.fileLocation);
 		cqs.setColumnTypes(this.columnToType);
 		cqs.setAdditionalTypes(this.additionalDataType);
 		cqs.setNewHeaderNames(this.newHeaders);
-		CsvFileIterator iterator = new CsvFileIterator(cqs);
-
-		// the importer assigns the file to the variable of this table again, which
-		// replaces all of its rows
-		RImporter importer = new RImporter(this.dt, cqs, iterator);
-		importer.insertData();
+		try (CsvFileIterator iterator = new CsvFileIterator(cqs)) {
+			// the importer assigns the file to the variable of this table again, which
+			// replaces all of its rows
+			RImporter importer = new RImporter(this.dt, cqs, iterator);
+			importer.insertData();
+		}
 	}
 
 	/**

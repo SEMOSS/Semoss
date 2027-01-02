@@ -163,17 +163,17 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 		 */
 		logger.info("{}. Parsing file metadata...", stepCounter);
 
-		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
-		// Keep the base URI in the OWL, so that a query can build the URIs of the
-		// loaded data
-		owlEngine.addCustomBaseURI(baseUri);
-		importFile(this.database, owlEngine, filePath, baseUri);
-		// Also store the concepts, relationships and properties of the OWL in the
-		// database itself
-		RdfUploadReactorUtility.loadMetadataIntoEngine((IRDFDatabase) this.database, owlEngine);
-		owlEngine.commit();
-		owlEngine.export();
-		owlEngine.close();
+		try (WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL()) {
+			// Keep the base URI in the OWL, so that a query can build the URIs of the
+			// loaded data
+			owlEngine.addCustomBaseURI(baseUri);
+			importFile(this.database, owlEngine, filePath, baseUri);
+			// Also store the concepts, relationships and properties of the OWL in the
+			// database itself
+			RdfUploadReactorUtility.loadMetadataIntoEngine((IRDFDatabase) this.database, owlEngine);
+			owlEngine.commit();
+			owlEngine.export();
+		}
 
 		logger.info("Applying inferencing");
 		((IRDFDatabase) this.database).infer();
@@ -202,14 +202,14 @@ public class RdfLoaderSheetUploadReactor extends AbstractDatabaseUploadFileReact
 
 		// Hide the info messages while the sheets are loaded
 		Configurator.setLevel(logger.getName(), Level.ERROR);
-		WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL();
-		importFile(this.database, owlEngine, filePath, this.database.getNodeBaseUri());
-		// Also store the concepts, relationships and properties of the OWL in the
-		// database itself
-		RdfUploadReactorUtility.loadMetadataIntoEngine((IRDFDatabase) this.database, owlEngine);
-		owlEngine.commit();
-		owlEngine.export();
-		owlEngine.close();
+		try (WriteOWLEngine owlEngine = this.database.getOWLEngineFactory().getWriteOWL()) {
+			importFile(this.database, owlEngine, filePath, this.database.getNodeBaseUri());
+			// Also store the concepts, relationships and properties of the OWL in the
+			// database itself
+			RdfUploadReactorUtility.loadMetadataIntoEngine((IRDFDatabase) this.database, owlEngine);
+			owlEngine.commit();
+			owlEngine.export();
+		}
 
 		logger.info("Applying inferencing");
 		((IRDFDatabase) this.database).infer();

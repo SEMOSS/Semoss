@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -41,15 +42,18 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -57,6 +61,12 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.stream.Stream;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.apache.tinkerpop.gremlin.structure.T;
 import org.apache.tinkerpop.gremlin.structure.io.graphml.GraphMLIo;
 import org.apache.tinkerpop.gremlin.tinkergraph.structure.TinkerGraph;
@@ -76,16 +86,23 @@ import prerna.auth.utils.SecurityEngineUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IEngine;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.SmssFileSettingsGuard;
 import prerna.masterdatabase.DeleteFromMasterDB;
+import prerna.masterdatabase.utility.MasterDatabaseUtility;
 import prerna.om.Insight;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.database.upload.gremlin.external.CreateExternalGraphDatabaseReactor;
+import prerna.reactor.database.upload.gremlin.file.TinkerCsvUploadReactor;
+import prerna.reactor.database.upload.rdbms.csv.RdbmsCsvUploadReactor;
 import prerna.reactor.database.upload.rdbms.csv.RdbmsUploadTableDataReactor;
+import prerna.reactor.database.upload.rdbms.excel.RdbmsLoaderSheetUploadReactor;
 import prerna.reactor.database.upload.rdbms.external.ExternalJdbcSchemaReactor;
 import prerna.reactor.database.upload.rdbms.external.RdbmsExternalUploadReactor;
 import prerna.reactor.database.upload.rdbms.internal.CreateEmptyRdbmsDatabaseReactor;
 import prerna.reactor.database.upload.rdbms.internal.CreateNewRdbmsInternalDatabaseReactor;
+import prerna.reactor.database.upload.rdf.RdfCsvUploadReactor;
+import prerna.reactor.database.upload.rdf.RdfLoaderSheetUploadReactor;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -94,6 +111,7 @@ import prerna.util.Constants;
 import prerna.util.DIHelperTestUtils;
 import prerna.util.InternalUtility;
 import prerna.util.UploadInputUtility;
+import prerna.util.UploadUtilities;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.H2FileCheck;
 
@@ -104,6 +122,9 @@ import prerna.util.sql.H2FileCheck;
  * real. The security database, the local master and cloud storage are mocked.
  */
 class DatabaseCreationUnitTests {
+
+	private static final Logger classLogger = LogManager.getLogger(DatabaseCreationUnitTests.class);
+	private static final String SEMOSS_URI = "http://semoss.org/ontologies";
 
 	@TempDir
 	private Path directory;
@@ -126,7 +147,9 @@ class DatabaseCreationUnitTests {
 				externalReactor(),
 				reactor(new RdbmsUploadTableDataReactor(),
 						Map.of(UploadInputUtility.DATABASE, "Sales", UploadInputUtility.FILE_PATH, "orders.csv")),
-				graphReactor());
+				csvReactor(new RdbmsCsvUploadReactor()), csvReactor(new TinkerCsvUploadReactor()),
+				csvReactor(new RdfCsvUploadReactor()), loaderSheetReactor(new RdbmsLoaderSheetUploadReactor()),
+				loaderSheetReactor(new RdfLoaderSheetUploadReactor()), graphReactor());
 	}
 
 	@BeforeEach
@@ -138,6 +161,13 @@ class DatabaseCreationUnitTests {
 				"sa", ""); Statement statement = connection.createStatement()) {
 			statement.execute("CREATE TABLE ORDERS (ID INT, PRICE DOUBLE PRECISION)");
 		}
+		try (Workbook workbook = new XSSFWorkbook();
+				OutputStream file = Files.newOutputStream(this.insightFolder.resolve("orders.xlsx"))) {
+			addSheet(workbook, "Loader", List.of("Sheet", "Type"), List.of("Products", "Usual"));
+			addSheet(workbook, "Products", List.of("Node", "PRODUCT", "PRICE"), List.of("", "chair", 2.5),
+					List.of("", "table", 10.5));
+			workbook.write(file);
+		}
 		try (TinkerGraph graph = TinkerGraph.open()) {
 			graph.addVertex(T.label, "person", "name", "Ada");
 			graph.io(GraphMLIo.build()).writeGraph(this.insightFolder.resolve("people.xml").toString());
@@ -145,6 +175,7 @@ class DatabaseCreationUnitTests {
 
 		Properties settings = new Properties();
 		settings.setProperty(Constants.BASE_FOLDER, this.directory.resolve("server").toString());
+		settings.setProperty(Constants.SEMOSS_URI, SEMOSS_URI);
 		this.mocks.add(DIHelperTestUtils.useOwnHelper(settings));
 
 		when(this.user.getLogins()).thenReturn(List.of());
@@ -230,6 +261,95 @@ class DatabaseCreationUnitTests {
 		database.close();
 	}
 
+	@Test
+	void nothingIsLeftOfADatabaseWhoseFileCannotBeLoaded() throws IOException {
+		keep(mockStatic(UploadUtilities.class, CALLS_REAL_METHODS))
+				.when(() -> UploadUtilities.getHeadersAndTypes(any(), any(), any())).thenAnswer(call -> {
+					throw new IOException("The file cannot be read");
+				});
+
+		SemossPixelException failure = assertThrows(SemossPixelException.class,
+				() -> execute(csvReactor(new RdbmsCsvUploadReactor())));
+
+		assertEquals("The file cannot be read", failure.getMessage());
+		assertEquals(List.of(), databaseFiles());
+		this.cluster.verify(() -> ClusterUtil.pushEngine(anyString()), never());
+	}
+
+	@Test
+	void aFailedUploadIntoADatabaseLeavesItsMetadataFreeForOthers() throws Exception {
+		execute(reactor(new RdbmsUploadTableDataReactor(),
+				Map.of(UploadInputUtility.DATABASE, "Sales", UploadInputUtility.FILE_PATH, "orders.csv")));
+		String id = pushedId();
+		Files.writeString(this.insightFolder.resolve("customers.csv"), "CUSTOMER\nAda\n");
+		this.engines.when(() -> SecurityEngineUtils.userCanEditEngine(this.user, id)).thenReturn(true);
+		keep(mockStatic(MasterDatabaseUtility.class));
+		keep(mockStatic(UploadUtilities.class, CALLS_REAL_METHODS))
+				.when(() -> UploadUtilities.insertFlatOwlMetadata(any(), anyString(), any(), any(), any()))
+				.thenThrow(new IllegalStateException("The descriptions cannot be saved"));
+
+		SemossPixelException failure = assertThrows(SemossPixelException.class,
+				() -> execute(reactor(new RdbmsUploadTableDataReactor(), Map.of(UploadInputUtility.DATABASE, id,
+						UploadInputUtility.FILE_PATH, "customers.csv", UploadInputUtility.ADD_TO_EXISTING, true))));
+
+		assertEquals("The descriptions cannot be saved", failure.getMessage());
+		IDatabaseEngine database = (IDatabaseEngine) InternalUtility.getLoadedEngine(id);
+		assertAnotherThreadCanWriteMetadata(database);
+		database.close();
+	}
+
+	@Test
+	void aColumnWithoutATypeIsRefusedAndLeavesTheMetadataFreeForOthers() throws Exception {
+		execute(reactor(new CreateEmptyRdbmsDatabaseReactor(), Map.of(UploadInputUtility.CATALOG_NAME, "Sales")));
+		IRDBMSEngine database = (IRDBMSEngine) InternalUtility.getLoadedEngine(pushedId());
+		Map<String, String> columns = new HashMap<>();
+		columns.put("PRICE", null);
+
+		IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+				() -> AbstractSqlQueryUtil.performDatabaseAdditions(database, Map.of("ORDERS", columns), classLogger));
+
+		assertEquals("Column PRICE of table ORDERS needs a type", failure.getMessage());
+		assertAnotherThreadCanWriteMetadata(database);
+		database.close();
+	}
+
+	@Test
+	void aConnectionFromAPoolIsGivenBackOnceTheTablesAreChecked() throws Exception {
+		Connection connection = mock(Connection.class);
+		IRDBMSEngine database = mock(IRDBMSEngine.class);
+		when(database.getQueryUtil()).thenReturn(mock(AbstractSqlQueryUtil.class));
+		when(database.isConnectionPooling()).thenReturn(true);
+		when(database.getConnection()).thenReturn(connection);
+		Map<String, String> columns = new HashMap<>();
+		columns.put("PRICE", null);
+
+		assertThrows(IllegalArgumentException.class,
+				() -> AbstractSqlQueryUtil.performDatabaseAdditions(database, Map.of("ORDERS", columns), classLogger));
+		verify(connection, times(1)).close();
+
+		assertThrows(IllegalArgumentException.class, () -> AbstractSqlQueryUtil.performDatabaseDeletions(database,
+				Map.of("ORDERS", List.of()), classLogger));
+		verify(connection, times(2)).close();
+	}
+
+	@Test
+	void aLoaderSheetIsNotAddedToAnExistingDatabase() {
+		assertThrows(UnsupportedOperationException.class,
+				() -> new RdbmsLoaderSheetUploadReactor().addToExistingDatabase("orders.xlsx"));
+	}
+
+	private static AbstractReactor csvReactor(AbstractReactor reactor) {
+		return reactor(reactor, Map.of(UploadInputUtility.DATABASE, "Sales", UploadInputUtility.FILE_PATH, "orders.csv",
+				UploadInputUtility.CUSTOM_BASE_URI, SEMOSS_URI, UploadInputUtility.DATA_TYPE_MAP,
+				Map.of("PRODUCT", "STRING", "PRICE", "DOUBLE"), UploadInputUtility.METAMODEL, new HashMap<>(Map
+						.of(Constants.NODE_PROP, Map.of("PRODUCT", List.of("PRICE")), Constants.RELATION, List.of()))));
+	}
+
+	private static AbstractReactor loaderSheetReactor(AbstractReactor reactor) {
+		return reactor(reactor, Map.of(UploadInputUtility.DATABASE, "Sales", UploadInputUtility.FILE_PATH,
+				"orders.xlsx", UploadInputUtility.CUSTOM_BASE_URI, SEMOSS_URI));
+	}
+
 	private static AbstractReactor externalReactor() {
 		return reactor(new RdbmsExternalUploadReactor(),
 				Map.of(UploadInputUtility.DATABASE, "Sales", ReactorKeysEnum.CONNECTION_DETAILS.getKey(),
@@ -261,6 +381,27 @@ class DatabaseCreationUnitTests {
 		return new HashMap<>(
 				Map.of(AbstractSqlQueryUtil.DRIVER_NAME, "H2_DB", key, value, AbstractSqlQueryUtil.FORCE_FILE, true,
 						AbstractSqlQueryUtil.USERNAME, "sa", AbstractSqlQueryUtil.PASSWORD, ""));
+	}
+
+	/** Adds a sheet with the given rows, of texts and numbers. */
+	private static void addSheet(Workbook workbook, String name, List<?>... rows) {
+		Sheet sheet = workbook.createSheet(name);
+		for (List<?> values : rows) {
+			Row row = sheet.createRow(sheet.getPhysicalNumberOfRows());
+			for (Object value : values) {
+				int column = Math.max(row.getLastCellNum(), 0);
+				if (value instanceof Number number) {
+					row.createCell(column).setCellValue(number.doubleValue());
+				} else {
+					row.createCell(column).setCellValue(value.toString());
+				}
+			}
+		}
+	}
+
+	/** The check runs in its own thread, which stops waiting after the timeout. */
+	private static void assertAnotherThreadCanWriteMetadata(IDatabaseEngine database) {
+		assertTimeoutPreemptively(Duration.ofSeconds(5), () -> database.getOWLEngineFactory().getWriteOWL().close());
 	}
 
 	private NounMetadata execute(AbstractReactor reactor) {

@@ -354,7 +354,6 @@ import prerna.reactor.task.modifiers.ToUrlTypeReactor;
 import prerna.reactor.task.modifiers.TransposeRowsReactor;
 import prerna.reactor.test.LSASpaceColumnLearnedReactor;
 import prerna.reactor.test.RunLSILearnedReactor;
-import prerna.reactor.utils.AddOperationAliasReactor;
 import prerna.reactor.utils.BackupDatabaseReactor;
 import prerna.reactor.utils.CheckRPackagesReactor;
 import prerna.reactor.utils.CheckRecommendOptimizationReactor;
@@ -570,7 +569,6 @@ public class ReactorFactory {
 		reactorHash.put("Merge", MergeReactor.class);
 
 		// Utility Reactors
-		reactorHash.put("AddOperationAlias", AddOperationAliasReactor.class);
 		reactorHash.put("VariableExists", VariableExistsReactor.class);
 		reactorHash.put("RemoveVariable", RemoveVariableReactor.class);
 		reactorHash.put("SendEmail", SendEmailReactor.class);
@@ -1321,8 +1319,7 @@ public class ReactorFactory {
 		try {
 			jsonData = new ObjectMapper().readValue(jsonFile, Map.class);
 		} catch (Exception e) {
-			// oops...
-			System.out.println("COULDN'T LOAD JSON FILE FOR ADDITIOANL REACTORS!!!!!");
+			classLogger.error("Failed to load the additional reactors from {}", jsonFile, e);
 		}
 		if (jsonData != null) {
 			for (String key : jsonData.keySet()) {
