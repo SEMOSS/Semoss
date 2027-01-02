@@ -29,6 +29,8 @@ package prerna.cache;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -37,12 +39,16 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.StringReader;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.sql.ResultSet;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -60,14 +66,20 @@ import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
+import com.google.gson.stream.JsonReader;
+
 import prerna.auth.utils.AbstractSecurityUtilsUnitTestsSetup;
 import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
+import prerna.ds.rdbms.h2.H2Frame;
 import prerna.om.Insight;
 import prerna.project.api.IProject;
+import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
 import prerna.util.InternalUtility;
 import prerna.util.Utility;
+import prerna.util.gson.InsightAdapter;
 
 public class InsightCacheUtilityUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
@@ -209,6 +221,83 @@ public class InsightCacheUtilityUnitTests extends AbstractSecurityUtilsUnitTests
 		assertTrue(insightCache.exists());
 		File viewData = new File(tempDir + "/test" + "/ViewData.json");
 		assertTrue(viewData.exists());
+	}
+
+	@Test
+	void aCachedFrameIsReadFromTheFolderOfTheCache() throws Exception {
+		Path outside = tempDir.resolve("outside");
+		Files.createDirectories(outside);
+		InternalUtility.getCoreProp().setProperty(Constants.INSIGHT_CACHE_DIR, tempDir.resolve("frames").toString());
+		Insight insight = savedInsight();
+		H2Frame frame = new H2Frame();
+		frame.setName("SALES");
+		frame.getBuilder().runQuery("CREATE TABLE SALES(A INT)");
+		frame.getBuilder().runQuery("INSERT INTO SALES VALUES(1), (2)");
+		insight.getVarStore().put("SALES", new NounMetadata(frame, PixelDataType.FRAME));
+		File zipFile = cache(insight);
+		frame.close();
+		String json = Files.readString(zipFile.toPath().resolveSibling(InsightCacheUtility.MAIN_INSIGHT_JSON));
+		String changed = json.replaceFirst("\"file\":\"[^\"]*/", "\"file\":\"" + outside + "/");
+		Files.delete(zipFile.toPath().resolveSibling("SALES.gz"));
+
+		Insight read;
+		try (ZipFile zip = new ZipFile(zipFile); JsonReader reader = new JsonReader(new StringReader(changed))) {
+			InsightAdapter adapter = new InsightAdapter(zip);
+			adapter.setUserContext(insight);
+			read = adapter.read(reader);
+		}
+
+		assertNotEquals(json, changed);
+		H2Frame loaded = (H2Frame) read.getVarStore().get("SALES").getValue();
+		try (ResultSet rows = loaded.execQuery("SELECT COUNT(*) FROM SALES")) {
+			rows.next();
+			assertEquals(2, rows.getInt(1));
+		}
+		loaded.close();
+		assertEquals(0, outside.toFile().list().length);
+	}
+
+	@Test
+	void aCacheFolderThatIsALinkToAnotherFolderIsRefused() throws Exception {
+		Path outside = Files.createDirectories(tempDir.resolve("linked"));
+		Insight insight = savedInsight();
+		Path cacheFolder = Path.of(InsightCacheUtility.getInsightCacheFolderPath(insight, null));
+		Files.createDirectories(cacheFolder.getParent());
+		Files.createSymbolicLink(cacheFolder, outside);
+
+		for (Map<String, Object> parameters : Arrays.<Map<String, Object>>asList(null, Map.of("region", "north"))) {
+			assertThrows(IllegalArgumentException.class,
+					() -> InsightCacheUtility.getInsightCacheFolderPath(insight, parameters));
+		}
+	}
+
+	@Test
+	void aNewCacheDoesNotWriteToTheFileThatAnOldOneIsALinkTo() throws Exception {
+		Path other = Files.writeString(tempDir.resolve("other.txt"), "other");
+		Insight insight = savedInsight();
+		Path cacheFolder = Path.of(InsightCacheUtility.getInsightCacheFolderPath(insight, null));
+		Path otherValues = Files.createDirectories(cacheFolder.resolve("values"));
+		Files.createSymbolicLink(cacheFolder.resolve(InsightCacheUtility.INSIGHT_ZIP), other);
+
+		File zipFile = cache(insight);
+
+		assertEquals("other", Files.readString(other));
+		assertTrue(Files.isRegularFile(zipFile.toPath(), LinkOption.NOFOLLOW_LINKS));
+		assertTrue(Files.isDirectory(otherValues));
+	}
+
+	private static Insight savedInsight() {
+		Insight insight = new Insight();
+		insight.setRdbmsId("rdbmsId");
+		insight.setProjectId("projectId");
+		insight.setProjectName("projectName");
+		return insight;
+	}
+
+	private static File cache(Insight insight) throws IOException {
+		try (MockedStatic<SecurityInsightUtils> ignored = Mockito.mockStatic(SecurityInsightUtils.class)) {
+			return InsightCacheUtility.cacheInsight(insight, new HashSet<>(), new HashMap<>());
+		}
 	}
 
 	@Test

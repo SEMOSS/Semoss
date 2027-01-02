@@ -315,6 +315,12 @@ public class UploadEngineReactor extends AbstractReactor {
 			FileUtils.copyFile(smssFile, finalEngineSmss);
 			logger.info("{}) Done", step);
 			step++;
+
+			try {
+				SmssFileSettingsGuard.requireUserCanOpenUpload(user, engineType, prop, finalEngineSmss);
+			} catch (IllegalArgumentException e) {
+				throw new SemossPixelException(e.getMessage(), false);
+			}
 		} catch (SemossPixelException e) {
 			error = true;
 			throw e;

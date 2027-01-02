@@ -40,7 +40,6 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -81,6 +80,7 @@ import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.H2QueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
@@ -198,19 +198,8 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 	@Override
 	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
 		super.openEngine(smssProp);
-		// grab the values from the prop file
-		String dbTypeString = this.smssProp.getProperty(Constants.RDBMS_TYPE);
-		if (dbTypeString == null) {
-			dbTypeString = this.smssProp.getProperty(AbstractSqlQueryUtil.DRIVER_NAME);
-		}
-		this.driver = this.smssProp.getProperty(Constants.DRIVER);
-		// get the dbType from the input or from the driver itself
-		this.dbType = (dbTypeString != null) ? RdbmsTypeEnum.getEnumFromString(dbTypeString)
-				: RdbmsTypeEnum.getEnumFromDriver(this.driver);
-		if (this.dbType == null) {
-			this.dbType = RdbmsTypeEnum.H2_DB;
-		}
-		// override the driver based on the db type enum
+		this.dbType = getDatabaseType(this.smssProp);
+		// the driver follows from the type, whatever the settings name
 		this.driver = this.dbType.getDriver();
 
 		// make the query util first
@@ -230,30 +219,9 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		this.userName = this.smssProp.getProperty(queryUtil.getConnectionUserKey());
 		this.password = this.smssProp.getProperty(queryUtil.getConnectionPasswordKey());
 
-		// grab the connection url
-		this.connectionURL = this.smssProp.getProperty(Constants.CONNECTION_URL);
-		try {
-			// the helper reads the parts of the connection, such as the host and port, and
-			// builds a URL from them. That URL is used only when the settings have none. A
-			// failure is not thrown here, because connecting with an incomplete URL reports
-			// the problem
-			String queryUtilConnectionURL = this.queryUtil.setConnectionDetailsFromSMSS(this.smssProp);
-			if (this.connectionURL == null || (this.connectionURL = this.connectionURL.trim()).isEmpty()) {
-				this.connectionURL = queryUtilConnectionURL;
-			}
-		} catch (Exception e) {
-			classLogger.debug("Could not build the connection url of engine {} from its settings",
-					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
-		}
-		if (this.dbType == RdbmsTypeEnum.H2_DB) {
-			// smss files written before 6.0 can carry H2 1.x settings
-			this.connectionURL = H2QueryUtil.removeUnsupportedUrlSettings(this.connectionURL);
-		}
-		// the URL of a database in a file can hold placeholders for the folder of this
-		// engine
+		this.connectionURL = getConnectionUrl(this.dbType, this.queryUtil, this.smssProp, this.engineId,
+				this.engineName);
 		if (this.dbType == RdbmsTypeEnum.H2_DB || this.dbType == RdbmsTypeEnum.SQLITE) {
-			this.connectionURL = this.queryUtil.fillFileParameterizedConnectionUrl(this.connectionURL, this.engineId,
-					this.engineName);
 			this.smssProp.put(Constants.CONNECTION_URL, this.connectionURL);
 		}
 		// init starts from this URL again when the engine has to reconnect
@@ -363,13 +331,13 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 			// account for files
 			if (useFile) {
 				// also update the connection url
-				Hashtable<String, String> paramHash = new Hashtable<String, String>();
+				Map<String, String> paramHash = new HashMap<>();
 				String dbName = this.fileDB.replace(".csv", "").replace(".tsv", "");
 				paramHash.put("database", dbName);
 				this.connectionURL = Utility.fillParam2(connectionURL, paramHash);
 
 				// set the types
-				Vector<String> concepts = this.getConcepts();
+				List<String> concepts = this.getConcepts();
 				this.fileConceptAndType = new HashMap<>();
 				// collect the type of every column of every table in one map
 				for (int conceptIndex = 0; conceptIndex < concepts.size(); conceptIndex++) {
@@ -421,6 +389,81 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		} catch (SQLException e) {
 			classLogger.error("Failed to establish database connection during open: {}", e.getMessage(), e);
 		}
+	}
+
+	/**
+	 * Works out the URL that an engine with the given settings connects to, without
+	 * connecting. It is the same URL that the engine works out when it opens.
+	 *
+	 * @param settings   the settings of the engine, which are not changed
+	 * @param engineId   the id of the engine
+	 * @param engineName the name of the engine
+	 * @return the URL, or null when the settings hold none, or name neither a type
+	 *         of database nor a driver
+	 */
+	public static String getConnectionUrl(Properties settings, String engineId, String engineName) {
+		CaseInsensitiveProperties smssProp = new CaseInsensitiveProperties(settings);
+		if (smssProp.getProperty(Constants.RDBMS_TYPE) == null
+				&& smssProp.getProperty(AbstractSqlQueryUtil.DRIVER_NAME) == null
+				&& smssProp.getProperty(Constants.DRIVER) == null) {
+			return null;
+		}
+		RdbmsTypeEnum dbType = getDatabaseType(smssProp);
+		return getConnectionUrl(dbType, SqlQueryUtilFactory.initialize(dbType), smssProp, engineId, engineName);
+	}
+
+	/**
+	 * Works out the URL to connect to. It is the URL in the settings, or is built
+	 * from its parts, such as the host and port, when the settings have none. The
+	 * URL of a database in a file can hold placeholders for the folder of the
+	 * engine, which are filled in.
+	 *
+	 * @param dbType     the type of database
+	 * @param queryUtil  the helper for that type, which keeps the details of the
+	 *                   connection
+	 * @param smssProp   the settings of the engine
+	 * @param engineId   the id of the engine
+	 * @param engineName the name of the engine
+	 * @return the URL, or null when the settings hold none
+	 */
+	private static String getConnectionUrl(RdbmsTypeEnum dbType, AbstractSqlQueryUtil queryUtil,
+			CaseInsensitiveProperties smssProp, String engineId, String engineName) {
+		String connectionUrl = ValueUtils.trimToNull(smssProp.getProperty(Constants.CONNECTION_URL));
+		try {
+			String urlFromParts = queryUtil.setConnectionDetailsFromSMSS(smssProp);
+			if (connectionUrl == null) {
+				connectionUrl = urlFromParts;
+			}
+		} catch (Exception e) {
+			// not thrown, because connecting with an incomplete URL reports the problem
+			classLogger.debug("Could not build the connection url of engine {} from its settings",
+					SmssUtilities.getUniqueName(engineName, engineId), e);
+		}
+		if (dbType == RdbmsTypeEnum.H2_DB) {
+			// smss files written before 6.0 can carry H2 1.x settings
+			connectionUrl = H2QueryUtil.removeUnsupportedUrlSettings(connectionUrl);
+		}
+		if (dbType == RdbmsTypeEnum.H2_DB || dbType == RdbmsTypeEnum.SQLITE) {
+			connectionUrl = queryUtil.fillFileParameterizedConnectionUrl(connectionUrl, engineId, engineName);
+		}
+		return connectionUrl;
+	}
+
+	/**
+	 * Reads the type of database from the settings: the type they name, or the one
+	 * that their driver belongs to.
+	 *
+	 * @param smssProp the settings of the engine
+	 * @return the type, which is H2 for a type or driver that is not known
+	 */
+	private static RdbmsTypeEnum getDatabaseType(CaseInsensitiveProperties smssProp) {
+		String typeName = smssProp.getProperty(Constants.RDBMS_TYPE);
+		if (typeName == null) {
+			typeName = smssProp.getProperty(AbstractSqlQueryUtil.DRIVER_NAME);
+		}
+		RdbmsTypeEnum type = typeName != null ? RdbmsTypeEnum.getEnumFromString(typeName)
+				: RdbmsTypeEnum.getEnumFromDriver(smssProp.getProperty(Constants.DRIVER));
+		return type == null ? RdbmsTypeEnum.H2_DB : type;
 	}
 
 	/**
@@ -1233,7 +1276,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 				stmt.setQueryTimeout(queryTimeout);
 			}
 			rs = null;
-			// System.out.println("PRINT QUERY: "+ query);
 			rs = stmt.executeQuery(query);
 			if (this.fetchSize > 0) {
 				try {
@@ -1769,8 +1811,7 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 			conn = getConnection();
 			stmt = conn.prepareStatement(query);
 			rs = stmt.executeQuery();
-			Vector<Object> columnsFromResult = getColumnsFromResultSet(1, rs);
-			return columnsFromResult;
+			return getColumnsFromResultSet(1, rs);
 		} catch (Exception e) {
 			classLogger.error("Failed to execute entity-of-type query for type '{}': {}", type, e.getMessage(), e);
 		} finally {
@@ -1789,16 +1830,14 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 	 * @param rs      the result set to read
 	 * @return the values of each row
 	 */
-	public Vector getColumnsFromResultSet(int columns, ResultSet rs) {
-		Vector retVector = new Vector();
+	public Vector<Object> getColumnsFromResultSet(int columns, ResultSet rs) {
+		Vector<Object> retVector = new Vector<>();
 		try {
 			while (rs.next()) {
-				ArrayList list = new ArrayList();
+				List<Object> list = new ArrayList<>();
 				Object output = null;
 				for (int colIndex = 1; colIndex <= columns; colIndex++) {
-					// output = rs.getString(colIndex);
 					output = rs.getObject(colIndex);
-					// System.out.print(rs.getObject(colIndex));
 					list.add(output);
 				}
 				if (columns == 1) {

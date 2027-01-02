@@ -493,6 +493,9 @@ public class SemossClassLoader extends ClassLoader {
 	private static final ValueRule PATH_TEXTS_RULE = new ValueRule(SANDBOX, "sandboxedPaths", "[" + STRING_DESCRIPTOR);
 	private static final ValueRule SHARED_PATH_RULE = new ValueRule(SANDBOX, "sandboxedSharedPath", STRING_DESCRIPTOR);
 	private static final ValueRule SHARED_PATHS_RULE = new ValueRule(SANDBOX, "sandboxedSharedPaths", LIST_DESCRIPTOR);
+	private static final ValueRule JDBC_URL_RULE = new ValueRule(SANDBOX, "sandboxedJdbcUrl", STRING_DESCRIPTOR);
+	private static final ValueRule DRIVER_SETTING_RULE = new ValueRule(SandboxedHikari.INTERNAL_NAME, "driverSetting",
+			STRING_DESCRIPTOR);
 	private static final ValueRule FILE_RULE = new ValueRule(SANDBOX, "sandboxedFileValue", FILE_DESCRIPTOR);
 	private static final ValueRule SYSTEM_ID_RULE = new ValueRule(SANDBOX_XML, "systemId", STRING_DESCRIPTOR);
 	private static final ValueRule SYSTEM_URL_RULE = new ValueRule(SANDBOX_XML, "systemUrl", URL_DESCRIPTOR);
@@ -754,6 +757,27 @@ public class SemossClassLoader extends ClassLoader {
 	 * in the user's Python or R process.
 	 */
 	private static final String QUERY_STRUCT_PACKAGE = "prerna/query/querystruct/";
+
+	/**
+	 * The package of the connection pool, as an internal name prefix.
+	 */
+	private static final String HIKARI_PACKAGE = "com/zaxxer/hikari/";
+
+	/**
+	 * The packages with the calls that open a JDBC URL with the platform's drivers,
+	 * as internal name prefixes: the query helpers, the relational engines and the
+	 * connection pool.
+	 */
+	private static final List<String> JDBC_PACKAGES = List.of(QUERY_UTIL_PACKAGE, "prerna/engine/impl/rdbms/",
+			HIKARI_PACKAGE);
+
+	/**
+	 * The methods of {@link #JDBC_PACKAGES} that take a JDBC URL to connect to, by
+	 * method name, with the position of the URL. The file an H2 or SQLite URL names
+	 * follows {@link SandboxedJavaExecution#sandboxedJdbcUrl(String)}.
+	 */
+	private static final Map<String, Integer> JDBC_URL_ARGUMENTS = Map.of("makeConnection", 1, "getDataSourceFromPool",
+			1, "setJdbcUrl", 0);
 
 	/**
 	 * Every method name in {@link #PATH_TEXT_ARGUMENTS} and
@@ -1289,8 +1313,20 @@ public class SemossClassLoader extends ClassLoader {
 	}
 
 	/**
-	 * The rule for an argument that is a path as text, an array of them, or a list
-	 * of paths or files.
+	 * The position of the JDBC URL a call connects to, see
+	 * {@link #JDBC_URL_ARGUMENTS}.
+	 *
+	 * @param owner the internal name of the class the call names
+	 * @param name  the method
+	 * @return the position, or -1 when the call is no such call
+	 */
+	private static int jdbcUrlPosition(String owner, String name) {
+		return JDBC_PACKAGES.stream().anyMatch(owner::startsWith) ? JDBC_URL_ARGUMENTS.getOrDefault(name, -1) : -1;
+	}
+
+	/**
+	 * The rule for an argument that is a path as text, an array of them, a list of
+	 * paths or files, a JDBC URL, or the name of a setting for its driver.
 	 *
 	 * @param owner    the internal name of the class the call names
 	 * @param name     the method
@@ -1302,6 +1338,12 @@ public class SemossClassLoader extends ClassLoader {
 		boolean text = STRING_DESCRIPTOR.equals(type);
 		if (!text && !PATH_TEXTS_RULE.type().equals(type) && !LIST_DESCRIPTOR.equals(type)) {
 			return null;
+		}
+		if (text && position == jdbcUrlPosition(owner, name)) {
+			return JDBC_URL_RULE;
+		}
+		if (text && position == 0 && "addDataSourceProperty".equals(name) && owner.startsWith(HIKARI_PACKAGE)) {
+			return DRIVER_SETTING_RULE;
 		}
 		if (position == sharedPathPosition(owner, name)) {
 			return text ? SHARED_PATH_RULE : LIST_DESCRIPTOR.equals(type) ? SHARED_PATHS_RULE : null;
@@ -2986,8 +3028,9 @@ public class SemossClassLoader extends ClassLoader {
 		 * platform or a shared library, which opens it outside the rewrite;</li>
 		 * <li>the text argument of a call listed in
 		 * {@link SemossClassLoader#PATH_TEXT_ARGUMENTS},
-		 * {@link SemossClassLoader#PLATFORM_PATH_ARGUMENTS} or
-		 * {@link SemossClassLoader#ENGINE_PATH_ARGUMENTS};</li>
+		 * {@link SemossClassLoader#PLATFORM_PATH_ARGUMENTS},
+		 * {@link SemossClassLoader#ENGINE_PATH_ARGUMENTS} or
+		 * {@link SemossClassLoader#JDBC_URL_ARGUMENTS};</li>
 		 * <li>the file itself, for a {@code File} method that reads or changes the file
 		 * system.</li>
 		 * </ul>

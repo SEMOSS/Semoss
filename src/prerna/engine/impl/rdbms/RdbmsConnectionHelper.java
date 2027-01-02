@@ -46,6 +46,7 @@ import org.apache.logging.log4j.Logger;
 import com.zaxxer.hikari.HikariDataSource;
 
 import prerna.util.Utility;
+import prerna.util.sql.CallerJdbcUrl;
 import prerna.util.sql.RdbmsTypeEnum;
 
 public class RdbmsConnectionHelper {
@@ -93,7 +94,7 @@ public class RdbmsConnectionHelper {
 			String password) throws SQLException {
 		HikariDataSource ds = new HikariDataSource();
 		ds.setDriverClassName(driver);
-		ds.setJdbcUrl(connectURI);
+		ds.setJdbcUrl(CallerJdbcUrl.withLocalFilesOff(connectURI));
 		ds.setUsername(userName);
 		ds.setPassword(password);
 		return ds;

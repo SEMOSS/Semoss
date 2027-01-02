@@ -38,6 +38,7 @@ import java.io.InputStreamReader;
 import java.io.StringReader;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.MessageDigest;
@@ -115,10 +116,23 @@ public class InsightCacheUtility {
 		return getInsightCacheFolderPath(projectId, projectName, rdbmsId, parameters);
 	}
 
+	/**
+	 * Gives the folder that holds the cache of an insight. It is in the version
+	 * folder of the project, where the editors of the project can change it.
+	 *
+	 * @param projectId   the id of the project
+	 * @param projectName the name of the project
+	 * @param rdbmsId     the id of the insight
+	 * @param parameters  the values of its parameters, which have a cache of their
+	 *                    own, or null or empty for none
+	 * @return the full path of the folder, which may not exist yet
+	 * @throws IllegalArgumentException when the folder is a link that leads out of
+	 *                                  the version folder
+	 */
 	public static String getInsightCacheFolderPath(String projectId, String projectName, String rdbmsId,
 			Map<String, Object> parameters) {
-		String folderDir = AssetUtility.getProjectVersionFolder(projectName, projectId) + DIR_SEPARATOR + rdbmsId
-				+ DIR_SEPARATOR + CACHE_FOLDER;
+		String versionFolder = AssetUtility.getProjectVersionFolder(projectName, projectId);
+		String cacheFolder = rdbmsId + DIR_SEPARATOR + CACHE_FOLDER;
 		if (parameters != null && !parameters.isEmpty()) {
 			MessageDigest messageDigest;
 			try {
@@ -136,7 +150,7 @@ public class InsightCacheUtility {
 					s.append(Integer.toString((b & 0xff) + 0x100, 16).substring(1));
 				}
 
-				folderDir = folderDir + DIR_SEPARATOR + s.toString();
+				cacheFolder = cacheFolder + DIR_SEPARATOR + s.toString();
 			} catch (NoSuchAlgorithmException e) {
 				classLogger.error(
 						"Could not hash the parameters of insight {} in project {}, so its cache folder is the one "
@@ -144,7 +158,9 @@ public class InsightCacheUtility {
 						rdbmsId, projectId, e);
 			}
 		}
-		return folderDir;
+		// checks that no link leads to a folder somewhere else
+		Utility.resolveWithin(Path.of(versionFolder), cacheFolder);
+		return versionFolder + DIR_SEPARATOR + cacheFolder;
 	}
 
 	/**
@@ -171,8 +187,15 @@ public class InsightCacheUtility {
 
 		String folderDir = getInsightCacheFolderPath(insight, parameters);
 		String normalizedFolderDir = Utility.normalizePath(folderDir);
-		if (!(new File(normalizedFolderDir).exists())) {
-			new File(normalizedFolderDir).mkdirs();
+		File cacheFolder = new File(normalizedFolderDir);
+		cacheFolder.mkdirs();
+		// every file is written new, since an old one could be a link to another file.
+		// The folders hold the caches for other parameter values
+		File[] oldFiles = cacheFolder.listFiles(file -> !file.isDirectory());
+		if (oldFiles != null) {
+			for (File oldFile : oldFiles) {
+				Files.delete(oldFile.toPath());
+			}
 		}
 		File zipFile = new File(normalizedFolderDir + DIR_SEPARATOR + INSIGHT_ZIP);
 

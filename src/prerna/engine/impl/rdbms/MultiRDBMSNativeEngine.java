@@ -131,12 +131,6 @@ public class MultiRDBMSNativeEngine extends AbstractDatabaseEngine implements IR
 	@Override
 	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
 		SecretRedactor.recordSecrets(smssProp.getProperty(Constants.ENGINE), smssProp);
-		// this will contain something like 1,2
-		// which tells us there is 1_ and 2_ prefixes
-		// for the options around how to connect to the data sources
-		String prefixes = smssProp.getProperty(CONNECTIONS_TO_FILL);
-		String[] prefixIds = prefixes.split(",");
-
 		this.setupQuery = smssProp.getProperty(SETUP_QUERY_KEY);
 		if (this.setupQuery == null) {
 			throw new NullPointerException("Could not find the user defined query to determine the engine context");
@@ -146,34 +140,8 @@ public class MultiRDBMSNativeEngine extends AbstractDatabaseEngine implements IR
 		// optional
 		this.defaultContext = smssProp.getProperty(DEFAULT_CONTEXT_KEY);
 
-		// copy each setting into the settings of its context, and leave the prefix out
-		// of its name
-		for (Object key : this.smssProp.keySet()) {
-			// if it starts with our prefix
-			// we will separate it out into its own prop file
-			for (String prefix : prefixIds) {
-				if (key.toString().startsWith(prefix + "_")) {
-					// we found a match
-					Properties thisPropInput = null;
-					if (contextToProperties.containsKey(prefix)) {
-						thisPropInput = this.contextToProperties.get(prefix);
-					} else {
-						thisPropInput = new Properties();
-						this.contextToProperties.put(prefix, thisPropInput);
-					}
-
-					// now store the key without the prefix + "_"
-					// in thisPropInput object
-					String inputKey = key.toString().replaceFirst(prefix + "_", "");
-					thisPropInput.put(inputKey, this.smssProp.get(key));
-				}
-			}
-
-			if (key.toString().startsWith(SETUP_PREFIX)) {
-				String inputKey = key.toString().replaceFirst(SETUP_PREFIX, "");
-				this.contextProperties.put(inputKey, this.smssProp.get(key));
-			}
-		}
+		this.contextProperties = getSettingsWithPrefix(this.smssProp, SETUP_PREFIX);
+		this.contextToProperties = getContextSettings(this.smssProp);
 
 		// load in the SETUP engine
 		this.contextEngine = new RDBMSNativeEngine();
@@ -193,6 +161,43 @@ public class MultiRDBMSNativeEngine extends AbstractDatabaseEngine implements IR
 		// startup a least recently used cache
 		this.lruCache = CacheBuilder.newBuilder().maximumSize(100L).expireAfterWrite(10L, TimeUnit.MINUTES)
 				.<String, Object>build().asMap();
+	}
+
+	/**
+	 * Splits the settings of an engine into those of its contexts.
+	 *
+	 * @param smssProp the settings of the whole engine
+	 * @return the settings of each context without their prefix, by that prefix. A
+	 *         prefix that no setting starts with is left out
+	 */
+	public static Map<String, Properties> getContextSettings(CaseInsensitiveProperties smssProp) {
+		Map<String, Properties> contexts = new HashMap<>();
+		// this will contain something like 1,2, for settings that start with 1_ and 2_
+		for (String prefix : smssProp.getProperty(CONNECTIONS_TO_FILL).split(",")) {
+			Properties settings = getSettingsWithPrefix(smssProp, prefix + "_");
+			if (!settings.isEmpty()) {
+				contexts.put(prefix, settings);
+			}
+		}
+		return contexts;
+	}
+
+	/**
+	 * Copies the settings whose names start with a prefix, and leaves the prefix
+	 * out of the names.
+	 *
+	 * @param smssProp the settings of the whole engine
+	 * @param prefix   the start of the names
+	 * @return the settings, empty when no name starts with the prefix
+	 */
+	public static Properties getSettingsWithPrefix(CaseInsensitiveProperties smssProp, String prefix) {
+		Properties settings = new Properties();
+		for (Object key : smssProp.keySet()) {
+			if (key.toString().startsWith(prefix)) {
+				settings.put(key.toString().substring(prefix.length()), smssProp.get(key));
+			}
+		}
+		return settings;
 	}
 
 	/**

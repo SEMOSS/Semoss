@@ -50,6 +50,7 @@ import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
 import prerna.util.sql.AbstractSqlQueryUtil;
+import prerna.util.sql.CallerJdbcUrl;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
@@ -65,6 +66,7 @@ public class JdbcSourceReactor extends AbstractQueryStructReactor {
 	protected AbstractQueryStruct createQueryStruct() {
 		Map<String, Object> connectionDetails = getConDetails();
 
+		// the type of the database is under one of two names
 		String driver = (String) connectionDetails.get(Constants.RDBMS_TYPE);
 		if (driver == null) {
 			driver = (String) connectionDetails.get(AbstractSqlQueryUtil.DRIVER_NAME);
@@ -75,7 +77,10 @@ public class JdbcSourceReactor extends AbstractQueryStructReactor {
 		Connection con = null;
 		String connectionUrl = null;
 		try {
+			// the caller writes the connection, so it has to lead to a database server and
+			// not to a file of this one
 			connectionUrl = queryUtil.setConnectionDetailsfromMap(connectionDetails);
+			CallerJdbcUrl.requireDatabaseServer(connectionUrl);
 		} catch (RuntimeException e) {
 			throw new SemossPixelException(
 					new NounMetadata("Unable to generation connection url with message " + e.getMessage(),
@@ -95,6 +100,7 @@ public class JdbcSourceReactor extends AbstractQueryStructReactor {
 					new NounMetadata(errorMessage, PixelDataType.CONST_STRING, PixelOperationType.ERROR));
 		}
 
+		// the engine only exists for this query and is never put in the catalog
 		IRDBMSEngine temporalEngine = new RDBMSNativeEngine();
 		temporalEngine.setEngineId("FAKE_ENGINE");
 		temporalEngine.setConnection(con);

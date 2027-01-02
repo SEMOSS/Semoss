@@ -56,6 +56,7 @@ import prerna.auth.utils.SecurityQueryUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.SmssFile;
+import prerna.engine.impl.SmssFileSettingsGuard;
 import prerna.engine.impl.SmssUtilities;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
@@ -81,6 +82,7 @@ import prerna.util.Utility;
 import prerna.util.ValueUtils;
 import prerna.util.ZipUtils;
 import prerna.util.gson.GsonUtility;
+import prerna.util.sql.H2FileCheck;
 
 public class UploadProjectAppReactor extends AbstractReactor {
 
@@ -194,8 +196,29 @@ public class UploadProjectAppReactor extends AbstractReactor {
 				ProjectRemoteMCP.requireUserCanSet(user, uploadedMcpEndpoint,
 						ownedProjectMCPEndpoint(user, projectProperties.getProperty(Constants.PROJECT)));
 			}
-			externalAgent = ProjectExternalAgent.requireUserCanUpload(user, projectProperties,
-					ownedProject(user, projectProperties.getProperty(Constants.PROJECT)));
+			try {
+				// both become the project folder and file names, so check them before they are
+				// used in a path
+				Utility.requireSafePathSegment(projectProperties.getProperty(Constants.PROJECT), "project id");
+				if (projectProperties.getProperty(Constants.PROJECT_ALIAS) != null) {
+					Utility.requireSafePathSegment(projectProperties.getProperty(Constants.PROJECT_ALIAS),
+							"project name");
+				}
+				SmssFileSettingsGuard.requireUserCanCreate(user, IEngine.CATALOG_TYPE.PROJECT, projectProperties);
+				externalAgent = ProjectExternalAgent.requireUserCanUpload(user, projectProperties,
+						ownedProject(user, projectProperties.getProperty(Constants.PROJECT)));
+				// checked again in the project folder, and here so that a refused upload does
+				// not delete the app it replaces
+				File insightsDatabase = SmssUtilities.getInsightsRdbmsFile(projectProperties);
+				if (insightsDatabase != null) {
+					File unzippedDatabase = new File(randomTempUnzipF, insightsDatabase.getName());
+					if (unzippedDatabase.isFile()) {
+						H2FileCheck.requireUserCanOpen(user, unzippedDatabase);
+					}
+				}
+			} catch (IllegalArgumentException e) {
+				throw new SemossPixelException(e.getMessage(), false);
+			}
 			agentMetadata = AgentProjectArchiveUtils.readAgent(randomTempUnzipF, projectProperties);
 		} catch (SemossPixelException e) {
 			error = true;
@@ -287,10 +310,11 @@ public class UploadProjectAppReactor extends AbstractReactor {
 				}
 				// first time upload
 				// need to ignore file watcher
-				if (InternalUtility.addProjectId(projectId)) {
-					projectAddedToDIHelper = true;
-					removeFinalFilesOnError = true;
+				if (!InternalUtility.addProjectId(projectId)) {
+					throw new SemossPixelException("Project id already exists", false);
 				}
+				projectAddedToDIHelper = true;
+				removeFinalFilesOnError = true;
 			}
 
 			// create the project folder
@@ -324,6 +348,8 @@ public class UploadProjectAppReactor extends AbstractReactor {
 			logger.info(step + ") Moving smss file");
 			File tempUnzippedSmssF = new File(Utility.normalizePath(finalProjectFolderF + DIR_SEPARATOR
 					+ SmssUtilities.getUniqueName(projectName, projectId) + Constants.SEMOSS_EXTENSION));
+			// nothing opens the project before its smss file is in place
+			SmssFileSettingsGuard.requireUserCanOpenUpload(user, IEngine.CATALOG_TYPE.PROJECT, prop, tempUnzippedSmssF);
 			FileUtils.moveFile(tempUnzippedSmssF, finalProjectSmssF);
 			logger.info(step + ") Done");
 			step++;

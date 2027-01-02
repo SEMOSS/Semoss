@@ -49,6 +49,7 @@ import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.IVectorDatabaseEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
+import prerna.engine.impl.SmssFileSettingsGuard;
 import prerna.engine.impl.vector.FaissDatabaseEngine;
 import prerna.engine.impl.vector.OpenSearchRestVectorDatabaseEngine;
 import prerna.reactor.AbstractReactor;
@@ -204,6 +205,9 @@ public class CreateVectorDatabaseEngineReactor extends AbstractReactor {
 			// store in DIHelper so that when we move temp smss to smss it doesn't try to
 			// reload again
 			UploadUtilities.addEngineToDIHelperToIgnoreEngineWatchers(vectorDbId, tempSmss.getAbsolutePath());
+			// a vector database can be a relational one, with a connection URL
+			SmssFileSettingsGuard.requireUserCanCreate(user, IEngine.CATALOG_TYPE.VECTOR,
+					Utility.loadProperties(tempSmss.getAbsolutePath()));
 			vectorDb.open(tempSmss.getAbsolutePath());
 
 			smssFile = new File(tempSmss.getAbsolutePath().replace(".temp", ".smss"));

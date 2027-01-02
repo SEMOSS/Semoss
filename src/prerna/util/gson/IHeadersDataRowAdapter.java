@@ -30,13 +30,12 @@ package prerna.util.gson;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.ObjectInputFilter;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.Serializable;
 import java.util.Base64;
 
-import com.google.gson.GsonBuilder;
-import com.google.gson.JsonParser;
 import com.google.gson.TypeAdapter;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
@@ -45,36 +44,36 @@ import com.google.gson.stream.JsonWriter;
 import prerna.engine.api.IHeadersDataRow;
 
 public class IHeadersDataRowAdapter extends AbstractSemossTypeAdapter<IHeadersDataRow> {
-	
+
+	/**
+	 * The classes that an encoded value can have, which are the ones for a number,
+	 * a date and a time, and lists of them
+	 */
+	private static final ObjectInputFilter VALUE_CLASSES = ObjectInputFilter.Config
+			.createFilter("java.lang.*;java.math.*;java.time.*;java.util.*;java.sql.*;prerna.date.SemossDate;!*");
+
 	private enum ValueType {
 
 		// String
 		STRING,
-		
+
 		// Null
 		NULL,
-		
+
 		// The primitive types
-		INT,
-		DOUBLE,
-		LONG,
-		FLOAT,
-		BOOLEAN,
-		CHAR,
-		BYTE,
-		SHORT,
-		
+		INT, DOUBLE, LONG, FLOAT, BOOLEAN, CHAR, BYTE, SHORT,
+
 		// Anything else
 		ENCODED;
 	}
-	
+
 	@Override
 	public IHeadersDataRow read(JsonReader in) throws IOException {
 		if (in.peek() == JsonToken.NULL) {
 			in.nextNull();
 			return null;
 		}
-		
+
 		// should start with the type
 		in.beginObject();
 		if (in.peek() != JsonToken.NAME || !in.nextName().equals("type")) {
@@ -83,84 +82,83 @@ public class IHeadersDataRowAdapter extends AbstractSemossTypeAdapter<IHeadersDa
 
 		String headerTypeString = in.nextString();
 		IHeadersDataRow.HEADERS_DATA_ROW_TYPE headerType = IHeadersDataRow.convertStringToHeaderType(headerTypeString);
-		
+
 		TypeAdapter<IHeadersDataRow> reader = IHeadersDataRow.getAdapterForHeader(headerType);
 		return reader.read(in);
 	}
-	
+
 	@Override
 	public void write(JsonWriter out, IHeadersDataRow value) throws IOException {
 		if (value == null) {
 			out.nullValue();
 			return;
 		}
-		
+
 		// go to the specific instance impl to write it
 		IHeadersDataRow.HEADERS_DATA_ROW_TYPE headerType = value.getHeaderType();
 		TypeAdapter<IHeadersDataRow> reader = IHeadersDataRow.getAdapterForHeader(headerType);
-				
+
 		reader.write(out, value);
 	}
-	
-	//////////////////////////////////////////////////////////////////////////////////////////
-	///////////////// Methods for serializing and deserializing row values ///////////////////
-	
+
+	// Methods for serializing and deserializing row values
+
 	public static SerializedValuesAndTypes serializeValues(Object[] values) {
 		return new SerializedValuesAndTypes(values);
 	}
-	
+
 	public static Object[] deserializeValues(String[] serializedValues, String[] serializedValueTypes) {
 		Object[] deserializedValues = new Object[serializedValues.length];
 		for (int i = 0; i < serializedValues.length; i++) {
 			ValueType valueType = ValueType.valueOf(serializedValueTypes[i]);
 			String serializedValue = serializedValues[i];
 			switch (valueType) {
-				case STRING:
-					deserializedValues[i] = serializedValue;
-					break;
-				case NULL:
-					deserializedValues[i] = null;
-					break;
-				case INT:
-					deserializedValues[i] = Integer.parseInt(serializedValue);
-					break;
-				case DOUBLE:
-					deserializedValues[i] = Double.parseDouble(serializedValue);
-					break;
-				case LONG:
-					deserializedValues[i] = Long.parseLong(serializedValue);
-					break;
-				case FLOAT:
-					deserializedValues[i] = Float.parseFloat(serializedValue);
-					break;
-				case BOOLEAN:
-					deserializedValues[i] = Boolean.parseBoolean(serializedValue);
-					break;
-				case CHAR:
-					deserializedValues[i] = serializedValue.charAt(0);
-					break;
-				case BYTE:
-					deserializedValues[i] = Byte.parseByte(serializedValue);
-					break;
-				case SHORT:
-					deserializedValues[i] = Short.parseShort(serializedValue);
-					break;
-				case ENCODED:
-					deserializedValues[i] = fromEncodedString(serializedValue);
-					break;
-				default:
-					deserializedValues[i] = serializedValue;
-					break;
+			case STRING:
+				deserializedValues[i] = serializedValue;
+				break;
+			case NULL:
+				deserializedValues[i] = null;
+				break;
+			case INT:
+				deserializedValues[i] = Integer.parseInt(serializedValue);
+				break;
+			case DOUBLE:
+				deserializedValues[i] = Double.parseDouble(serializedValue);
+				break;
+			case LONG:
+				deserializedValues[i] = Long.parseLong(serializedValue);
+				break;
+			case FLOAT:
+				deserializedValues[i] = Float.parseFloat(serializedValue);
+				break;
+			case BOOLEAN:
+				deserializedValues[i] = Boolean.parseBoolean(serializedValue);
+				break;
+			case CHAR:
+				deserializedValues[i] = serializedValue.charAt(0);
+				break;
+			case BYTE:
+				deserializedValues[i] = Byte.parseByte(serializedValue);
+				break;
+			case SHORT:
+				deserializedValues[i] = Short.parseShort(serializedValue);
+				break;
+			case ENCODED:
+				deserializedValues[i] = fromEncodedString(serializedValue);
+				break;
+			default:
+				deserializedValues[i] = serializedValue;
+				break;
 			}
 		}
 		return deserializedValues;
 	}
-		
+
 	public static class SerializedValuesAndTypes {
-		
+
 		private String[] serializedValues;
 		private String[] serializedValueTypes;
-		
+
 		public SerializedValuesAndTypes(Object[] values) {
 			serializedValueTypes = new String[values.length];
 			serializedValues = new String[values.length];
@@ -202,81 +200,56 @@ public class IHeadersDataRowAdapter extends AbstractSemossTypeAdapter<IHeadersDa
 				}
 			}
 		}
-		
+
 		public String[] getSerializedValues() {
 			return serializedValues;
 		}
-		
+
 		public String[] getSerializedValueTypes() {
 			return serializedValueTypes;
 		}
 	}
-	
-	//////////////////////////////////////////////////////////////////////////////////////////
-	//////////////////////////////// Helper methods //////////////////////////////////////////
-	
+
+	// Helper methods
+
+	/**
+	 * Reads a value that was encoded because JSON has no type for it, such as a
+	 * date.
+	 *
+	 * @param s the encoded value, or null
+	 * @return the value, or null when it cannot be read or is not one of
+	 *         {@link #VALUE_CLASSES}
+	 */
 	private static Object fromEncodedString(String s) {
 		if (s == null) {
 			return null;
-		} else try {
-			byte[] data = Base64.getDecoder().decode(s);
-			ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(data));
-			Object o = ois.readObject();
-			ois.close();
-			return o;
+		}
+		byte[] data = Base64.getDecoder().decode(s);
+		try (ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(data))) {
+			ois.setObjectInputFilter(VALUE_CLASSES);
+			return ois.readObject();
 		} catch (IOException | ClassNotFoundException e) {
 			return null;
 		}
 	}
 
+	/**
+	 * Encodes a value that JSON has no type for, such as a date.
+	 *
+	 * @param o the value, or null
+	 * @return the encoded value, or null when it cannot be written
+	 */
 	private static String toEncodedString(Object o) {
-		
-		// If null or not serializable, then return null
-		if (o == null || !(o instanceof Serializable)) {
+		if (!(o instanceof Serializable)) {
 			return null;
-			
-		// Else try encoding in base 64
-		} else try {
-			ByteArrayOutputStream baos = new ByteArrayOutputStream();
-			ObjectOutputStream oos = new ObjectOutputStream(baos);
+		}
+		ByteArrayOutputStream baos = new ByteArrayOutputStream();
+		try (ObjectOutputStream oos = new ObjectOutputStream(baos)) {
 			oos.writeObject(o);
-			oos.close();
-			return Base64.getEncoder().encodeToString(baos.toByteArray());
 		} catch (IOException e) {
 			return null;
 		}
+		// the bytes are complete once the stream that writes them is closed
+		return Base64.getEncoder().encodeToString(baos.toByteArray());
 	}
-
-	public static String toPrettyFormat(String jsonString) {
-		return new GsonBuilder().setPrettyPrinting().create()
-				.toJson(new JsonParser().parse(jsonString).getAsJsonObject());
-	}
-	
-//	public static void main(String[] args) throws IOException {
-//		String[] headers = new String[] {"STRING_H", "NULL_H", "INT_H", "DOUBLE_H", "LONG_H", "FLOAT_H", "BOOLEAN_H", "CHAR_H", "BYTE_H", "SHORT_H", "ENCODED_H"};
-//		String[] rawHeaders = new String[] {"R_STRING_H", "R_NULL_H", "R_INT_H", "R_DOUBLE_H", "R_LONG_H", "R_FLOAT_H", "R_BOOLEAN_H", "R_CHAR_H", "R_BYTE_H", "R_SHORT_H", "R_ENCODED_H"};
-//		Object[] values = new Object[] {"foo", null, 1, 2.1D, 3L, 4.1F, true, 'a', new Byte("0"), new Short("1"), new Date()};
-//		Object[] rawValues = new Object[] {"R_foo", null, 2, 3000000000.0D, 4L, 5.1F, false, 'b', new Byte("1"), new Short("0"), new Date()};
-//		System.out.println(">>>");
-//		for (int i = 0; i < 3; i++) {
-//			SerializedValuesAndTypes result = serializeValues(values);
-//			System.out.println(Arrays.toString(values));
-//			System.out.println(Arrays.toString(result.getSerializedValues()));
-//			System.out.println(Arrays.toString(result.getSerializedValueTypes()));
-//			values = deserializeValues(result.getSerializedValues(), result.getSerializedValueTypes());
-//			System.out.println(">>>");
-//		}
-//		IHeadersDataRow dataRow = new HeadersDataRow(headers, rawHeaders, values, rawValues);
-//		System.out.println(dataRow.toRawString());
-//		System.out.println(">>>");
-//		IHeadersDataRowAdapter adapter = new IHeadersDataRowAdapter();
-//		System.out.println(toPrettyFormat(adapter.toJson(dataRow)));
-//		System.out.println(">>>");
-//		IHeadersDataRow dataRow2 = adapter.fromJson(adapter.toJson(dataRow));
-//		System.out.println(dataRow2.toRawString());
-//		System.out.println(">>>");
-//		System.out.println(dataRow.toRawString().equals(dataRow2.toRawString()));
-//		System.out.println(">>>");
-//	}
-	
 }

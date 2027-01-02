@@ -88,6 +88,7 @@ class SandboxFilesUnitTests {
 
 	private static final String SANDBOXED_PATH = "prerna/util/SandboxedJavaExecution.sandboxedPath";
 	private static final String SHARED_PATH = "prerna/util/SandboxedJavaExecution.sandboxedSharedPath";
+	private static final String JDBC_URL = "prerna/util/SandboxedJavaExecution.sandboxedJdbcUrl";
 	private static final String PATH = "java/nio/file/Path";
 
 	@TempDir
@@ -372,6 +373,46 @@ class SandboxFilesUnitTests {
 		List<String> calls = SandboxProbe.calls(SemossClassLoader.applyBytecodeTransformations(original));
 
 		assertEquals(List.of("prerna/util/SandboxedJavaExecution." + rule, owner + "." + name), calls);
+	}
+
+	@ParameterizedTest
+	@CsvSource({
+			"prerna/util/sql/AbstractSqlQueryUtil, makeConnection, (Lprerna/util/sql/RdbmsTypeEnum;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/sql/Connection;, true",
+			"prerna/util/sql/AbstractSqlQueryUtil, makeConnection, (Lprerna/util/sql/AbstractSqlQueryUtil;Ljava/lang/String;Ljava/util/Map;)Ljava/sql/Connection;, true",
+			"prerna/engine/impl/rdbms/RdbmsConnectionHelper, getDataSourceFromPool, (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lcom/zaxxer/hikari/HikariDataSource;, true",
+			"com/zaxxer/hikari/HikariConfig, setJdbcUrl, (Ljava/lang/String;)V, false",
+			"com/zaxxer/hikari/HikariDataSource, setJdbcUrl, (Ljava/lang/String;)V, false" })
+	void aJdbcUrlThePlatformConnectsToGetsTheJdbcRule(String owner, String name, String descriptor, boolean isStatic) {
+		int opcode = isStatic ? Opcodes.INVOKESTATIC : Opcodes.INVOKEVIRTUAL;
+		byte[] original = new SandboxProbe().method("run", SandboxProbe.call(opcode, owner, name, descriptor)).bytes();
+
+		List<String> calls = SandboxProbe.calls(SemossClassLoader.applyBytecodeTransformations(original));
+
+		assertTrue(calls.contains(JDBC_URL), calls.toString());
+		assertTrue(calls.indexOf(JDBC_URL) < calls.indexOf(owner + "." + name), calls.toString());
+	}
+
+	@Test
+	void aJdbcUrlOpensTheDatabaseInsideTheUsersFolder() {
+		SandboxedJavaExecution.setSandboxRootForCurrentThread(this.root.toString());
+
+		assertEquals("jdbc:h2:nio:" + this.inside + ";MODE=MySQL",
+				SandboxedJavaExecution.sandboxedJdbcUrl("jdbc:h2:nio:" + this.outside + ";MODE=MySQL"));
+		assertEquals("jdbc:sqlite:" + this.inside,
+				SandboxedJavaExecution.sandboxedJdbcUrl("jdbc:sqlite:" + this.outside));
+		assertEquals("jdbc:postgresql://db.example.com/sales",
+				SandboxedJavaExecution.sandboxedJdbcUrl("jdbc:postgresql://db.example.com/sales"));
+		assertEquals("jdbc:mariadb://db.example.com/sales?allowLocalInfile=false",
+				SandboxedJavaExecution.sandboxedJdbcUrl("jdbc:mariadb://db.example.com/sales"));
+		assertNull(SandboxedJavaExecution.sandboxedJdbcUrl(null));
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "jdbc:h2:mem:sales;INIT=SELECT 1", "jdbc:sqlite:/data/sales.db?enable_load_extension=true",
+			"jdbc:sqlite::resource:http://example.com/sales.db",
+			"jdbc:mariadb://db.example.com/sales?allowLocalInfile=true" })
+	void aJdbcUrlThatRunsCodeOrDownloadsAFileIsRefused(String url) {
+		assertThrows(SecurityException.class, () -> SandboxedJavaExecution.sandboxedJdbcUrl(url));
 	}
 
 	@Test
