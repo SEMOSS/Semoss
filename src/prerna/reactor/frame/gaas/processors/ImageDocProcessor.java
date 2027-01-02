@@ -31,7 +31,6 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.FileInputStream;
 import java.io.IOException;
-import java.util.Base64;
 import java.util.List;
 
 import javax.imageio.ImageIO;
@@ -43,7 +42,9 @@ import org.apache.poi.xwpf.usermodel.ICell;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.apache.poi.xwpf.usermodel.XWPFPicture;
+import org.apache.poi.xwpf.usermodel.XWPFPictureData;
 import org.apache.poi.xwpf.usermodel.XWPFRun;
+import org.apache.poi.xwpf.usermodel.XWPFSDTCell;
 import org.apache.poi.xwpf.usermodel.XWPFTable;
 import org.apache.poi.xwpf.usermodel.XWPFTableCell;
 import org.apache.poi.xwpf.usermodel.XWPFTableRow;
@@ -54,7 +55,7 @@ import prerna.util.Utility;
 /**
  * Reads the text and the pictures of a Word document (.docx) for a vector
  * database. The text goes to the CSV writer, with a placeholder id at the place
- * of each picture. Each picture is kept as Base64 text under the same id, and
+ * of each picture. Each picture is kept under the same id, and
  * {@link #getImageMap()} returns the pictures. Pictures below the smallest size
  * are left out.
  */
@@ -80,130 +81,64 @@ public class ImageDocProcessor extends AbstractFileImageProcessor {
 	 */
 	@Override
 	public void process() {
-		FileInputStream is = null;
-		XWPFDocument document = null;
-
-		try {
-			is = new FileInputStream(this.filePath);
-			document = new XWPFDocument(is);
-
+		try (FileInputStream is = new FileInputStream(this.filePath); XWPFDocument document = new XWPFDocument(is)) {
+			WordPageNumbers pageNumbers = new WordPageNumbers(document);
 			// The document keeps its paragraphs and its tables in separate lists
-			processParagraphs(document);
-			processTables(document);
+			processParagraphs(document, pageNumbers);
+			processTables(document, pageNumbers);
 		} catch (IOException e) {
 			classLogger.error("Failed to read document {}", Utility.cleanLogString(this.filePath), e);
-		} finally {
-			if (document != null) {
-				try {
-					document.close();
-				} catch (IOException e) {
-					classLogger.error("Failed to close document {}", Utility.cleanLogString(this.filePath), e);
-				}
-			}
-			if (is != null) {
-				try {
-					is.close();
-				} catch (IOException e) {
-					classLogger.error("Failed to close the file of document {}", Utility.cleanLogString(this.filePath),
-							e);
-				}
-			}
 		}
 	}
 
 	/**
-	 * Writes one row for each paragraph that has text or a picture. The page number
-	 * starts at 1 and goes up after each paragraph with a page break.
+	 * Writes one row for each paragraph that has text or a picture.
 	 *
-	 * @param document the open Word document
+	 * @param document    the open Word document
+	 * @param pageNumbers the pages of the document
 	 */
-	private void processParagraphs(XWPFDocument document) {
-		int count = 1;
-		int pageNo = 1;
-		String source = getSource(filePath);
-
+	private void processParagraphs(XWPFDocument document, WordPageNumbers pageNumbers) {
+		String source = getSource(this.filePath);
 		for (XWPFParagraph paragraph : document.getParagraphs()) {
 			StringBuilder paragraphText = new StringBuilder();
-
-			// check if paragraph or its runs are null
-			if (paragraph == null || paragraph.getRuns() == null) {
-				continue; // Skip this paragraph as well
-			}
-
 			// A run is a part of a paragraph whose text has the same format
 			for (XWPFRun run : paragraph.getRuns()) {
-				paragraphText.append(run.getText(0));
-
-				// Safely handle embedded images
-				List<XWPFPicture> pictures = run.getEmbeddedPictures();
-				if (pictures != null) {
-					for (XWPFPicture picture : pictures) {
-						// The placeholder id marks the place of the picture in the text
-						if (picture != null && isImageSizeAcceptable(picture)) {
-							String imageId = processImage(picture);
-							if (imageId != null) {
-								paragraphText.append(" ").append(imageId).append(" ");
-							}
-						}
-					}
-				}
+				paragraphText.append(run.text());
+				appendPictureIds(run, paragraphText);
 			}
 
 			String text = paragraphText.toString().trim();
 			if (!text.isEmpty()) {
-				writer.writeRow(source, String.valueOf(pageNo), text);
+				this.writer.writeRow(source, String.valueOf(pageNumbers.getPage(paragraph)), text);
 			}
-
-			if (paragraph.isPageBreak()) {
-				pageNo++;
-			}
-			count++;
 		}
 	}
 
 	/**
 	 * Writes one row for each table row below the header row, as
-	 * {@code header=value} pairs. The first row of each table has the headers. The
-	 * document does not say on which page a table is, so every row gets page number
-	 * 1.
+	 * {@code header=value} pairs. The first row of each table has the headers.
 	 *
-	 * @param document the open Word document
+	 * @param document    the open Word document
+	 * @param pageNumbers the pages of the document
 	 */
-	private void processTables(XWPFDocument document) {
-		int count = 1;
-		int pageNo = 1;
-		String source = getSource(filePath);
-
-		String[] headers = null;
-		String[] values = null;
-		boolean headerProcessed = false;
-
+	private void processTables(XWPFDocument document, WordPageNumbers pageNumbers) {
+		String source = getSource(this.filePath);
 		for (XWPFTable table : document.getTables()) {
-			List<XWPFTableRow> rows = table.getRows();
-			for (int rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
-				XWPFTableRow row = table.getRow(rowIndex);
+			String[] headers = null;
+			for (XWPFTableRow row : table.getRows()) {
 				List<ICell> cells = row.getTableICells();
-				String[] processor = new String[cells.size()];
-				for (int cellIndex = 0; cellIndex < cells.size(); cellIndex++) {
-					ICell thisCell = cells.get(cellIndex);
-					// Only a normal cell is read. Any other kind of cell, such as a content
-					// control, stays null
-					if (thisCell instanceof XWPFTableCell) {
-						processor[cellIndex] = processTableCell((XWPFTableCell) thisCell);
-					}
+				String[] values = new String[cells.size()];
+				for (int i = 0; i < values.length; i++) {
+					values[i] = getCellText(cells.get(i));
 				}
-				if (!headerProcessed) {
-					headers = processor;
-					headerProcessed = true;
+
+				if (headers == null) {
+					headers = values;
 				} else {
-					values = processor;
-					StringBuilder rowOut = getRow(headers, values);
-					writer.writeRow(source, String.valueOf(pageNo), rowOut.toString());
+					this.writer.writeRow(source, String.valueOf(pageNumbers.getPage(row)),
+							getTableRowText(headers, values));
 				}
 			}
-			// The next table has its own header row
-			headerProcessed = false;
-			count++;
 		}
 	}
 
@@ -211,92 +146,77 @@ public class ImageDocProcessor extends AbstractFileImageProcessor {
 	 * Gets the text of a table cell, followed by the placeholder ids of its
 	 * pictures.
 	 *
-	 * @param cell the table cell
+	 * @param cell the table cell, which can be inside a content control, such as a
+	 *             drop-down list
 	 * @return the text of the cell with the placeholder ids
 	 */
-	private String processTableCell(XWPFTableCell cell) {
-		StringBuilder cellContent = new StringBuilder(cell.getText());
-		for (XWPFParagraph paragraph : cell.getParagraphs()) {
-			for (XWPFRun run : paragraph.getRuns()) {
-				List<XWPFPicture> pictures = run.getEmbeddedPictures();
-				for (XWPFPicture picture : pictures) {
-					if (isImageSizeAcceptable(picture)) {
-						String imageId = processImage(picture);
-						cellContent.append(" ").append(imageId).append(" ");
-					}
+	private String getCellText(ICell cell) {
+		if (cell instanceof XWPFTableCell tableCell) {
+			StringBuilder cellText = new StringBuilder(tableCell.getText());
+			for (XWPFParagraph paragraph : tableCell.getParagraphs()) {
+				for (XWPFRun run : paragraph.getRuns()) {
+					appendPictureIds(run, cellText);
 				}
 			}
+			return cellText.toString();
 		}
-		return cellContent.toString();
+		if (cell instanceof XWPFSDTCell controlCell) {
+			return controlCell.getContent().getText();
+		}
+		return "";
 	}
 
 	/**
-	 * Joins the headers and the values of a table row into {@code header=value}
-	 * pairs, with a space after each pair. A row with more cells than the header
-	 * row uses the last header for the extra cells.
+	 * Keeps the pictures of a run that are large enough, and adds their placeholder
+	 * ids to the text.
 	 *
-	 * @param headers the text of the header row
-	 * @param values  the text of the cells in the row
-	 * @return the pairs
+	 * @param run  the run
+	 * @param text the text to add the placeholder ids to
 	 */
-	private StringBuilder getRow(String[] headers, String[] values) {
-		StringBuilder builder = new StringBuilder();
-		for (int valIndex = 0; valIndex < values.length; valIndex++) {
-			String header = null;
-			if (valIndex < headers.length) {
-				header = headers[valIndex];
-			} else {
-				header = headers[headers.length - 1];
+	private void appendPictureIds(XWPFRun run, StringBuilder text) {
+		for (XWPFPicture picture : run.getEmbeddedPictures()) {
+			BufferedImage image = readPicture(picture);
+			if (image != null && image.getWidth() >= MIN_IMAGE_WIDTH && image.getHeight() >= MIN_IMAGE_HEIGHT) {
+				String imageId = generateUniqueImageId();
+				this.imageMap.put(imageId, convertToBase64(image));
+				text.append(" ").append(imageId).append(" ");
 			}
-			builder.append(header).append("=").append(values[valIndex]).append(" ");
 		}
-		return builder;
 	}
 
 	/**
-	 * Checks whether a picture can be read and is at least {@link #MIN_IMAGE_WIDTH}
-	 * wide and {@link #MIN_IMAGE_HEIGHT} high, in pixels. This leaves out small
-	 * pictures, such as icons. An error is logged and not thrown.
+	 * Reads a picture. An error is logged and not thrown, so the document keeps its
+	 * text and its other pictures.
 	 *
 	 * @param picture the picture in the document
-	 * @return true when the picture is large enough, false when it is too small or
-	 *         cannot be read
+	 * @return the image, or null when it cannot be read
 	 */
-	private boolean isImageSizeAcceptable(XWPFPicture picture) {
+	private BufferedImage readPicture(XWPFPicture picture) {
 		try {
-			byte[] imageData = picture.getPictureData().getData();
-
-			// Check if image data is null or empty
-			if (imageData == null || imageData.length == 0) {
-				classLogger.error("Image data is null or empty.");
-				return false;
+			XWPFPictureData pictureData = picture.getPictureData();
+			if (pictureData == null) {
+				classLogger.warn("A picture of document {} is a link and not part of the document",
+						Utility.cleanLogString(this.filePath));
+				return null;
 			}
 
-			String format = picture.getPictureData().suggestFileExtension();
-
-			BufferedImage image;
+			byte[] imageData = pictureData.getData();
+			String format = pictureData.suggestFileExtension();
+			BufferedImage image = null;
 			if (isSupportedFormat(format)) {
 				image = ImageIO.read(new ByteArrayInputStream(imageData));
 			} else {
 				// ImageIO has no reader for this format, so Commons Imaging reads it
 				image = readUnsupportedFormat(imageData, format);
 			}
-
 			if (image == null) {
-				classLogger.error("Failed to read the image. Unsupported format or corrupted data.");
-				return false;
+				classLogger.warn("A {} picture of document {} cannot be read", format,
+						Utility.cleanLogString(this.filePath));
 			}
-
-			// Validate image size
-			return image.getWidth() >= MIN_IMAGE_WIDTH && image.getHeight() >= MIN_IMAGE_HEIGHT;
-
-		} catch (IOException e) {
-			classLogger.error("Error reading image dimensions", e);
-			return false;
-
+			return image;
 		} catch (Exception e) {
-			classLogger.error("Unexpected error while processing image", e);
-			return false;
+			classLogger.error("Failed to read a picture of document {}", Utility.cleanLogString(this.filePath), e);
+			return null;
 		}
 	}
 
@@ -334,19 +254,6 @@ public class ImageDocProcessor extends AbstractFileImageProcessor {
 			classLogger.error("Failed to read an image in the format {}", format, e);
 			return null;
 		}
-	}
-
-	/**
-	 * Stores a picture as Base64 text in the image map, under a new placeholder id.
-	 *
-	 * @param picture the picture in the document
-	 * @return the placeholder id of the picture
-	 */
-	private String processImage(XWPFPicture picture) {
-		String imageId = generateUniqueImageId();
-		String base64Image = Base64.getEncoder().encodeToString(picture.getPictureData().getData());
-		imageMap.put(imageId, base64Image);
-		return imageId;
 	}
 
 }

@@ -27,44 +27,57 @@
  *******************************************************************************/
 package prerna.reactor.frame.gaas.processors;
 
-import java.io.BufferedReader;
-import java.io.FileReader;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.stream.Collectors;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.engine.impl.vector.VectorDatabaseCSVWriter;
-import prerna.util.Constants;
+import prerna.util.Utility;
 
+/**
+ * Reads the text of a plain text file, such as a text, JSON or XML file, as one
+ * page.
+ */
 public class TextFileProcessor extends AbstractFileProcessor {
 
 	private static final Logger classLogger = LogManager.getLogger(TextFileProcessor.class);
 
-	protected static final String ONLY_PAGE = "1";
-
+	/**
+	 * Creates a processor for one text file.
+	 *
+	 * @param filePath the absolute path of the file
+	 * @param writer   the writer that receives the text, which this class does not
+	 *                 close
+	 */
 	public TextFileProcessor(String filePath, VectorDatabaseCSVWriter writer) {
 		super(filePath, writer);
 	}
 
+	/**
+	 * Writes the text of the file, which is read as UTF-8. Bytes that are not valid
+	 * UTF-8 become a replacement character.
+	 */
 	@Override
 	public void process() throws IOException {
-		String source = getSource(this.filePath);
-
-		String fileContent = null;
-		try (BufferedReader reader = new BufferedReader(new FileReader(this.filePath))) {
-			fileContent = reader.lines().collect(Collectors.joining("\n"));
+		String text = null;
+		try {
+			text = new String(Files.readAllBytes(Path.of(this.filePath)), StandardCharsets.UTF_8);
 		} catch (IOException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to read file {}", Utility.cleanLogString(this.filePath), e);
 			throw e;
 		}
 
-		writeText(source, fileContent);
+		// every kind of line break becomes the same one
+		writeText(getSource(this.filePath), text.lines().collect(Collectors.joining("\n")));
 	}
 
 	/**
-	 * Writes the text of the file. A text file is one page.
+	 * Writes the text of the file.
 	 *
 	 * @param source the name of the file
 	 * @param text   its text

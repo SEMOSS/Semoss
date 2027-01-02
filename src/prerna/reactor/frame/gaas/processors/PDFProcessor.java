@@ -39,10 +39,20 @@ import org.apache.pdfbox.text.PDFTextStripper;
 import prerna.engine.impl.vector.VectorDatabaseCSVWriter;
 import prerna.util.Utility;
 
+/**
+ * Reads the text of a PDF file, with one row for each page.
+ */
 public class PDFProcessor extends AbstractFileProcessor {
 
 	private static final Logger classLogger = LogManager.getLogger(PDFProcessor.class);
 
+	/**
+	 * Creates a processor for one PDF file.
+	 *
+	 * @param filePath the absolute path of the PDF file
+	 * @param writer   the writer that receives the text, which this class does not
+	 *                 close
+	 */
 	public PDFProcessor(String filePath, VectorDatabaseCSVWriter writer) {
 		super(filePath, writer);
 	}
@@ -52,12 +62,10 @@ public class PDFProcessor extends AbstractFileProcessor {
 		try (PDDocument document = Loader.loadPDF(new File(this.filePath))) {
 			String source = getSource(this.filePath);
 			PDFTextStripper pdfStripper = new PDFTextStripper();
-			for (int pageIndex = 1; pageIndex <= document.getNumberOfPages(); pageIndex++) {
-				// stripper is 1 based
-				pdfStripper.setStartPage(pageIndex);
-				pdfStripper.setEndPage(pageIndex);
-				String parsedText = pdfStripper.getText(document);
-				this.writer.writeRow(source, pageIndex + "", parsedText);
+			for (int pageNumber = 1; pageNumber <= document.getNumberOfPages(); pageNumber++) {
+				pdfStripper.setStartPage(pageNumber);
+				pdfStripper.setEndPage(pageNumber);
+				this.writer.writeRow(source, String.valueOf(pageNumber), pdfStripper.getText(document));
 			}
 		} catch (IOException e) {
 			classLogger.error("Failed to read the text of PDF {}", Utility.cleanLogString(this.filePath), e);

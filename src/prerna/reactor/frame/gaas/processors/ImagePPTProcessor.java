@@ -37,79 +37,110 @@ import java.io.IOException;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.poi.xslf.usermodel.XMLSlideShow;
+import org.apache.poi.xslf.usermodel.XSLFBackground;
 import org.apache.poi.xslf.usermodel.XSLFShape;
 import org.apache.poi.xslf.usermodel.XSLFSlide;
 import org.apache.poi.xslf.usermodel.XSLFTextShape;
 
 import prerna.engine.impl.vector.VectorDatabaseCSVWriter;
+import prerna.util.Utility;
 
+/**
+ * Draws each slide of a PowerPoint file (.pptx) as an image. The row of a slide
+ * only has the placeholder id of its image.
+ */
 public class ImagePPTProcessor extends AbstractFileImageProcessor {
 
 	private static final Logger classLogger = LogManager.getLogger(ImagePPTProcessor.class);
 
+	/**
+	 * Creates a processor for one PowerPoint file.
+	 *
+	 * @param filePath the absolute path of the PowerPoint file
+	 * @param writer   the writer that receives the rows, which this class does not
+	 *                 close
+	 */
 	public ImagePPTProcessor(String filePath, VectorDatabaseCSVWriter writer) {
 		super(filePath, writer);
 	}
 
+	/**
+	 * Writes a row for each slide. An {@link IOException} is logged and not thrown,
+	 * so the rows that were written until then are kept.
+	 */
 	@Override
 	public void process() {
-		try (FileInputStream is = new FileInputStream(this.filePath); XMLSlideShow ppt = new XMLSlideShow(is);) {
+		try (FileInputStream is = new FileInputStream(this.filePath); XMLSlideShow ppt = new XMLSlideShow(is)) {
 			processSlides(ppt);
 		} catch (IOException e) {
-			classLogger.error("Failed to process PPT file into images: {}", e.getMessage(), e);
-			return;
+			classLogger.error("Failed to read the slides of PowerPoint file {}", Utility.cleanLogString(this.filePath),
+					e);
 		}
 	}
 
+	/**
+	 * Draws each slide, and writes a row with its number and the placeholder id of
+	 * its image.
+	 *
+	 * @param ppt the open PowerPoint file
+	 */
 	private void processSlides(XMLSlideShow ppt) {
 		String source = getSource(this.filePath);
-		Dimension pgsize = ppt.getPageSize();
-		int slideCount = 1;
+		Dimension size = ppt.getPageSize();
+		int slideNumber = 1;
 
 		for (XSLFSlide slide : ppt.getSlides()) {
-			BufferedImage img = new BufferedImage(pgsize.width, pgsize.height, BufferedImage.TYPE_INT_RGB);
-			Graphics2D graphics = img.createGraphics();
-
+			BufferedImage image = new BufferedImage(size.width, size.height, BufferedImage.TYPE_INT_RGB);
+			Graphics2D graphics = image.createGraphics();
 			try {
-				renderSlide(slide, graphics, pgsize);
-			} catch (NoClassDefFoundError | ClassNotFoundException e) {
-				renderFallbackSlide(slide, graphics, pgsize);
-				classLogger.warn("Used fallback rendering for slide " + slideCount + " due to " + e.getMessage());
+				drawBackground(slide, graphics, size);
+				slide.draw(graphics);
+			} catch (Exception | NoClassDefFoundError e) {
+				// a shape can have a format or font that cannot be drawn, and the other slides
+				// do not depend on it
+				classLogger.warn("Slide {} of PowerPoint file {} is drawn in a simple way, because it cannot be drawn",
+						slideNumber, Utility.cleanLogString(this.filePath), e);
+				drawSimpleSlide(slide, graphics, size);
+			} finally {
+				graphics.dispose();
 			}
 
-			// Convert the image to base64
 			String imageId = generateUniqueImageId();
-			String base64Image = convertToBase64(img);
-			imageMap.put(imageId, base64Image);
-
-			// Write to CSV
-			this.writer.writeRow(source, String.valueOf(slideCount), imageId);
-
-			slideCount++;
-			graphics.dispose();
+			this.imageMap.put(imageId, convertToBase64(image));
+			this.writer.writeRow(source, String.valueOf(slideNumber), imageId);
+			slideNumber++;
 		}
 	}
 
-	private void renderSlide(XSLFSlide slide, Graphics2D graphics, Dimension pgsize)
-			throws NoClassDefFoundError, ClassNotFoundException {
-		// Clear the drawing area
-		graphics.setPaint(slide.getBackground().getFillColor());
-		graphics.fill(new java.awt.Rectangle(0, 0, pgsize.width, pgsize.height));
-
-		slide.draw(graphics);
+	/**
+	 * Fills the image with the background color of the slide, or with white when it
+	 * has none.
+	 *
+	 * @param slide    the slide
+	 * @param graphics draws on the image
+	 * @param size     the size of the image
+	 */
+	private static void drawBackground(XSLFSlide slide, Graphics2D graphics, Dimension size) {
+		XSLFBackground background = slide.getBackground();
+		Color color = background == null ? null : background.getFillColor();
+		graphics.setPaint(color == null ? Color.WHITE : color);
+		graphics.fillRect(0, 0, size.width, size.height);
 	}
 
-	private void renderFallbackSlide(XSLFSlide slide, Graphics2D graphics, Dimension pgsize) {
-		// Clear the drawing area
-		graphics.setPaint(slide.getBackground().getFillColor());
-		graphics.fill(new java.awt.Rectangle(0, 0, pgsize.width, pgsize.height));
+	/**
+	 * Draws the text of a slide, and a box for each shape without text.
+	 *
+	 * @param slide    the slide
+	 * @param graphics draws on the image
+	 * @param size     the size of the image
+	 */
+	private static void drawSimpleSlide(XSLFSlide slide, Graphics2D graphics, Dimension size) {
+		drawBackground(slide, graphics, size);
 
-		// Draw a basic representation of shapes and text
 		graphics.setPaint(Color.BLACK);
 		int yOffset = 50;
 		for (XSLFShape shape : slide.getShapes()) {
-			if (shape instanceof XSLFTextShape) {
-				XSLFTextShape textShape = (XSLFTextShape) shape;
+			if (shape instanceof XSLFTextShape textShape) {
 				graphics.drawString(textShape.getText(), 50, yOffset);
 				yOffset += 30;
 			} else {
@@ -117,7 +148,7 @@ public class ImagePPTProcessor extends AbstractFileImageProcessor {
 				yOffset += 70;
 			}
 		}
-		graphics.drawString("Slide content may be incomplete due to rendering limitations", 50, pgsize.height - 50);
+		graphics.drawString("Slide content may be incomplete due to rendering limitations", 50, size.height - 50);
 	}
 
 }

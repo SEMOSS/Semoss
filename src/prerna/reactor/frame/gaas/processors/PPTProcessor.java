@@ -27,159 +27,134 @@
  *******************************************************************************/
 package prerna.reactor.frame.gaas.processors;
 
+import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.util.List;
 
-import org.apache.commons.io.FilenameUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.apache.poi.hslf.usermodel.HSLFNotes;
-import org.apache.poi.hslf.usermodel.HSLFShape;
-import org.apache.poi.hslf.usermodel.HSLFSlide;
 import org.apache.poi.hslf.usermodel.HSLFSlideShow;
-import org.apache.poi.hslf.usermodel.HSLFTextShape;
+import org.apache.poi.sl.usermodel.GroupShape;
+import org.apache.poi.sl.usermodel.Notes;
+import org.apache.poi.sl.usermodel.Shape;
+import org.apache.poi.sl.usermodel.Slide;
+import org.apache.poi.sl.usermodel.SlideShow;
+import org.apache.poi.sl.usermodel.TableCell;
+import org.apache.poi.sl.usermodel.TableShape;
+import org.apache.poi.sl.usermodel.TextParagraph;
+import org.apache.poi.sl.usermodel.TextRun;
+import org.apache.poi.sl.usermodel.TextShape;
 import org.apache.poi.xslf.usermodel.XMLSlideShow;
-import org.apache.poi.xslf.usermodel.XSLFNotes;
-import org.apache.poi.xslf.usermodel.XSLFShape;
-import org.apache.poi.xslf.usermodel.XSLFSlide;
-import org.apache.poi.xslf.usermodel.XSLFTextParagraph;
-import org.apache.poi.xslf.usermodel.XSLFTextShape;
 
 import prerna.engine.impl.vector.VectorDatabaseCSVWriter;
-import prerna.util.Constants;
+import prerna.util.Utility;
 
+/**
+ * Reads the text of a PowerPoint file (.pptx or .ppt), with one row for each
+ * slide. The row has the text of the slide, and then the text of its notes.
+ */
 public class PPTProcessor extends AbstractFileProcessor {
 
 	private static final Logger classLogger = LogManager.getLogger(PPTProcessor.class);
 
 	/**
-	 * 
-	 * @param filePath
-	 * @param writer
+	 * Creates a processor for one PowerPoint file.
+	 *
+	 * @param filePath the absolute path of the PowerPoint file
+	 * @param writer   the writer that receives the text, which this class does not
+	 *                 close
 	 */
 	public PPTProcessor(String filePath, VectorDatabaseCSVWriter writer) {
 		super(filePath, writer);
 	}
-	
+
 	@Override
 	public void process() throws IOException {
-		FileInputStream is = null;
-		Object ppt = null; // To hold either HSLFSlideShow or XMLSlideShow
-		try {
-			String fileType = FilenameUtils.getExtension(this.filePath);
-
-			is = new FileInputStream(this.filePath);
-			if (fileType.equalsIgnoreCase("ppt")) {
-				ppt = new HSLFSlideShow(is);
-				processSlides((HSLFSlideShow) ppt);
-			} else {
-				ppt = new XMLSlideShow(is);
-				processSlides((XMLSlideShow) ppt);
-			}
+		File file = new File(this.filePath);
+		try (FileInputStream is = new FileInputStream(file);
+				SlideShow<?, ?> ppt = hasOldOfficeFormat(file) ? new HSLFSlideShow(is) : new XMLSlideShow(is)) {
+			processSlides(ppt);
 		} catch (IOException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to read the text of PowerPoint file {}", Utility.cleanLogString(this.filePath),
+					e);
 			throw e;
-		} finally {
-			closeDocument(ppt);
-			closeInputStream(is);
 		}
 	}
 
-	private void closeDocument(Object ppt) {
-	    if (ppt != null) {
-	        try {
-	            if (ppt instanceof HSLFSlideShow) {
-	                ((HSLFSlideShow) ppt).close();
-	            } else if (ppt instanceof XMLSlideShow) {
-	                ((XMLSlideShow) ppt).close();
-	            }
-	        } catch (IOException e) {
-	            classLogger.error("Error closing PowerPoint document", e);
-	        }
-	    }
-	}
-	private void closeInputStream(FileInputStream is) {
-		if (is != null) {
-			try {
-				is.close();
-			} catch (IOException e) {
-				classLogger.error("Error closing FileInputStream", e);
-			}
-		}
-	}
-	
 	/**
-	 * 
-	 * @param ppt
+	 * Writes a row for each slide.
+	 *
+	 * @param <S> the type of the shapes
+	 * @param <P> the type of the paragraphs
+	 * @param ppt the open PowerPoint file
 	 */
-	private void processSlides(XMLSlideShow ppt) {
-//      CoreProperties props = ppt.getProperties().getCoreProperties();
-//      String title = props.getTitle();
+	private <S extends Shape<S, P>, P extends TextParagraph<S, P, ? extends TextRun>> void processSlides(
+			SlideShow<S, P> ppt) {
 		String source = getSource(this.filePath);
-        int count = 1;
-        for (XSLFSlide slide: ppt.getSlides()) {
-        	StringBuilder slideText = new StringBuilder();
-        	
-        	List<XSLFShape> shapes = slide.getShapes();
-        	for (XSLFShape shape: shapes) {
-        		if (shape instanceof XSLFTextShape) {
-        	        XSLFTextShape textShape = (XSLFTextShape)shape;
-        	        String text = textShape.getText();
-        	        slideText.append(text);
-        	        //System.out.println("Text: " + text);
-        		}
-        	}
-        	
-        	// get the notes
-        	XSLFNotes mynotes = slide.getNotes();
-        	if(mynotes != null) {
-	            for (XSLFShape shape : mynotes) {
-	                if (shape instanceof XSLFTextShape) {
-	                    XSLFTextShape txShape = (XSLFTextShape) shape;
-	                    for (XSLFTextParagraph xslfParagraph : txShape.getTextParagraphs()) {
-	                    	String text = xslfParagraph.getText();
-	                        slideText.append(text);
-	                    }
-	                }
-	            }
-        	}
-        	this.writer.writeRow(source, count+"", slideText.toString());
-        	count++;
-        }	 
-	}
-	
-	private void processSlides(HSLFSlideShow ppt) {
-		String source = getSource(this.filePath);
-		int count = 1;
-
-		for (HSLFSlide slide : ppt.getSlides()) {
+		int slideNumber = 1;
+		for (Slide<S, P> slide : ppt.getSlides()) {
 			StringBuilder slideText = new StringBuilder();
-			List<HSLFShape> shapes = slide.getShapes();
-
-			for (HSLFShape shape : shapes) {
-				if (shape instanceof HSLFTextShape) {
-					HSLFTextShape textShape = (HSLFTextShape) shape;
-					// Get the complete text from the text shape
-					slideText.append(textShape.getText()); // This retrieves all text in the shape
-					slideText.append("\n"); //  Add a newline for better formatting
-				}
-			}
-
-			HSLFNotes notes = slide.getNotes();
+			appendText(slide.getShapes(), slideText);
+			Notes<S, P> notes = slide.getNotes();
 			if (notes != null) {
-				for (HSLFShape shape : notes.getShapes()) {
-					if (shape instanceof HSLFTextShape) {
-						HSLFTextShape textShape = (HSLFTextShape) shape;
-						// Get the complete text from the notes text shape
-						slideText.append(textShape.getText()); // This retrieves all text in the shape
-						slideText.append("\n"); // Optional: Add a newline for better formatting
-					}
+				appendText(notes.getShapes(), slideText);
+			}
+			this.writer.writeRow(source, String.valueOf(slideNumber), slideText.toString());
+			slideNumber++;
+		}
+	}
+
+	/**
+	 * Adds the text of shapes, with each shape and each table row on a line of its
+	 * own.
+	 *
+	 * @param shapes the shapes, which can be tables and groups of shapes
+	 * @param text   the text to add to
+	 */
+	private static void appendText(List<? extends Shape<?, ?>> shapes, StringBuilder text) {
+		for (Shape<?, ?> shape : shapes) {
+			// a table of a .ppt file is a group of cells too, so this comes first
+			if (shape instanceof TableShape<?, ?> table) {
+				appendTable(table, text);
+			} else if (shape instanceof GroupShape<?, ?> group) {
+				appendText(group.getShapes(), text);
+			} else if (shape instanceof TextShape<?, ?> textShape) {
+				appendLine(textShape.getText(), text);
+			}
+		}
+	}
+
+	/**
+	 * Adds the text of a table, with one line for each row.
+	 *
+	 * @param table the table
+	 * @param text  the text to add to
+	 */
+	private static void appendTable(TableShape<?, ?> table, StringBuilder text) {
+		for (int row = 0; row < table.getNumberOfRows(); row++) {
+			StringBuilder rowText = new StringBuilder();
+			for (int column = 0; column < table.getNumberOfColumns(); column++) {
+				// a cell that is merged into another one can be missing
+				TableCell<?, ?> cell = table.getCell(row, column);
+				if (cell != null && !StringUtils.isBlank(cell.getText())) {
+					rowText.append(rowText.isEmpty() ? "" : " | ").append(cell.getText());
 				}
 			}
+			appendLine(rowText.toString(), text);
+		}
+	}
 
-			this.writer.writeRow(source, count + "", slideText.toString());
-			count++;
+	/**
+	 * Adds a line of text, unless it is blank.
+	 *
+	 * @param line the line
+	 * @param text the text to add to
+	 */
+	private static void appendLine(String line, StringBuilder text) {
+		if (!StringUtils.isBlank(line)) {
+			text.append(line).append("\n");
 		}
 	}
 

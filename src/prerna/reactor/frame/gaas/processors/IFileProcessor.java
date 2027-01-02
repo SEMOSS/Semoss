@@ -27,10 +27,15 @@
  *******************************************************************************/
 package prerna.reactor.frame.gaas.processors;
 
+/**
+ * Reads the content of one file for a vector database.
+ */
 public interface IFileProcessor {
 
-	/*
-	 * Process the file
+	/**
+	 * Reads the file and writes its content to the CSV writer of this processor.
+	 *
+	 * @throws Exception if the file cannot be read
 	 */
 	void process() throws Exception;
 

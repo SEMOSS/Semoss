@@ -29,10 +29,16 @@ package prerna.reactor.frame.gaas.processors;
 
 import java.util.Map;
 
+/**
+ * Reads the content of one file for a vector database, and keeps its images. A
+ * placeholder id in the text marks the place of each image.
+ */
 public interface IFileImageProcessor extends IFileProcessor {
 
-	/*
-	 * Get the image map for the ID to the base64 encoding of the image
+	/**
+	 * Gets the images that {@link #process()} found.
+	 *
+	 * @return each image as Base64 text, by its placeholder id
 	 */
 	Map<String, String> getImageMap();
 }
