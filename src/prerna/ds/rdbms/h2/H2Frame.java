@@ -32,6 +32,7 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.Reader;
+import java.nio.charset.StandardCharsets;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -46,7 +47,7 @@ import javax.crypto.Cipher;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.h2.tools.DeleteDbFiles;
-import org.h2.tools.RunScript;
+import org.h2.util.ScriptReader;
 
 import prerna.cache.CachePropFileFrameObject;
 import prerna.ds.rdbms.AbstractRdbmsFrame;
@@ -56,6 +57,7 @@ import prerna.util.ConnectionUtils;
 import prerna.util.Utility;
 import prerna.util.insight.InsightUtility;
 import prerna.util.sql.AbstractSqlQueryUtil;
+import prerna.util.sql.H2FileCheck;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
@@ -158,6 +160,9 @@ public class H2Frame extends AbstractRdbmsFrame {
 			stmt.execute(saveScript);
 		} catch (Exception e) {
 			throw new IOException("Error occurred attempting to cache SQL Frame", e);
+		} finally {
+			// the frame is still in use, and its queries can ask for a median
+			this.util.enhanceConnection(this.conn);
 		}
 
 		if (!new File(frameFileName).exists()) {
@@ -173,6 +178,16 @@ public class H2Frame extends AbstractRdbmsFrame {
 		return cf;
 	}
 
+	/**
+	 * Loads the frame from its cache, which is the script that
+	 * {@link #save(String, Cipher)} wrote. The cache is in the folder of the
+	 * project, where its editors can change it, so a script that does anything
+	 * other than make and fill the table is not loaded.
+	 *
+	 * @param cf     the files of the cached frame
+	 * @param cipher what the details of the frame are encrypted with, or null
+	 * @throws IOException when the cache cannot be loaded, and the frame is closed
+	 */
 	@Override
 	public void open(CachePropFileFrameObject cf, Cipher cipher) throws IOException {
 		// set the frame name to that of the cached frame name
@@ -183,15 +198,38 @@ public class H2Frame extends AbstractRdbmsFrame {
 
 		try (FileInputStream fis = new FileInputStream(filePath);
 				GZIPInputStream gis = new GZIPInputStream(fis);
-				Reader r = new InputStreamReader(gis)) {
-			// load the frame
-			RunScript.execute(this.conn, r);
-		} catch (SQLException e) {
-			classLogger.error("Error opening the cached H2 frame", e);
-			throw new IOException("Error occurred opening cached SQL Frame");
-		} finally {
-			// open the meta details
-			this.openCacheMeta(cf, cipher);
+				Reader script = new InputStreamReader(gis, StandardCharsets.UTF_8)) {
+			runDataScript(script);
+		} catch (IOException | SQLException | RuntimeException e) {
+			// nobody gets this frame, so its database would stay on the disk
+			close();
+			throw new IOException("Could not load the cached frame " + this.frameName, e);
+		}
+		// open the meta details
+		this.openCacheMeta(cf, cipher);
+	}
+
+	/**
+	 * Runs a script of SQL statements that make and fill tables.
+	 *
+	 * @param script the script
+	 * @throws SQLException             when a statement fails
+	 * @throws IllegalArgumentException when a statement does anything else, which
+	 *                                  is not run
+	 */
+	private void runDataScript(Reader script) throws SQLException {
+		try (Statement stmt = this.conn.createStatement(); ScriptReader statements = new ScriptReader(script)) {
+			// H2 gets each statement exactly as it is checked
+			stmt.setEscapeProcessing(false);
+			statements.setSkipRemarks(true);
+			String statement;
+			while ((statement = statements.readStatement()) != null) {
+				statement = statement.strip();
+				if (!statement.isEmpty()) {
+					H2FileCheck.requireOnlyData(statement);
+					stmt.execute(statement);
+				}
+			}
 		}
 	}
 

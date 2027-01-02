@@ -383,6 +383,42 @@ class SandboxLibrariesUnitTests {
 		assertThrows(SecurityException.class, () -> SandboxedHikari.hikariConfig(byClassName));
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = { "com/zaxxer/hikari/HikariConfig", "com/zaxxer/hikari/HikariDataSource" })
+	void aSettingForTheDriverOfAConnectionPoolFollowsTheJdbcRule(String owner) throws Exception {
+		byte[] original = new SandboxProbe().method("run", SandboxProbe.call(Opcodes.INVOKEVIRTUAL, owner,
+				"addDataSourceProperty", "(Ljava/lang/String;Ljava/lang/Object;)V")).bytes();
+		List<String> calls = SandboxProbe.calls(SemossClassLoader.applyBytecodeTransformations(original));
+		assertEquals(List.of("prerna/util/SandboxedHikari.driverSetting", owner + ".addDataSourceProperty"), calls);
+
+		Class<?> allAtOnce = SandboxProbe.loadCall(this.folder, owner, "setDataSourceProperties",
+				"(Ljava/util/Properties;)V", false);
+		assertThrows(SecurityException.class, () -> SandboxProbe.run(allAtOnce, "run"));
+
+		assertEquals("cachePrepStmts", SandboxedHikari.driverSetting("cachePrepStmts"));
+		assertThrows(SecurityException.class, () -> SandboxedHikari.driverSetting("allowLocalInfile"));
+		for (String name : List.of("dataSource.enable_load_extension", "dataSourceProperties")) {
+			Properties settings = new Properties();
+			settings.put(name, new StringBuilder("true"));
+			assertThrows(SecurityException.class, () -> SandboxedHikari.hikariConfig(settings), name);
+		}
+	}
+
+	@Test
+	void theUrlInThePropertiesOfAConnectionPoolFollowsTheJdbcRule() throws Exception {
+		Path base = this.folder.toRealPath();
+		Path root = Files.createDirectories(base.resolve("user-root"));
+		Properties byFile = new Properties();
+		byFile.setProperty("jdbcUrl", "jdbc:sqlite:" + base.resolve("sales.db"));
+		Properties runsSql = new Properties();
+		runsSql.setProperty("jdbcUrl", "jdbc:h2:mem:sandbox;INIT=SELECT 1");
+		SandboxedJavaExecution.setSandboxRootForCurrentThread(root.toString());
+
+		assertEquals("jdbc:sqlite:" + root + base.resolve("sales.db"),
+				SandboxedHikari.hikariConfig(byFile).getJdbcUrl());
+		assertThrows(SecurityException.class, () -> SandboxedHikari.hikariConfig(runsSql));
+	}
+
 	@Test
 	void pdfBoxWritesAndReadsPdfsInsideTheUsersFolder() throws Throwable {
 		Path root = Files.createDirectories(this.folder.resolve("user-root")).toRealPath();

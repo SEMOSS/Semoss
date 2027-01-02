@@ -35,12 +35,16 @@ import java.util.Set;
 
 import com.zaxxer.hikari.HikariConfig;
 
+import prerna.util.sql.CallerJdbcUrl;
+
 /**
  * The sandbox rules for HikariCP, whose package project reactor code shares
  * with the platform. A pool connects through its JDBC URL: the settings that
  * have it look a data source up by name, or create one from a class name, are
  * refused, whether they are set one at a time or come in a {@code Properties}.
- * A pool keeps the password it connects with to itself.
+ * A database file the URL names follows the path rule, and the settings for the
+ * driver follow the rules for a URL. A pool keeps the password it connects with
+ * to itself.
  */
 public final class SandboxedHikari {
 
@@ -50,23 +54,29 @@ public final class SandboxedHikari {
 	static final String INTERNAL_NAME = "prerna/util/SandboxedHikari";
 
 	/**
-	 * The package shared without its sub-packages, which hold HikariCP's
-	 * internals.
+	 * The package shared without its sub-packages, which hold HikariCP's internals.
 	 */
 	static final Set<String> SHARED_EXACT_PACKAGES = Set.of("com.zaxxer.hikari");
 
 	/**
-	 * The same settings as property names.
+	 * The settings that are refused, as property names: the ones that look a data
+	 * source up, and the one that gives the driver many settings at once.
 	 */
-	private static final Set<String> LOOKUP_SETTINGS = Set.of("dataSourceJNDI", "dataSourceClassName");
+	private static final Set<String> REFUSED_SETTINGS = Set.of("dataSourceJNDI", "dataSourceClassName",
+			"dataSourceProperties");
+
+	/** What the name of a setting for the driver starts with in a Properties */
+	private static final String DRIVER_SETTING = "dataSource.";
 
 	/**
-	 * Calls project reactor code cannot make, by owner then method name: the lookup
-	 * setters, and the getters that hand back the password a pool connects with,
-	 * which is the engine's own on a pool an engine hands out.
+	 * Calls project reactor code cannot make, by owner then method name: the
+	 * setters of the refused settings, and the getters that hand back the password
+	 * a pool connects with, which is the engine's own on a pool an engine hands
+	 * out.
 	 */
 	static final Map<String, Set<String>> BLOCKED_CALLS = Map.of("com/zaxxer/hikari/HikariConfig",
-			Set.of("setDataSourceJNDI", "setDataSourceClassName", "getPassword", "getDataSourceProperties"));
+			Set.of("setDataSourceJNDI", "setDataSourceClassName", "setDataSourceProperties", "getPassword",
+					"getDataSourceProperties"));
 
 	/**
 	 * The constructors that move to the methods of this class, by class, then
@@ -102,22 +112,50 @@ public final class SandboxedHikari {
 	/**
 	 * Sandboxed replacement for {@code new HikariConfig(Properties)}: the pool
 	 * connects through its JDBC URL, so a setting that has it look a data source up
-	 * by name, or create one from a class name, is refused.
+	 * by name, or create one from a class name, is refused. The URL follows
+	 * {@link SandboxedJavaExecution#sandboxedJdbcUrl(String)}, and each setting for
+	 * the driver follows {@link #driverSetting(String)}.
 	 *
 	 * @param properties the pool settings
 	 * @return the pool configuration
 	 * @throws SecurityException if the settings hold one of the refused ones
 	 */
 	public static HikariConfig hikariConfig(Properties properties) {
-		for (String key : properties.stringPropertyNames()) {
-			for (String refused : LOOKUP_SETTINGS) {
-				if (refused.equalsIgnoreCase(key)) {
+		// a copy, so what is checked here is what the pool reads
+		Properties settings = new Properties();
+		settings.putAll(properties);
+		for (Object name : settings.keySet()) {
+			String setting = name.toString();
+			for (String refused : REFUSED_SETTINGS) {
+				if (refused.equalsIgnoreCase(setting)) {
 					throw new SecurityException(
 							"The HikariCP setting " + refused + " is not permitted in project reactors");
 				}
 			}
+			if (setting.startsWith(DRIVER_SETTING)) {
+				driverSetting(setting.substring(DRIVER_SETTING.length()));
+			}
 		}
-		return new HikariConfig(properties);
+		HikariConfig config = new HikariConfig(settings);
+		config.setJdbcUrl(SandboxedJavaExecution.sandboxedJdbcUrl(config.getJdbcUrl()));
+		return config;
+	}
+
+	/**
+	 * The name of a setting that a project gives the driver of its pool, with
+	 * {@code addDataSourceProperty} or in a {@code Properties}. A setting that a
+	 * connection URL cannot have is refused here too.
+	 *
+	 * @param name the name of the setting
+	 * @return the name as it was given
+	 * @throws SecurityException if the setting runs code, or uses files of the
+	 *                           server
+	 */
+	public static String driverSetting(String name) {
+		if (CallerJdbcUrl.isRefusedSetting(name)) {
+			throw new SecurityException("The driver setting " + name + " is not permitted in project reactors");
+		}
+		return name;
 	}
 
 	/**

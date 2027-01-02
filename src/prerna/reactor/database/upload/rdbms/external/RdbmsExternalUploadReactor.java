@@ -60,6 +60,7 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.impl.SmssFileSettingsGuard;
 import prerna.engine.impl.owl.WriteOWLEngine;
 import prerna.engine.impl.rdbms.RDBMSNativeEngine;
 import prerna.reactor.AbstractReactor;
@@ -76,6 +77,7 @@ import prerna.util.UploadInputUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
+import prerna.util.sql.H2FileCheck;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
@@ -308,22 +310,18 @@ public class RdbmsExternalUploadReactor extends AbstractReactor {
 			// When the host names a file in the insight folder, the file is copied
 			// into the new database folder and the host points at the copy; the
 			// original is deleted once the metadata is written
-			if (host != null && !(host = host.trim()).isEmpty()) {
-				String testUpdatedHost = this.insight.getAbsoluteInsightFolderPath(host);
-				originalFileLocation = new File(testUpdatedHost);
-				if (originalFileLocation.exists()) {
-					// move the file
-					// and then update the host value
-					String newLocation = this.databaseFolder.getAbsolutePath() + DIR_SEPARATOR
-							+ FilenameUtils.getName(originalFileLocation.getAbsolutePath());
-					try {
-						Files.copy(originalFileLocation, new File(newLocation));
-					} catch (IOException e) {
-						throw new IOException("Unable to relocate database to correct database folder");
-					}
-					host = newLocation;
-					connectionDetails.put(AbstractSqlQueryUtil.HOSTNAME, host);
+			originalFileLocation = UploadInputUtility.getDatabaseFile(this.insight, host);
+			if (originalFileLocation != null) {
+				String newLocation = this.databaseFolder.getAbsolutePath() + DIR_SEPARATOR
+						+ FilenameUtils.getName(originalFileLocation.getAbsolutePath());
+				try {
+					Files.copy(originalFileLocation, new File(newLocation));
+				} catch (IOException e) {
+					throw new IOException("Unable to relocate database to correct database folder", e);
 				}
+				// the user can still change the original, so the copy is the one to check
+				H2FileCheck.requireUserCanOpen(user, new File(newLocation));
+				connectionDetails.put(AbstractSqlQueryUtil.HOSTNAME, newLocation);
 			}
 		}
 
@@ -383,6 +381,7 @@ public class RdbmsExternalUploadReactor extends AbstractReactor {
 		database.setEngineId(this.databaseId);
 		database.setEngineName(this.databaseName);
 		Properties smssProps = Utility.loadProperties(tempSmss.getAbsolutePath());
+		SmssFileSettingsGuard.requireUserCanCreate(user, IEngine.CATALOG_TYPE.DATABASE, smssProps);
 		database.open(smssProps);
 		if (!database.isConnected()) {
 			throw new IllegalArgumentException("Unable to connect to external database");

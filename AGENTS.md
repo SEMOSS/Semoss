@@ -104,7 +104,10 @@ the value to a folder by hand and does not add a check of its own, such as a sea
 | A path in an assets folder, for a user who may only have view access | `FileSystemUtil.resolveReadableAssetPath` |
 | A folder to copy with everything in it | `FileSystemUtil.copyDirectory` |
 | An address that a browser on the server opens | `Utility.isWebAddress` |
-| The settings of an engine or a project to create or save, which can name files | `SmssFileSettingsGuard.requireUserCanCreate` or `requireUserCanSave` |
+| A JDBC URL a caller sends | `CallerJdbcUrl.requireDatabaseServer`, or `CallerDatabase` when it can also open a database file in the insight folder |
+| An H2 file a user uploaded | `H2FileCheck.requireUserCanOpen`, on a copy the user cannot change |
+| A script that H2 wrote and a user could have changed, such as the one of a cached frame | `H2FileCheck.requireOnlyData`, for each statement right before it runs |
+| The settings of an engine or a project to create or save, which can name files | `SmssFileSettingsGuard.requireUserCanCreate` or `requireUserCanSave`, and `requireUserCanOpenUpload` once the files of an uploaded zip are in place |
 | A full path that something else opens just as it is written, such as a database driver | `Utility.isFullPathInFolder` |
 | One name directly in a folder, such as an engine id | `Utility.childPath` |
 | A file name that may carry folders, to keep only its last part | `Utility.baseName` |

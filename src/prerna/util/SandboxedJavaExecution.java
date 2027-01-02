@@ -54,6 +54,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.security.SensitiveKeys;
+import prerna.util.sql.CallerJdbcUrl;
 
 /**
  * Static factory class whose methods replace direct file-API calls in bytecode
@@ -914,6 +915,27 @@ public final class SandboxedJavaExecution {
 			});
 		}
 		return sandboxed;
+	}
+
+	/**
+	 * A JDBC URL a project's code handed to the platform, whose H2 and SQLite
+	 * drivers open a database in a file. The file follows the same rule as
+	 * {@link #sandboxedSharedPath(String)}. A URL to a database server keeps SQL
+	 * from using files of this server, see
+	 * {@link CallerJdbcUrl#withLocalFilesOff(String)}.
+	 *
+	 * @param url the URL the project passed
+	 * @return the URL to connect to
+	 * @throws SecurityException if the URL has a setting that runs code or uses a
+	 *                           file
+	 */
+	public static String sandboxedJdbcUrl(String url) {
+		try {
+			return CallerJdbcUrl
+					.withLocalFilesOff(CallerJdbcUrl.withFile(url, SandboxedJavaExecution::sandboxedSharedPath));
+		} catch (IllegalArgumentException e) {
+			throw new SecurityException(e.getMessage() + " in project reactors", e);
+		}
 	}
 
 	/**

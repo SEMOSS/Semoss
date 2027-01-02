@@ -345,6 +345,42 @@ public final class UploadInputUtility {
 	}
 
 	/**
+	 * Finds the database file in the insight folder that a connection names as its
+	 * host. Other hosts are the name of a server.
+	 *
+	 * @param in   the insight the caller works in
+	 * @param host the host of the connection, or null
+	 * @return the file, or null when the host is not a path
+	 * @throws IllegalArgumentException when the host is a path to anything other
+	 *                                  than a file in the insight folder, since a
+	 *                                  driver such as the one of SQLite would open
+	 *                                  it on the server
+	 */
+	public static File getDatabaseFile(Insight in, String host) {
+		if (ValueUtils.isBlank(host)) {
+			return null;
+		}
+		try {
+			File file = new File(getFilePath(in, host, null));
+			if (file.isFile()) {
+				return file;
+			}
+		} catch (IllegalArgumentException e) {
+			// it can still be the name of a server, which the check below decides
+			classLogger.debug("The host is not a path in the insight folder", e);
+		}
+
+		// the name of a server can hold a slash, such as before the name of an
+		// instance, or start with two, so a slash alone does not make it a path
+		String slashed = host.trim().replace('\\', '/');
+		if (slashed.contains("../") || (slashed.contains("/") && new File(slashed).exists())
+				|| (!slashed.startsWith("//") && (slashed.startsWith("/") || new File(slashed).isAbsolute()))) {
+			throw new IllegalArgumentException("The host does not name a file in the insight folder");
+		}
+		return null;
+	}
+
+	/**
 	 * Tells whether the upload adds to an engine that exists.
 	 *
 	 * @param store the inputs of the reactor

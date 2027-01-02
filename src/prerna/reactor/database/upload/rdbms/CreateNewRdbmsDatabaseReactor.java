@@ -54,6 +54,7 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.impl.SmssFileSettingsGuard;
 import prerna.engine.impl.owl.WriteOWLEngine;
 import prerna.engine.impl.rdbms.RDBMSNativeEngine;
 import prerna.reactor.AbstractReactor;
@@ -69,6 +70,7 @@ import prerna.util.UploadUtilities;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.DatabaseUpdateMetadata;
+import prerna.util.sql.H2FileCheck;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
@@ -166,28 +168,36 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 		return new NounMetadata(retMap, PixelDataType.UPLOAD_RETURN_MAP, PixelOperationType.MARKET_PLACE_ADDITION);
 	}
 
+	/**
+	 * Creates the database: its folder and settings, a connection to it, the tables
+	 * of the metamodel, and the OWL that describes them. The caller of this method
+	 * cleans up what was made when a step fails.
+	 *
+	 * @throws Exception when the connection details do not work, or a table cannot
+	 *                   be created
+	 */
 	private void generateNewDatabase() throws Exception {
 		Map<String, Object> connectionDetails = getConDetails();
 		if (connectionDetails != null) {
 			String host = (String) connectionDetails.get(AbstractSqlQueryUtil.HOSTNAME);
-			// When the host names a file in the insight folder, the file is moved
-			// into the new database folder and the host points at its new path
-			if (host != null) {
-				String testUpdatedHost = this.insight.getAbsoluteInsightFolderPath(host);
-				File f = new File(testUpdatedHost);
-				if (f.exists()) {
-					// move the file
-					// and then update the host value
-					String newLocation = this.databaseFolder.getAbsolutePath() + DIR_SEPARATOR
-							+ FilenameUtils.getName(f.getAbsolutePath());
-					try {
-						Files.move(f, new File(newLocation));
-					} catch (IOException e) {
-						throw new IOException("Unable to relocate database to correct database folder");
-					}
-					host = newLocation;
-					connectionDetails.put(AbstractSqlQueryUtil.HOSTNAME, host);
+			// When the host names a file in the insight folder, the file is copied
+			// into the new database folder and the host points at the copy
+			File f = UploadInputUtility.getDatabaseFile(this.insight, host);
+			if (f != null) {
+				String newLocation = this.databaseFolder.getAbsolutePath() + DIR_SEPARATOR
+						+ FilenameUtils.getName(f.getAbsolutePath());
+				try {
+					Files.copy(f, new File(newLocation));
+				} catch (IOException e) {
+					throw new IOException("Unable to relocate database to correct database folder", e);
 				}
+				// the user can still change the original, so the copy is the one to check
+				H2FileCheck.requireUserCanOpen(this.insight.getUser(), new File(newLocation));
+				if (!FileUtils.deleteQuietly(f)) {
+					classLogger.warn("Could not delete the uploaded file of database {} ({})", this.databaseName,
+							this.databaseId);
+				}
+				connectionDetails.put(AbstractSqlQueryUtil.HOSTNAME, newLocation);
 			}
 		}
 
@@ -213,10 +223,10 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 		}
 
 		int stepCounter = 1;
-		this.logger.info(stepCounter + ". Create metadata for database...");
+		this.logger.info("{}. Create metadata for database...", stepCounter);
 		File owlFile = UploadUtilities.generateOwlFile(IEngine.CATALOG_TYPE.DATABASE, this.databaseId,
 				this.databaseName);
-		this.logger.info(stepCounter + ". Complete");
+		this.logger.info("{}. Complete", stepCounter);
 		stepCounter++;
 
 		// the metamodel to build
@@ -224,7 +234,7 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 		if (newMetamodel == null) {
 			throw new IllegalArgumentException("Must define the metamodel portions we are uploading");
 		}
-		this.logger.info(stepCounter + ". Create properties file for database...");
+		this.logger.info("{}. Create properties file for database...", stepCounter);
 		// Create default RDBMS database or Impala
 		String databaseClassName = RDBMSNativeEngine.class.getName();
 		this.database = new RDBMSNativeEngine();
@@ -234,21 +244,22 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 		this.tempSmss = UploadUtilities.createTemporaryExternalRdbmsSmss(this.databaseId, this.databaseName, owlFile,
 				databaseClassName, driverEnum, connectionUrl, connectionDetails, jdbcPropertiesMap);
 		UploadUtilities.addEngineToDIHelperToIgnoreEngineWatchers(this.databaseId, this.tempSmss.getAbsolutePath());
-		this.logger.info(stepCounter + ". Complete");
+		this.logger.info("{}. Complete", stepCounter);
 		stepCounter++;
 
-		this.logger.info(stepCounter + ". Create database store...");
+		this.logger.info("{}. Create database store...", stepCounter);
 		database.setEngineId(this.databaseId);
 		database.setEngineName(this.databaseName);
 		Properties prop = Utility.loadProperties(tempSmss.getAbsolutePath());
+		SmssFileSettingsGuard.requireUserCanCreate(this.insight.getUser(), IEngine.CATALOG_TYPE.DATABASE, prop);
 		database.open(prop);
 		if (!database.isConnected()) {
 			throw new IllegalArgumentException("Unable to connect to external database");
 		}
-		this.logger.info(stepCounter + ". Complete");
+		this.logger.info("{}. Complete", stepCounter);
 		stepCounter++;
 
-		this.logger.info(stepCounter + ". Start generating database tables...");
+		this.logger.info("{}. Start generating database tables...", stepCounter);
 
 		DatabaseUpdateMetadata dbUpdateMeta = AbstractSqlQueryUtil.performDatabaseAdditions((IRDBMSEngine) database,
 				newMetamodel, logger);
@@ -269,7 +280,7 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 			}
 		}
 
-		this.logger.info(stepCounter + ". Complete");
+		this.logger.info("{}. Complete", stepCounter);
 		stepCounter++;
 	}
 

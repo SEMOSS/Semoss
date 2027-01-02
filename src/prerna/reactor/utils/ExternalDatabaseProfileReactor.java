@@ -47,6 +47,7 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
+import prerna.util.sql.CallerJdbcUrl;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
@@ -106,6 +107,7 @@ public class ExternalDatabaseProfileReactor extends AbstractReactor {
 		conDetails.put(AbstractSqlQueryUtil.PORT, port);
 		conDetails.put(AbstractSqlQueryUtil.SCHEMA, schema);
 		String connectionUrl = queryUtil.setConnectionDetailsfromMap(conDetails);
+		CallerJdbcUrl.requireDatabaseServer(connectionUrl);
 		try (Connection con = AbstractSqlQueryUtil.makeConnection(dbType, connectionUrl, username, password);
 				ResultSet tables = con.getMetaData().getTables(null, null, null, new String[] { "TABLE" })) {
 			DatabaseMetaData meta = con.getMetaData();
@@ -115,7 +117,8 @@ public class ExternalDatabaseProfileReactor extends AbstractReactor {
 					while (columns.next()) {
 						String colName = columns.getString("column_name");
 						String type = columns.getString("type_name");
-						// names come from the remote database: quote them, and skip any that could break out of the quotes
+						// names come from the remote database: quote them, and skip any that could
+						// break out of the quotes
 						String qTable = quoteIdentifier(queryUtil, table);
 						String qCol = quoteIdentifier(queryUtil, colName);
 						if (qTable == null || qCol == null) {
@@ -193,7 +196,8 @@ public class ExternalDatabaseProfileReactor extends AbstractReactor {
 		return new NounMetadata(frame, PixelDataType.FRAME, PixelOperationType.FRAME_HEADERS_CHANGE);
 	}
 
-	// the dialect's quoting, or null when the name holds a character that could end the quoting early
+	// the dialect's quoting, or null when the name holds
+	// a character that could end the quoting early
 	private static String quoteIdentifier(AbstractSqlQueryUtil queryUtil, String name) {
 		if (name == null || name.isEmpty()) {
 			return null;

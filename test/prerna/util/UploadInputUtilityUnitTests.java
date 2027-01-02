@@ -36,6 +36,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
+import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -46,6 +47,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 
@@ -159,6 +161,30 @@ class UploadInputUtilityUnitTests {
 	@Test
 	void noMetamodelIsReadWhenNoFileIsNamed() {
 		assertNull(UploadInputUtility.getMetamodelFromPropFile(new NounStore("test"), this.insight));
+	}
+
+	@Test
+	void aDatabaseHostCanNameAFileInTheInsightFolder() throws Exception {
+		Path database = Files.writeString(this.insightFolder.resolve("sales.sqlite"), "");
+
+		File found = UploadInputUtility.getDatabaseFile(this.insight, "sales.sqlite");
+
+		assertTrue(Files.isSameFile(database, found.toPath()));
+	}
+
+	@ParameterizedTest
+	@NullAndEmptySource
+	@ValueSource(strings = { "localhost", "db.example.com", "10.0.0.4", "db.example.com/instance", "//db.example.com" })
+	void theNameOfADatabaseServerIsNotAFile(String host) {
+		assertNull(UploadInputUtility.getDatabaseFile(this.insight, host));
+	}
+
+	@Test
+	void aDatabaseFileOutsideTheInsightFolderIsRefused() {
+		for (String host : List.of(this.secret.toString(), "../secret.json", "..\\secret.json")) {
+			assertThrows(IllegalArgumentException.class, () -> UploadInputUtility.getDatabaseFile(this.insight, host),
+					host);
+		}
 	}
 
 	@Test
