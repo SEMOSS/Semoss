@@ -51,6 +51,7 @@ import java.util.Map;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 
+import prerna.ds.node.NodeUtils;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.message.AbstractMessage;
 import prerna.engine.impl.model.message.InputMessage;
@@ -161,7 +162,8 @@ class PptxStructuredEditsTest {
 		assertTrue(report.length() > 40_000, "ExecuteNodeCode truncates output beyond 40,000 characters");
 		Map<String, Object> args = Map.of("generator", "build-deck.js", "filePath", "deck.pptx", "expectedSlides", 18);
 		var written = new ArrayList<java.nio.file.Path>();
-		try (var tools = mockStatic(PlatformAgentTools.class)) {
+		try (var node = mockStatic(NodeUtils.class); var tools = mockStatic(PlatformAgentTools.class)) {
+			node.when(NodeUtils::isNodeToolEnabled).thenReturn(true);
 			tools.when(() -> PlatformAgentTools.executeDefaultTool(eq("ExecuteNodeCode"), anyMap(), eq(ctx)))
 					.thenAnswer(call -> {
 						String code = String.valueOf(((Map<?, ?>) call.getArgument(1)).get("code"));
