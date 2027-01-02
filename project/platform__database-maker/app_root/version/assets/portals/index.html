@@ -1525,6 +1525,16 @@ CREATE TABLE orders (
             return `import json\nimport mcp_driver\nres = mcp_driver.${functionName}(**json.loads(${literal}))\nres`;
         }
 
+        // A Python result that is a JSON string can reach the page already parsed: the runtime
+        // converts JSON-looking string results into objects and arrays, so get_schema on an empty
+        // database arrives as [] rather than "[]". Take either form.
+        function parsePyJson(value) {
+            if (typeof value !== 'string') {
+                return value;
+            }
+            return JSON.parse(value);
+        }
+
         // The driver base64-encodes UTF-8 JSON; atob alone garbles non-ASCII text.
         function decodeBase64Json(encoded) {
             const binary = atob(String(encoded ?? '').trim());
@@ -2272,7 +2282,7 @@ CREATE TABLE orders (
                             // Only if we operate in an MCP context
                             if (tool) {
                                 await insight.actions.runMCPTool("add_to_context", {
-                                    "context": schemaJson 
+                                    "context": typeof schemaJson === 'string' ? schemaJson : JSON.stringify(schemaJson)
                                 });
                             }
 
@@ -2439,7 +2449,7 @@ CREATE TABLE orders (
                 // Parse and handle the creation result
                 let resultData = null;
                 try {
-                    resultData = JSON.parse(createResult);
+                    resultData = parsePyJson(createResult);
                     console.log("Parsed creation result:", resultData);
                 } catch (parseError) {
                     console.error("Could not parse creation result:", parseError);
@@ -3376,7 +3386,7 @@ If the tables are related, define the relationships in the "foreign_keys" proper
         async function getSimplifiedSchemaJS() {
             const { output: schemaJson } = await insight.actions.runPy(pyCall('get_schema', { database_id: currentDatabase.id, playground: false }));
             try {
-                const schema = JSON.parse(schemaJson);
+                const schema = parsePyJson(schemaJson);
                 return Array.isArray(schema) ? schema : [];
             } catch (e) {
                 console.error("Failed to parse schema from Python", e, schemaJson);
